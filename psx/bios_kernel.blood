@@ -3,20 +3,1291 @@ namespace psx
 // The kernel: exceptions and interrupts, handler chains, syscalls, events, threads, timers and the
 // kernel heap.
 
-/// Adds this module's stubs and table entries to the ROM.
-pub fn kernel_rom(mut a: Asm) { }
+// Registers the assembler does not name.
+priv const kern_AT: u32 = 1
+priv const kern_T3: u32 = 11
+priv const kern_T4: u32 = 12
+priv const kern_T5: u32 = 13
+priv const kern_T6: u32 = 14
+priv const kern_T7: u32 = 15
+priv const kern_S2: u32 = 18
+priv const kern_S3: u32 = 19
+priv const kern_S4: u32 = 20
+priv const kern_S5: u32 = 21
+priv const kern_S6: u32 = 22
+priv const kern_S7: u32 = 23
+priv const kern_T8: u32 = 24
+priv const kern_T9: u32 = 25
 
-/// Sets up this module's memory at power-on.
-pub fn kernel_init(mut m: Machine, events: u32, threads: u32) { }
+// Private kernel memory (7400h-7FFFh).
+priv const kern_HEAP: u32 = 0x7400
+priv const kern_DFLT_JMPBUF: u32 = 0x7440
+priv const kern_JMPBUF_PTR: u32 = 0x7470
+priv const kern_STACK_PTR: u32 = 0x7474
+priv const kern_CONFIG: u32 = 0x7478
+priv const kern_TIMER_ACK: u32 = 0x7484
+priv const kern_IRQ_ACK: u32 = 0x7494
+priv const kern_H_SYSCALL: u32 = 0x74C0
+priv const kern_H_IRQ: u32 = 0x74D0
+priv const kern_H_TIMERS: u32 = 0x74E0
+priv const kern_B5B_STUB: u32 = 0x2000
 
-/// Runs one of this module's traps.
-pub fn kernel_trap(mut m: Machine, id: u32) -> BiosStep { .Other }
+// Code the kernel puts in RAM for the CPU to run.
+priv const kern_GETCAUSE: u32 = 0x0C70
+priv const kern_HANDLER: u32 = 0x0C80
+priv const kern_RETURN: u32 = 0x0EA0
+priv const kern_HANG: u32 = 0x0F80
+priv const kern_GETCONF: u32 = 0x0FA0
+// The handler stack lives below the 0DF80h-0DFFFh BIOS patch area; leave room
+// above sp for the argument save area the driver stubs write at sp+0..sp+0Ch.
+priv const kern_EXC_STACK_TOP: u32 = 0xDF70
+priv const kern_DEFAULT_STACK: u32 = 0x801F_FF00
+priv const kern_HEAP_BASE: u32 = 0xA000_E000
+priv const kern_HEAP_SIZE: u32 = 0x2000
+priv const kern_END: u32 = 0xFFFF_FFFE
 
-/// Takes `size` bytes from the kernel heap, or returns 0.
-pub fn kernel_alloc(mut m: Machine, size: u32) -> u32 { 0 }
+// Unused words of the reset code hold the addresses of internal stubs.
+priv const kern_ROM_SLOT: u32 = 5
+priv const kern_SLOT_SYSCALL: u32 = 0
+priv const kern_SLOT_IRQ: u32 = 1
+priv const kern_SLOT_TVER: u32 = 2
+priv const kern_SLOT_THAND: u32 = 6
 
-/// C(02h): puts a handler structure at the front of a priority chain.
-pub fn kernel_enqueue(mut m: Machine, priority: u32, struc: u32) { }
+// Internal trap ids.
+priv const kern_T_SYSCALL: u32 = 0x400
+priv const kern_T_IRQ: u32 = 0x401
+priv const kern_T_TVER: u32 = 0x402
+priv const kern_T_THAND: u32 = 0x406
+priv const kern_T_DELIVER: u32 = 0x40A
 
-/// C(03h): takes a handler structure out of a priority chain.
-pub fn kernel_dequeue(mut m: Machine, priority: u32, struc: u32) { }
+priv const kern_IO_IREG: u32 = 0x1F80_1070
+priv const kern_IO_IMASK: u32 = 0x1F80_1074
+priv const kern_IO_TIMER: u32 = 0x1F80_1100
+
+priv const kern_IRQ_MASKS: [u32; 11] = [0x04, 0x200, 0x02, 0x400, 0x100, 0x01, 0x10, 0x20, 0x40, 0x80, 0x08]
+priv const kern_IRQ_CLASSES: [u32; 11] = [0xF000_0003, 0xF000_0009, 0xF000_0002, 0xF000_000A, 0xF000_000B, 0xF000_0001, 0xF000_0005, 0xF000_0006, 0xF000_0006, 0xF000_0008, 0xF000_0004]
+priv const kern_IRQ_ACKIDX: [u32; 11] = [2, 9, 1, 10, 8, 0, 4, 5, 6, 7, 3]
+priv const kern_TIMER_MASKS: [u32; 4] = [0x10, 0x20, 0x40, 0x01]
+
+// ---- small assembler helpers ----
+
+priv fn kern_srl(mut a: Asm, rd: u32, rt: u32, sh: u32) {
+    a.word((rt << 16) | (rd << 11) | (sh << 6) | 2)
+}
+
+priv fn kern_sll(mut a: Asm, rd: u32, rt: u32, sh: u32) {
+    a.word((rt << 16) | (rd << 11) | (sh << 6))
+}
+
+priv fn kern_mfc0(mut a: Asm, rt: u32, rd: u32) {
+    a.word(0x4000_0000 | (rt << 16) | (rd << 11))
+}
+
+@overflow(wrap)
+priv fn kern_branch(mut a: Asm, op: u32, rs: u32, rt: u32, to: u32, delay: u32) {
+    let o = ((to - a.here() - 4) >> 2) & 0xFFFF
+    a.imm(op, rs, rt, o)
+    a.word(delay)
+}
+
+priv fn kern_plain_stub(mut a: Asm, id: u32) -> u32 {
+    let at = a.here()
+    a.trap(id)
+    a.jr(R_RA)
+    at
+}
+
+// ---- code built in RAM ----
+
+priv fn kern_getcause_asm() -> Asm {
+    let a = Asm.new(kern_GETCAUSE)
+    a.word(0x4002_6800) // mfc0 v0, $13
+    a.word(0x4003_7000) // mfc0 v1, $14
+    a.jr(R_RA)
+    a
+}
+
+priv fn kern_handler_asm() -> Asm {
+    let a = Asm.new(kern_HANDLER)
+    let h = kern_HANDLER
+    // Four nops for a very early handler.
+    a.nop()
+    a.nop()
+    a.nop()
+    a.nop()
+    a.imm(9, 0, R_K0, 0x100)
+    a.lw(R_K0, 8, R_K0)
+    a.nop()
+    a.lw(R_K0, 0, R_K0)
+    a.nop()
+    a.addiu(R_K0, R_K0, 8)
+    a.sw(kern_AT, 0x04, R_K0)
+    a.sw(R_V0, 0x08, R_K0)
+    a.sw(R_V1, 0x0c, R_K0)
+    a.sw(R_RA, 0x7c, R_K0)
+    a.jal(kern_GETCAUSE)
+    a.imm(12, R_V0, R_V0, 0x3c) // andi v0, v0, 0x3c
+    let m1 = a.bne_later(R_V0, 0)
+    a.lw(R_V0, 0, R_V1)
+    a.nop()
+    kern_srl(mut a, R_V0, R_V0, 24)
+    a.imm(12, R_V0, R_V0, 0xfe)
+    a.imm(9, 0, kern_AT, 0x4a)
+    let m2 = a.bne_later(R_V0, kern_AT)
+    a.addiu(R_V1, R_V1, 4)
+    a.land(m1)
+    a.land(m2)
+    a.sw(R_V1, 0x80, R_K0)
+    // The four patch slots (16 nops) start at handler+70h.
+    for _ in 0..16 { a.nop() }
+    a.sw(R_A0, 0x10, R_K0)
+    a.sw(R_A1, 0x14, R_K0)
+    a.sw(R_A2, 0x18, R_K0)
+    a.sw(R_A3, 0x1c, R_K0)
+    kern_mfc0(mut a, R_A0, 12)
+    a.nop()
+    a.sw(R_A0, 0x8c, R_K0)
+    kern_mfc0(mut a, R_A1, 13)
+    a.nop()
+    a.sw(R_A1, 0x90, R_K0)
+    a.sw(R_K1, 0x6c, R_K0)
+    a.sw(R_S0, 0x40, R_K0)
+    a.sw(R_S1, 0x44, R_K0)
+    a.sw(kern_S2, 0x48, R_K0)
+    a.sw(kern_S3, 0x4c, R_K0)
+    a.sw(kern_S4, 0x50, R_K0)
+    a.sw(kern_S5, 0x54, R_K0)
+    a.sw(kern_S6, 0x58, R_K0)
+    a.sw(kern_S7, 0x5c, R_K0)
+    a.sw(R_T0, 0x20, R_K0)
+    a.sw(R_T1, 0x24, R_K0)
+    a.sw(R_T2, 0x28, R_K0)
+    a.sw(kern_T3, 0x2c, R_K0)
+    a.sw(kern_T4, 0x30, R_K0)
+    a.sw(kern_T5, 0x34, R_K0)
+    a.sw(kern_T6, 0x38, R_K0)
+    a.sw(kern_T7, 0x3c, R_K0)
+    a.sw(kern_T8, 0x60, R_K0)
+    a.sw(kern_T9, 0x64, R_K0)
+    a.sw(R_GP, 0x70, R_K0)
+    a.sw(R_SP, 0x74, R_K0)
+    a.sw(R_FP, 0x78, R_K0)
+    a.reg(16, R_A0, 0, 0) // mfhi a0
+    a.nop()
+    a.sw(R_A0, 0x84, R_K0)
+    a.reg(18, R_A0, 0, 0) // mflo a0
+    a.nop()
+    a.sw(R_A0, 0x88, R_K0)
+    a.imm(15, 0, R_SP, 0) // lui sp, 0
+    a.imm(9, 0, kern_S3, 0x100)
+    a.lw(R_SP, kern_STACK_PTR & 0xFFFF, R_SP)
+    a.lw(kern_S3, 0, kern_S3)
+    a.imm(15, 0, R_GP, 0)
+    a.addiu(R_GP, R_GP, 0)
+    a.move_reg(R_FP, R_SP)
+    a.addiu(kern_S4, kern_S3, 0x20)
+    let prio = a.here()
+    a.lw(kern_S6, 0, kern_S3)
+    a.nop()
+    a.beq(kern_S6, 0, h + 0x1b8)
+    let handlers = a.here()
+    a.lw(R_S1, 8, kern_S6)
+    a.lw(R_S0, 4, kern_S6)
+    a.beq(R_S1, 0, h + 0x1a8)
+    a.jalr(R_S1)
+    a.beq(R_V0, 0, h + 0x1a8)
+    kern_branch(mut a, 4, R_S0, 0, h + 0x1a8, 0x0040_2025) // beq s0,zero; or a0,v0,zero
+    a.jalr(R_S0)
+    a.lw(kern_S6, 0, kern_S6)
+    a.nop()
+    a.bne(kern_S6, 0, handlers)
+    a.addiu(kern_S3, kern_S3, 8)
+    a.bne(kern_S4, kern_S3, prio)
+    // Longjmp through the hooked exception buffer.
+    a.imm(9, 0, R_K0, 0x100)
+    a.lw(R_K0, 8, R_K0)
+    a.imm(15, 0, R_A0, 0)
+    a.lw(R_K0, 0, R_K0)
+    a.addiu(R_A0, R_A0, kern_JMPBUF_PTR & 0xFFFF)
+    a.lw(R_A0, 0, R_A0)
+    a.imm(9, 0, R_A1, 1)
+    a.addiu(R_K0, R_K0, 8)
+    a.lw(R_RA, 0x00, R_A0)
+    a.lw(R_GP, 0x2c, R_A0)
+    a.lw(R_SP, 0x04, R_A0)
+    a.lw(R_FP, 0x08, R_A0)
+    a.lw(R_S0, 0x0c, R_A0)
+    a.lw(R_S1, 0x10, R_A0)
+    a.lw(kern_S2, 0x14, R_A0)
+    a.lw(kern_S3, 0x18, R_A0)
+    a.lw(kern_S4, 0x1c, R_A0)
+    a.lw(kern_S5, 0x20, R_A0)
+    a.lw(kern_S6, 0x24, R_A0)
+    a.lw(kern_S7, 0x28, R_A0)
+    a.move_reg(R_V0, R_A1)
+    a.jr(R_RA)
+    a
+}
+
+priv fn kern_return_asm() -> Asm {
+    let a = Asm.new(kern_RETURN)
+    a.imm(9, 0, R_K1, 0x100)
+    a.lw(R_K1, 8, R_K1)
+    a.nop()
+    a.lw(R_K1, 0, R_K1)
+    a.nop()
+    a.lw(R_V0, 0x90, R_K1)
+    a.addiu(R_K1, R_K1, 8)
+    a.reg(19, 0, R_V0, 0) // mtlo v0
+    a.lw(R_V1, 0x84, R_K1)
+    a.lw(R_K0, 0x80, R_K1)
+    a.reg(17, 0, R_V1, 0) // mthi v1
+    a.lw(R_A1, 0x8c, R_K1)
+    a.lw(kern_AT, 0x04, R_K1)
+    a.word(0x4085_6000) // mtc0 a1, $12
+    a.lw(R_V0, 0x08, R_K1)
+    a.lw(R_V1, 0x0c, R_K1)
+    a.lw(R_A0, 0x10, R_K1)
+    a.lw(R_A1, 0x14, R_K1)
+    a.lw(R_A2, 0x18, R_K1)
+    a.lw(R_A3, 0x1c, R_K1)
+    a.lw(R_T0, 0x20, R_K1)
+    a.lw(R_T1, 0x24, R_K1)
+    a.lw(R_T2, 0x28, R_K1)
+    a.lw(kern_T3, 0x2c, R_K1)
+    a.lw(kern_T4, 0x30, R_K1)
+    a.lw(kern_T5, 0x34, R_K1)
+    a.lw(kern_T6, 0x38, R_K1)
+    a.lw(kern_T7, 0x3c, R_K1)
+    a.lw(R_S0, 0x40, R_K1)
+    a.lw(R_S1, 0x44, R_K1)
+    a.lw(kern_S2, 0x48, R_K1)
+    a.lw(kern_S3, 0x4c, R_K1)
+    a.lw(kern_S4, 0x50, R_K1)
+    a.lw(kern_S5, 0x54, R_K1)
+    a.lw(kern_S6, 0x58, R_K1)
+    a.lw(kern_S7, 0x5c, R_K1)
+    a.lw(kern_T8, 0x60, R_K1)
+    a.lw(kern_T9, 0x64, R_K1)
+    a.lw(R_GP, 0x70, R_K1)
+    a.lw(R_SP, 0x74, R_K1)
+    a.lw(R_FP, 0x78, R_K1)
+    a.lw(R_RA, 0x7c, R_K1)
+    a.lw(R_K1, 0x6c, R_K1)
+    a.word((R_K0 << 21) | 8) // jr k0
+    a.word(0x4200_0010) // rfe
+    a
+}
+
+priv fn kern_hang_asm() -> Asm {
+    let a = Asm.new(kern_HANG)
+    a.imm(4, 0, 0, 0xFFFF) // beq zero, zero, -1
+    a.nop()
+    a
+}
+
+priv fn kern_return_one_asm(addr: u32) -> Asm {
+    let a = Asm.new(addr)
+    a.imm(9, 0, R_V0, 1)
+    a.jr(R_RA)
+    a
+}
+
+priv fn kern_getconf_asm() -> Asm {
+    let a = Asm.new(kern_GETCONF)
+    a.imm(15, 0, kern_T6, 0) // lui t6, hi(config + 8)
+    a.lw(kern_T6, (kern_CONFIG + 8) & 0xFFFF, kern_T6)
+    a.imm(15, 0, kern_T7, 0) // lui t7, hi(config)
+    a.sw(kern_T6, 0, R_A2)
+    a.addiu(kern_T7, kern_T7, kern_CONFIG & 0xFFFF)
+    a.lw(kern_T6, 4, kern_T7)
+    a.lw(kern_T7, 0, kern_T7)
+    a.sw(kern_T6, 0, R_A0)
+    a.word((R_RA << 21) | 8) // jr ra
+    a.sw(kern_T7, 0, R_A1)
+    a
+}
+
+priv fn kern_install_vector(mut m: Machine) {
+    let v: [u32; 4] = [0x3C1A_0000, 0x275A_0C80, 0x0340_0008, 0]
+    for i in 0..4 {
+        bios_w32(mut m, 0x80 + i.to_u32() * 4, v[i])
+        bios_w32(mut m, 0x00 + i.to_u32() * 4, v[i])
+    }
+}
+
+priv fn kern_place_mips(mut m: Machine) {
+    let g = kern_getcause_asm()
+    bios_place(mut m, g)
+    let h = kern_handler_asm()
+    bios_place(mut m, h)
+    let r = kern_return_asm()
+    bios_place(mut m, r)
+    let hg = kern_hang_asm()
+    bios_place(mut m, hg)
+    let gc = kern_getconf_asm()
+    bios_place(mut m, gc)
+    let b = kern_return_one_asm(kern_B5B_STUB)
+    bios_place(mut m, b)
+    let p1 = kern_return_one_asm(kern_B5B_STUB + 0x7A0)
+    bios_place(mut m, p1)
+    let p2 = kern_return_one_asm(kern_B5B_STUB + 0x884)
+    bios_place(mut m, p2)
+    let p3 = kern_return_one_asm(kern_B5B_STUB + 0x894)
+    bios_place(mut m, p3)
+}
+
+// ---- kernel heap ----
+
+@overflow(wrap)
+priv fn kern_next_block(block: u32, header: u32) -> u32 {
+    let next = block + 4 + (header & ~3u32)
+    let address = next & 0x1FFF_FFFF
+    let inmem = address < 0x0080_0000 || (address >= 0x1F80_0000 && address < 0x1F80_0400)
+    if inmem && next > block { next } else { 0 }
+}
+
+@overflow(wrap)
+priv fn kern_heap_init(mut m: Machine, base_in: u32, size: u32) {
+    let base = (base_in + 3) & ~3u32
+    bios_w32(mut m, kern_HEAP + 0, base)
+    bios_w32(mut m, kern_HEAP + 4, 0)
+    bios_w32(mut m, kern_HEAP + 8, base + (size & ~3u32))
+    bios_w32(mut m, kern_HEAP + 12, 0)
+    bios_w32(mut m, kern_HEAP + 16, size)
+    bios_w32(mut m, base, 0)
+}
+
+@overflow(wrap)
+priv fn kern_heap_malloc(mut m: Machine, size_in: u32) -> u32 {
+    let size = (size_in + 3) & ~3u32
+    let base = bios_r32(mut m, kern_HEAP + 0)
+    if base == 0 { return 0 }
+    let top = bios_r32(mut m, kern_HEAP + 4)
+    let limit = bios_r32(mut m, kern_HEAP + 8)
+    let rover = bios_r32(mut m, kern_HEAP + 12)
+    let hsize = bios_r32(mut m, kern_HEAP + 16)
+    let empty = top == 0
+    let result: u32 = 0
+    let done = false
+    if empty {
+        if base > limit {
+            return 0
+        }
+        bios_w32(mut m, base, kern_END)
+    }
+    let topv = if empty { base } else { top }
+    let block = if empty { base } else { rover }
+    let last_free: u32 = 0
+    let wrapped = false
+    while !done {
+        let header = bios_r32(mut m, block)
+        if header == kern_END {
+            if !wrapped {
+                wrapped = true
+                last_free = 0
+                block = base
+                continue
+            }
+            let added = size
+            if topv == limit && size != 0 {
+                if block != topv {
+                    result = 0
+                    done = true
+                    continue
+                }
+                if hsize > added { added = hsize }
+                let lim = kern_next_block(topv, added)
+                if lim == 0 {
+                    result = 0
+                    done = true
+                    continue
+                }
+                limit = lim
+            }
+            if topv >= limit || added >= (limit - topv) {
+                if empty {
+                    bios_w32(mut m, kern_HEAP + 0, base + 4)
+                    bios_w32(mut m, kern_HEAP + 8, limit)
+                    result = 0
+                    done = true
+                    continue
+                }
+                rover = if last_free != 0 { last_free } else { block }
+                bios_w32(mut m, kern_HEAP + 8, limit)
+                bios_w32(mut m, kern_HEAP + 12, rover)
+                result = if last_free != 0 { 0 } else { 0xFFFF_FFFF }
+                done = true
+                continue
+            }
+            bios_w32(mut m, topv, added | 1)
+            topv = topv + 4 + (added & ~3u32)
+            bios_w32(mut m, topv, kern_END)
+            top = topv
+            empty = false
+            if last_free != 0 { block = last_free }
+            continue
+        }
+        let available = header & ~1u32
+        if (header & 1) != 0 && available >= size {
+            if available > size {
+                bios_w32(mut m, block + 4 + size, (available - size - 4) | 1)
+            }
+            bios_w32(mut m, block, size)
+            rover = block
+            result = block + 4
+            done = true
+            continue
+        }
+        let next = kern_next_block(block, header)
+        if next == 0 {
+            result = 0
+            done = true
+            continue
+        }
+        if (header & 1) != 0 {
+            let nh = bios_r32(mut m, next)
+            if (nh & 1) != 0 {
+                let merged = available + 4 + (nh & ~1u32)
+                if merged <= available {
+                    result = 0
+                    done = true
+                    continue
+                }
+                bios_w32(mut m, block, merged | 1)
+                continue
+            }
+            last_free = block
+        } else {
+            last_free = 0
+        }
+        block = next
+    }
+    bios_w32(mut m, kern_HEAP + 4, top)
+    bios_w32(mut m, kern_HEAP + 8, limit)
+    bios_w32(mut m, kern_HEAP + 12, rover)
+    result
+}
+
+@overflow(wrap)
+priv fn kern_heap_free(mut m: Machine, ptr: u32) {
+    if ptr != 0 {
+        let h = bios_r32(mut m, ptr - 4)
+        bios_w32(mut m, ptr - 4, h | 1)
+    }
+}
+
+// ---- kernel state helpers ----
+
+priv fn kern_handlers_array(mut m: Machine) -> u32 {
+    bios_r32(mut m, 0x100)
+}
+
+@overflow(wrap)
+priv fn kern_enqueue_raw(mut m: Machine, priority: u32, struc: u32) -> u32 {
+    let arr = kern_handlers_array(mut m)
+    let slot = arr + priority * 8
+    let old = bios_r32(mut m, slot)
+    bios_w32(mut m, slot, struc)
+    bios_w32(mut m, struc, old)
+    0
+}
+
+@overflow(wrap)
+priv fn kern_dequeue_raw(mut m: Machine, priority: u32, handler: u32) -> u32 {
+    let arr = kern_handlers_array(mut m)
+    let slot = arr + priority * 8
+    let ptr = bios_r32(mut m, slot)
+    if ptr == 0 { return 0 }
+    if ptr == handler {
+        bios_w32(mut m, slot, bios_r32(mut m, ptr))
+        return ptr
+    }
+    let prev = ptr
+    let nxt = bios_r32(mut m, ptr)
+    if nxt != 0 {
+        ptr = nxt
+        while ptr != 0 && ptr != handler {
+            prev = ptr
+            ptr = bios_r32(mut m, ptr)
+        }
+    }
+    if ptr == handler {
+        bios_w32(mut m, prev, bios_r32(mut m, ptr))
+        return ptr
+    }
+    0
+}
+
+priv fn kern_current_thread(mut m: Machine) -> u32 {
+    let proc = bios_r32(mut m, 0x108)
+    bios_r32(mut m, proc)
+}
+
+@overflow(wrap)
+priv fn kern_get_free_tcb(mut m: Machine) -> u32 {
+    let threads = bios_r32(mut m, 0x110)
+    let size = bios_r32(mut m, 0x114)
+    let count = size / 0xC0
+    let i: u32 = 0
+    while i < count {
+        if bios_r32(mut m, threads + i * 0xC0) == 0x1000 {
+            return i
+        }
+        i += 1
+    }
+    0xFFFF_FFFF
+}
+
+@overflow(wrap)
+priv fn kern_get_free_evcb(mut m: Machine) -> u32 {
+    let events = bios_r32(mut m, 0x120)
+    let size = bios_r32(mut m, 0x124)
+    let count = size / 0x1C
+    let i: u32 = 0
+    while i < count {
+        if bios_r32(mut m, events + i * 0x1C + 4) == 0 {
+            return i
+        }
+        i += 1
+    }
+    0xFFFF_FFFF
+}
+
+@overflow(wrap)
+priv fn kern_init_events(mut m: Machine, count: u32) -> u32 {
+    let size = count * 0x1C
+    let arr = kern_heap_malloc(mut m, size)
+    if arr == 0 || arr == 0xFFFF_FFFF {
+        bios_w32(mut m, 0x124, 0)
+        return 0
+    }
+    bios_w32(mut m, 0x124, size)
+    bios_w32(mut m, 0x120, arr)
+    let i: u32 = 0
+    while i < count {
+        bios_w32(mut m, arr + i * 0x1C + 4, 0)
+        i += 1
+    }
+    size
+}
+
+@overflow(wrap)
+priv fn kern_init_threads(mut m: Machine, count: u32) -> bool {
+    let psize: u32 = 4
+    bios_w32(mut m, 0x10c, psize)
+    let proc = kern_heap_malloc(mut m, psize)
+    if proc == 0 || proc == 0xFFFF_FFFF { return false }
+    let tsize = count * 0xC0
+    bios_w32(mut m, 0x114, tsize)
+    let th = kern_heap_malloc(mut m, tsize)
+    if th == 0 || th == 0xFFFF_FFFF { return false }
+    bios_w32(mut m, proc, 0)
+    let i: u32 = 0
+    while i < count {
+        bios_w32(mut m, th + i * 0xC0, 0x1000)
+        i += 1
+    }
+    bios_w32(mut m, th, 0x4000)
+    bios_w32(mut m, proc, th)
+    bios_w32(mut m, 0x108, proc)
+    bios_w32(mut m, 0x110, th)
+    true
+}
+
+@overflow(wrap)
+priv fn kern_init_handlers_array(mut m: Machine) {
+    let size: u32 = 0x20
+    let arr = kern_heap_malloc(mut m, size)
+    if arr == 0 || arr == 0xFFFF_FFFF { return }
+    bios_w32(mut m, 0x100, arr)
+    bios_w32(mut m, 0x104, size)
+    let i: u32 = 0
+    while i < size {
+        bios_w32(mut m, arr + i, 0)
+        i += 4
+    }
+}
+
+@overflow(wrap)
+priv fn kern_prepare_handlers(mut m: Machine) {
+    let sysv = bios_r32(mut m, BIOS_ROM + (kern_ROM_SLOT + kern_SLOT_SYSCALL) * 4)
+    let irqv = bios_r32(mut m, BIOS_ROM + (kern_ROM_SLOT + kern_SLOT_IRQ) * 4)
+    bios_w32(mut m, kern_H_SYSCALL + 0, 0)
+    bios_w32(mut m, kern_H_SYSCALL + 4, 0)
+    bios_w32(mut m, kern_H_SYSCALL + 8, sysv)
+    bios_w32(mut m, kern_H_SYSCALL + 12, 0)
+    bios_w32(mut m, kern_H_IRQ + 0, 0)
+    bios_w32(mut m, kern_H_IRQ + 4, 0)
+    bios_w32(mut m, kern_H_IRQ + 8, irqv)
+    bios_w32(mut m, kern_H_IRQ + 12, 0)
+    let n: u32 = 0
+    while n < 4 {
+        let tv = bios_r32(mut m, BIOS_ROM + (kern_ROM_SLOT + kern_SLOT_TVER + n) * 4)
+        let th = bios_r32(mut m, BIOS_ROM + (kern_ROM_SLOT + kern_SLOT_THAND + n) * 4)
+        let b = kern_H_TIMERS + n * 0x10
+        bios_w32(mut m, b + 0, 0)
+        bios_w32(mut m, b + 4, th)
+        bios_w32(mut m, b + 8, tv)
+        bios_w32(mut m, b + 12, 0)
+        n += 1
+    }
+}
+
+priv fn kern_enqueue_syscall(mut m: Machine, priority: u32) -> u32 {
+    kern_enqueue_raw(mut m, priority, kern_H_SYSCALL)
+}
+
+@overflow(wrap)
+priv fn kern_enqueue_irq(mut m: Machine, priority: u32) -> u32 {
+    let i: u32 = 0
+    while i < 11 {
+        bios_w32(mut m, kern_IRQ_ACK + i * 4, 0)
+        i += 1
+    }
+    kern_enqueue_raw(mut m, priority, kern_H_IRQ)
+}
+
+@overflow(wrap)
+priv fn kern_enqueue_rcnt(mut m: Machine, priority: u32) -> u32 {
+    let imask = bios_r32(mut m, kern_IO_IMASK)
+    bios_w32(mut m, kern_IO_IMASK, imask & ~0x71u32)
+    let ret: u32 = 0
+    let i: u32 = 0
+    while i < 4 {
+        bios_w32(mut m, kern_TIMER_ACK + i * 4, 1)
+        ret = kern_enqueue_raw(mut m, priority, kern_H_TIMERS + i * 0x10)
+        i += 1
+    }
+    i = 0
+    while i < 3 {
+        bios_w16(mut m, kern_IO_TIMER + i * 16 + 4, 0)
+        bios_w16(mut m, kern_IO_TIMER + i * 16 + 8, 0)
+        bios_w16(mut m, kern_IO_TIMER + i * 16, 0)
+        i += 1
+    }
+    ret
+}
+
+priv fn kern_setup(mut m: Machine, events: u32, threads: u32) -> bool {
+    kern_heap_init(mut m, kern_HEAP_BASE, kern_HEAP_SIZE)
+    kern_init_handlers_array(mut m)
+    kern_prepare_handlers(mut m)
+    let _ = kern_enqueue_syscall(mut m, 0)
+    let _ = kern_enqueue_irq(mut m, 3)
+    let esize = kern_init_events(mut m, events)
+    if esize == 0 && events != 0 { return false }
+    if !kern_init_threads(mut m, threads) { return false }
+    let _ = kern_enqueue_rcnt(mut m, 1)
+    true
+}
+
+pub fn kernel_init(mut m: Machine, events: u32, threads: u32) {
+    bios_w32(mut m, kern_CONFIG + 0, threads)
+    bios_w32(mut m, kern_CONFIG + 4, events)
+    bios_w32(mut m, kern_CONFIG + 8, kern_DEFAULT_STACK)
+    bios_w32(mut m, kern_STACK_PTR, kern_EXC_STACK_TOP)
+    bios_w32(mut m, kern_JMPBUF_PTR, kern_DFLT_JMPBUF)
+    let i: u32 = 0
+    while i < 12 {
+        bios_w32(mut m, kern_DFLT_JMPBUF + i * 4, 0)
+        i += 1
+    }
+    bios_w32(mut m, kern_DFLT_JMPBUF + 0, kern_RETURN)
+    bios_w32(mut m, kern_DFLT_JMPBUF + 4, kern_EXC_STACK_TOP - 4)
+    kern_install_vector(mut m)
+    kern_place_mips(mut m)
+    let _ = kern_setup(mut m, events, threads)
+}
+
+pub fn kernel_alloc(mut m: Machine, size: u32) -> u32 {
+    kern_heap_malloc(mut m, size)
+}
+
+pub fn kernel_enqueue(mut m: Machine, priority: u32, struc: u32) {
+    let _ = kern_enqueue_raw(mut m, priority, struc)
+}
+
+pub fn kernel_dequeue(mut m: Machine, priority: u32, struc: u32) {
+    let _ = kern_dequeue_raw(mut m, priority, struc)
+}
+
+// ---- events ----
+
+@overflow(wrap)
+priv fn kern_deliver_scan(mut m: Machine, off_in: u32, class: u32, spec: u32) -> (u32, u32) {
+    let events = bios_r32(mut m, 0x120)
+    let size = bios_r32(mut m, 0x124)
+    let o = off_in
+    let cb: u32 = 0
+    while o < size {
+        let p = events + o
+        let flags = bios_r32(mut m, p + 4)
+        if flags == 0x2000 && bios_r32(mut m, p) == class && bios_r32(mut m, p + 8) == spec {
+            let mode = bios_r32(mut m, p + 0xC)
+            if mode == 0x2000 {
+                bios_w32(mut m, p + 4, 0x4000)
+            } else if mode == 0x1000 {
+                let h = bios_r32(mut m, p + 0x10)
+                if h != 0 {
+                    o += 0x1C
+                    cb = h
+                    break
+                }
+            }
+        }
+        o += 0x1C
+    }
+    (cb, o)
+}
+
+priv fn kern_deliver_trap(mut m: Machine) -> BiosStep {
+    let s1 = m.cpu.r[17]
+    let off = if s1 == 0 { 0 } else { s1 - 1 }
+    let class = bios_home(mut m, 0)
+    let spec = bios_home(mut m, 1)
+    let (cb, noff) = kern_deliver_scan(mut m, off, class, spec)
+    if cb != 0 {
+        m.cpu.r[17] = noff + 1
+        return bios_call(mut m, cb, 0, 0)
+    }
+    bios_finish(mut m, 0)
+}
+
+priv fn kern_redirect_return(mut m: Machine) -> BiosStep {
+    m.cpu.pc = kern_RETURN
+    m.cpu.npc = kern_RETURN + 4
+    m.cpu.in_delay = false
+    m.cpu.branch_taken = false
+    m.cpu.branch_target = 0
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+    .Done
+}
+
+@overflow(wrap)
+priv fn kern_redirect_to(mut m: Machine, at: u32) -> BiosStep {
+    m.cpu.pc = at
+    m.cpu.npc = at + 4
+    m.cpu.in_delay = false
+    m.cpu.branch_taken = false
+    m.cpu.branch_target = 0
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+    .Done
+}
+
+priv fn kern_redirect_hang(mut m: Machine) -> BiosStep {
+    kern_redirect_to(mut m, kern_HANG)
+}
+
+priv fn kern_system_error(mut m: Machine) -> BiosStep {
+    bios_log(mut m, "SystemError\n")
+    kern_redirect_hang(mut m)
+}
+
+@overflow(wrap)
+priv fn kern_open_event(mut m: Machine) -> BiosStep {
+    let slot = kern_get_free_evcb(mut m)
+    if slot == 0xFFFF_FFFF {
+        return bios_ret(mut m, 0xFFFF_FFFF)
+    }
+    let events = bios_r32(mut m, 0x120)
+    let p = events + slot * 0x1C
+    bios_w32(mut m, p + 0x00, bios_arg(mut m, 0))
+    bios_w32(mut m, p + 0x04, 0x1000)
+    bios_w32(mut m, p + 0x08, bios_arg(mut m, 1))
+    bios_w32(mut m, p + 0x0C, bios_arg(mut m, 2))
+    bios_w32(mut m, p + 0x10, bios_arg(mut m, 3))
+    bios_cost(mut m, 20)
+    bios_ret(mut m, slot | 0xF100_0000)
+}
+
+@overflow(wrap)
+priv fn kern_close_event(mut m: Machine) -> BiosStep {
+    let slot = bios_arg(mut m, 0) & 0xFFFF
+    let events = bios_r32(mut m, 0x120)
+    bios_w32(mut m, events + slot * 0x1C + 4, 0)
+    bios_ret(mut m, 1)
+}
+
+@overflow(wrap)
+priv fn kern_enable_event(mut m: Machine) -> BiosStep {
+    let slot = bios_arg(mut m, 0) & 0xFFFF
+    let events = bios_r32(mut m, 0x120)
+    let p = events + slot * 0x1C
+    if bios_r32(mut m, p + 4) != 0 {
+        bios_w32(mut m, p + 4, 0x2000)
+    }
+    bios_ret(mut m, 1)
+}
+
+@overflow(wrap)
+priv fn kern_disable_event(mut m: Machine) -> BiosStep {
+    let slot = bios_arg(mut m, 0) & 0xFFFF
+    let events = bios_r32(mut m, 0x120)
+    let p = events + slot * 0x1C
+    if bios_r32(mut m, p + 4) != 0 {
+        bios_w32(mut m, p + 4, 0x1000)
+    }
+    bios_ret(mut m, 1)
+}
+
+@overflow(wrap)
+priv fn kern_test_event(mut m: Machine) -> BiosStep {
+    let slot = bios_arg(mut m, 0) & 0xFFFF
+    let events = bios_r32(mut m, 0x120)
+    let p = events + slot * 0x1C
+    if bios_r32(mut m, p + 4) == 0x4000 {
+        bios_w32(mut m, p + 4, 0x2000)
+        return bios_ret(mut m, 1)
+    }
+    bios_ret(mut m, 0)
+}
+
+@overflow(wrap)
+priv fn kern_wait_event(mut m: Machine) -> BiosStep {
+    let slot = bios_arg(mut m, 0) & 0xFFFF
+    let events = bios_r32(mut m, 0x120)
+    let p = events + slot * 0x1C
+    let flags = bios_r32(mut m, p + 4)
+    if flags == 0x4000 {
+        bios_w32(mut m, p + 4, 0x2000)
+        return bios_ret(mut m, 1)
+    }
+    if flags == 0x2000 {
+        bios_cost(mut m, 20)
+        return .Again
+    }
+    bios_ret(mut m, 0)
+}
+
+@overflow(wrap)
+priv fn kern_undeliver_event(mut m: Machine) -> BiosStep {
+    let class = bios_arg(mut m, 0)
+    let spec = bios_arg(mut m, 1)
+    let events = bios_r32(mut m, 0x120)
+    let size = bios_r32(mut m, 0x124)
+    let o: u32 = 0
+    while o < size {
+        let p = events + o
+        if bios_r32(mut m, p + 4) == 0x4000 && bios_r32(mut m, p) == class &&
+           bios_r32(mut m, p + 8) == spec && bios_r32(mut m, p + 0x0C) == 0x2000 {
+            bios_w32(mut m, p + 4, 0x2000)
+        }
+        o += 0x1C
+    }
+    .Done
+}
+
+// ---- threads ----
+
+@overflow(wrap)
+priv fn kern_open_thread(mut m: Machine) -> BiosStep {
+    let slot = kern_get_free_tcb(mut m)
+    if slot == 0xFFFF_FFFF {
+        return bios_ret(mut m, 0xFFFF_FFFF)
+    }
+    let threads = bios_r32(mut m, 0x110)
+    let t = threads + slot * 0xC0
+    let pc = bios_arg(mut m, 0)
+    let sp = bios_arg(mut m, 1)
+    let gp = bios_arg(mut m, 2)
+    bios_w32(mut m, t + 0x00, 0x4000)
+    bios_w32(mut m, t + 0x04, 0x1000)
+    bios_w32(mut m, t + 0x78, gp)
+    bios_w32(mut m, t + 0x7c, sp)
+    bios_w32(mut m, t + 0x80, sp)
+    bios_w32(mut m, t + 0x88, pc)
+    bios_cost(mut m, 20)
+    bios_ret(mut m, slot | 0xFF00_0000)
+}
+
+@overflow(wrap)
+priv fn kern_close_thread(mut m: Machine) -> BiosStep {
+    let slot = bios_arg(mut m, 0) & 0xFFFF
+    let threads = bios_r32(mut m, 0x110)
+    bios_w32(mut m, threads + slot * 0xC0, 0x1000)
+    bios_ret(mut m, 1)
+}
+
+// ---- timers ----
+
+@overflow(wrap)
+priv fn kern_init_timer(mut m: Machine) -> BiosStep {
+    let t = bios_arg(mut m, 0) & 0xFFFF
+    if t >= 3 {
+        return bios_ret(mut m, 0)
+    }
+    let reload = bios_arg(mut m, 1) & 0xFFFF
+    let flags = bios_arg(mut m, 2) & 0xFFFF
+    let base = kern_IO_TIMER + t * 16
+    bios_w16(mut m, base + 4, 0)
+    bios_w16(mut m, base + 8, reload)
+    let mode: u32 = 0x0048
+    if (flags & 0x0010) != 0 { mode |= 0x0001 }
+    if (flags & 0x0001) == 0 { mode |= 0x0100 }
+    if (flags & 0x1000) != 0 { mode |= 0x0010 }
+    bios_w16(mut m, base + 4, mode)
+    bios_ret(mut m, 1)
+}
+
+@overflow(wrap)
+priv fn kern_get_timer(mut m: Machine) -> BiosStep {
+    let t = bios_arg(mut m, 0) & 0xFFFF
+    if t > 2 {
+        return bios_ret(mut m, 0)
+    }
+    let v = bios_r16(mut m, kern_IO_TIMER + t * 16)
+    bios_ret(mut m, v)
+}
+
+priv fn kern_enable_timer_irq(mut m: Machine) -> BiosStep {
+    let t = bios_arg(mut m, 0) & 0xFFFF
+    if t < 4 {
+        let mask = kern_TIMER_MASKS[t.to_u64()]
+        let im = bios_r32(mut m, kern_IO_IMASK)
+        bios_w32(mut m, kern_IO_IMASK, im | mask)
+    }
+    bios_ret(mut m, if t <= 2 { 1 } else { 0 })
+}
+
+priv fn kern_disable_timer_irq(mut m: Machine) -> BiosStep {
+    let t = bios_arg(mut m, 0) & 0xFFFF
+    if t < 4 {
+        let mask = kern_TIMER_MASKS[t.to_u64()]
+        let im = bios_r32(mut m, kern_IO_IMASK)
+        bios_w32(mut m, kern_IO_IMASK, im & ~mask)
+    }
+    bios_ret(mut m, 1)
+}
+
+@overflow(wrap)
+priv fn kern_restart_timer(mut m: Machine) -> BiosStep {
+    let t = bios_arg(mut m, 0) & 0xFFFF
+    if t > 2 {
+        return bios_ret(mut m, 0)
+    }
+    bios_w16(mut m, kern_IO_TIMER + t * 16, 0)
+    bios_ret(mut m, 1)
+}
+
+@overflow(wrap)
+priv fn kern_change_clear_rcnt(mut m: Machine) -> BiosStep {
+    let t = bios_arg(mut m, 0)
+    let flag = bios_arg(mut m, 1)
+    if t < 4 {
+        let old = bios_r32(mut m, kern_TIMER_ACK + t * 4)
+        bios_w32(mut m, kern_TIMER_ACK + t * 4, flag)
+        return bios_ret(mut m, old)
+    }
+    bios_ret(mut m, 0)
+}
+
+// ---- exception handlers ----
+
+priv fn kern_timer_verifier_trap(mut m: Machine, n: u32) -> BiosStep {
+    let s1 = m.cpu.r[17]
+    if s1 == 0 {
+        let mask = kern_TIMER_MASKS[n.to_u64()]
+        let im = bios_r32(mut m, kern_IO_IMASK)
+        let ir = bios_r32(mut m, kern_IO_IREG)
+        if (im & mask) == 0 || (ir & mask) == 0 {
+            return bios_finish(mut m, 0)
+        }
+        m.cpu.r[17] = 1
+    }
+    let off = m.cpu.r[17] - 1
+    let (cb, noff) = kern_deliver_scan(mut m, off, 0xF200_0000 + n, 2)
+    if cb != 0 {
+        m.cpu.r[17] = noff + 1
+        return bios_call(mut m, cb, 0, 0)
+    }
+    bios_finish(mut m, 1)
+}
+
+@overflow(wrap)
+priv fn kern_timer_handler_trap(mut m: Machine, n: u32) -> BiosStep {
+    if bios_r32(mut m, kern_TIMER_ACK + n * 4) == 0 {
+        return .Done
+    }
+    let mask = kern_TIMER_MASKS[n.to_u64()]
+    bios_w32(mut m, kern_IO_IREG, ~mask)
+    kern_redirect_return(mut m)
+}
+
+priv fn kern_irq_trap(mut m: Machine) -> BiosStep {
+    if m.cpu.r[17] == 0 {
+        bios_w32(mut m, bios_local(m, 0), 0)
+        bios_w32(mut m, bios_local(m, 1), 0)
+        bios_w32(mut m, bios_local(m, 2), 0)
+        m.cpu.r[17] = 1
+    }
+    let done = false
+    while !done {
+        let src = bios_r32(mut m, bios_local(m, 0))
+        if src >= 11 {
+            return bios_finish(mut m, 0)
+        }
+        let mask = kern_IRQ_MASKS[src.to_u64()]
+        let phase = bios_r32(mut m, bios_local(m, 2))
+        if phase == 0 {
+            let im = bios_r32(mut m, kern_IO_IMASK)
+            let ir = bios_r32(mut m, kern_IO_IREG)
+            if (im & mask) == 0 || (ir & mask) == 0 {
+                bios_w32(mut m, bios_local(m, 0), src + 1)
+                bios_w32(mut m, bios_local(m, 1), 0)
+                continue
+            }
+            bios_w32(mut m, bios_local(m, 2), 1)
+            bios_w32(mut m, bios_local(m, 1), 0)
+            phase = 1
+        }
+        let off = bios_r32(mut m, bios_local(m, 1))
+        let class = kern_IRQ_CLASSES[src.to_u64()]
+        let (cb, noff) = kern_deliver_scan(mut m, off, class, 0x1000)
+        bios_w32(mut m, bios_local(m, 1), noff)
+        if cb != 0 {
+            return bios_call(mut m, cb, 0, 0)
+        }
+        let ack = bios_r32(mut m, kern_IRQ_ACK + kern_IRQ_ACKIDX[src.to_u64()] * 4)
+        if ack != 0 {
+            bios_w32(mut m, kern_IO_IREG, ~mask)
+        }
+        bios_w32(mut m, bios_local(m, 0), src + 1)
+        bios_w32(mut m, bios_local(m, 1), 0)
+        bios_w32(mut m, bios_local(m, 2), 0)
+    }
+    bios_finish(mut m, 0)
+}
+
+@overflow(wrap)
+priv fn kern_syscall_trap(mut m: Machine) -> BiosStep {
+    let thread = kern_current_thread(mut m)
+    let cause = bios_r32(mut m, thread + 0x98)
+    let ex = cause & 0x3C
+    if m.cpu.r[17] == 0 {
+        if ex == 0 {
+            return bios_finish(mut m, 0)
+        }
+        if ex == 0x20 {
+            let rpc = bios_r32(mut m, thread + 0x88)
+            bios_w32(mut m, thread + 0x88, rpc + 4)
+            let a0 = bios_r32(mut m, thread + 0x18)
+            if a0 == 0 {
+                return kern_redirect_return(mut m)
+            }
+            if a0 == 1 {
+                let sr = bios_r32(mut m, thread + 0x94)
+                let v: u32 = if (sr & 0x404) == 0x404 { 1 } else { 0 }
+                bios_w32(mut m, thread + 0x10, v)
+                bios_w32(mut m, thread + 0x94, sr & ~0x404u32)
+                return kern_redirect_return(mut m)
+            }
+            if a0 == 2 {
+                let sr = bios_r32(mut m, thread + 0x94)
+                bios_w32(mut m, thread + 0x94, sr | 0x404)
+                return kern_redirect_return(mut m)
+            }
+            if a0 == 3 {
+                let a1 = bios_r32(mut m, thread + 0x1c)
+                bios_w32(mut m, thread + 0x10, 1)
+                let proc = bios_r32(mut m, 0x108)
+                bios_w32(mut m, proc, a1)
+                return kern_redirect_return(mut m)
+            }
+            m.cpu.r[17] = 1
+        } else {
+            m.cpu.r[17] = 1
+        }
+    }
+    let class: u32 = 0xF000_0010
+    let spec: u32 = if ex == 0x20 { 0x4000 } else { 0x1000 }
+    let off = m.cpu.r[17] - 1
+    let (cb, noff) = kern_deliver_scan(mut m, off, class, spec)
+    if cb != 0 {
+        m.cpu.r[17] = noff + 1
+        return bios_call(mut m, cb, 0, 0)
+    }
+    if ex == 0x20 {
+        return kern_redirect_return(mut m)
+    }
+    let a40 = bios_r32(mut m, 0x200 + 0x40 * 4)
+    kern_redirect_to(mut m, a40)
+}
+
+// ---- configuration ----
+
+priv fn kern_set_conf(mut m: Machine) -> BiosStep {
+    let ev = bios_arg(mut m, 0)
+    let th = bios_arg(mut m, 1)
+    let st = bios_arg(mut m, 2)
+    if ev.to_i32() < 0 || ev > 0x2000 || th.to_i32() < 1 || th > 0x2000 {
+        return .Done
+    }
+    let old_t = bios_r32(mut m, kern_CONFIG + 0)
+    let old_e = bios_r32(mut m, kern_CONFIG + 4)
+    let old_s = bios_r32(mut m, kern_CONFIG + 8)
+    bios_w32(mut m, kern_CONFIG + 0, th)
+    bios_w32(mut m, kern_CONFIG + 4, ev)
+    bios_w32(mut m, kern_CONFIG + 8, st)
+    m.cpu.sr = m.cpu.sr & ~0x401u32
+    mach_irq(mut m)
+    if kern_setup(mut m, ev, th) {
+        m.cpu.sr = m.cpu.sr | 0x401u32
+        mach_irq(mut m)
+        return .Done
+    }
+    bios_w32(mut m, kern_CONFIG + 0, old_t)
+    bios_w32(mut m, kern_CONFIG + 4, old_e)
+    bios_w32(mut m, kern_CONFIG + 8, old_s)
+    let _ = kern_setup(mut m, old_e, old_t)
+    m.cpu.sr = m.cpu.sr | 0x401u32
+    mach_irq(mut m)
+    .Done
+}
+
+// ---- dispatch ----
+
+priv fn kern_a_zero(n: u32) -> bool {
+    (n >= 0x57 && n <= 0x5A) || (n >= 0x73 && n <= 0x77) || (n >= 0x79 && n <= 0x7B) ||
+    n == 0x7D || n == 0x7F || n == 0x80 || (n >= 0x82 && n <= 0x8F) ||
+    n == 0xB0 || n == 0xB1 || n == 0xB3
+}
+
+priv fn kern_a_hang(n: u32) -> bool {
+    n == 0x3A || n == 0x40 || n == 0xA1 || n == 0x4F || n == 0x50 || n == 0x52 ||
+    n == 0x53 || n == 0x9A || n == 0x9B
+}
+
+priv fn kern_b_hang(n: u32) -> bool {
+    (n >= 0x1A && n <= 0x1F) || (n >= 0x21 && n <= 0x23) || n == 0x2A || n == 0x2B ||
+    n == 0x52 || n == 0x5A
+}
+
+pub fn kernel_trap(mut m: Machine, id: u32) -> BiosStep {
+    if id == kern_T_SYSCALL { return kern_syscall_trap(mut m) }
+    if id == kern_T_IRQ { return kern_irq_trap(mut m) }
+    if id >= kern_T_TVER && id < kern_T_TVER + 4 {
+        return kern_timer_verifier_trap(mut m, id - kern_T_TVER)
+    }
+    if id >= kern_T_THAND && id < kern_T_THAND + 4 {
+        return kern_timer_handler_trap(mut m, id - kern_T_THAND)
+    }
+    if id == kern_T_DELIVER { return kern_deliver_trap(mut m) }
+    if id < 0x100 {
+        let n = id
+        if n == 0x9C { return kern_set_conf(mut m) }
+        if kern_a_hang(n) { return kern_system_error(mut m) }
+        if kern_a_zero(n) { return bios_ret(mut m, 0) }
+        return .Other
+    }
+    if id < 0x200 {
+        let n = id & 0xFF
+        if n == 0x00 { return bios_ret(mut m, kern_heap_malloc(mut m, bios_arg(mut m, 0))) }
+        if n == 0x01 { kern_heap_free(mut m, bios_arg(mut m, 0)); return .Done }
+        if n == 0x02 { return kern_init_timer(mut m) }
+        if n == 0x03 { return kern_get_timer(mut m) }
+        if n == 0x04 { return kern_enable_timer_irq(mut m) }
+        if n == 0x05 { return kern_disable_timer_irq(mut m) }
+        if n == 0x06 { return kern_restart_timer(mut m) }
+        if n == 0x08 { return kern_open_event(mut m) }
+        if n == 0x09 { return kern_close_event(mut m) }
+        if n == 0x0A { return kern_wait_event(mut m) }
+        if n == 0x0B { return kern_test_event(mut m) }
+        if n == 0x0C { return kern_enable_event(mut m) }
+        if n == 0x0D { return kern_disable_event(mut m) }
+        if n == 0x0E { return kern_open_thread(mut m) }
+        if n == 0x0F { return kern_close_thread(mut m) }
+        if n == 0x18 {
+            bios_w32(mut m, kern_JMPBUF_PTR, kern_DFLT_JMPBUF)
+            return bios_ret(mut m, kern_DFLT_JMPBUF)
+        }
+        if n == 0x19 {
+            bios_w32(mut m, kern_JMPBUF_PTR, bios_arg(mut m, 0))
+            return .Done
+        }
+        if n == 0x20 { return kern_undeliver_event(mut m) }
+        if n == 0x56 { return bios_ret(mut m, 0x674) }
+        if n == 0x57 { return bios_ret(mut m, 0x874) }
+        if kern_b_hang(n) { return kern_system_error(mut m) }
+        return .Other
+    }
+    if id < 0x300 {
+        let n = id & 0xFF
+        if n == 0x00 { return bios_ret(mut m, kern_enqueue_rcnt(mut m, bios_arg(mut m, 0))) }
+        if n == 0x01 { return bios_ret(mut m, kern_enqueue_syscall(mut m, bios_arg(mut m, 0))) }
+        if n == 0x02 {
+            let _ = kern_enqueue_raw(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))
+            return bios_ret(mut m, 0)
+        }
+        if n == 0x03 {
+            let p = kern_dequeue_raw(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))
+            return bios_ret(mut m, p)
+        }
+        if n == 0x04 { return bios_ret(mut m, kern_get_free_evcb(mut m)) }
+        if n == 0x05 { return bios_ret(mut m, kern_get_free_tcb(mut m)) }
+        if n == 0x07 { kern_install_vector(mut m); return .Done }
+        if n == 0x08 { kern_heap_init(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1)); return .Done }
+        if n == 0x0A { return kern_change_clear_rcnt(mut m) }
+        if n == 0x0B { return kern_system_error(mut m) }
+        if n == 0x0C { return bios_ret(mut m, kern_enqueue_irq(mut m, bios_arg(mut m, 0))) }
+        if n == 0x0D {
+            let irq = bios_arg(mut m, 0)
+            if irq < 11 {
+                bios_w32(mut m, kern_IRQ_ACK + irq * 4, bios_arg(mut m, 1))
+            }
+            return .Done
+        }
+        if (n >= 0x0E && n <= 0x11) || n == 0x14 {
+            return bios_ret(mut m, 0)
+        }
+        return .Other
+    }
+    .Other
+}
+
+// ---- ROM ----
+
+priv fn kern_changeth_asm(mut a: Asm) -> u32 {
+    let at = a.here()
+    a.imm(12, R_A0, R_A0, 0xFFFF) // andi a0, a0, 0xffff
+    kern_sll(mut a, R_T0, R_A0, 7)
+    kern_sll(mut a, R_T1, R_A0, 6)
+    a.reg(33, R_T1, R_T0, R_T1) // addu t1, t0, t1
+    a.imm(9, 0, R_T2, 0x110)
+    a.lw(R_T2, 0, R_T2)
+    a.nop()
+    a.reg(33, R_A1, R_T1, R_T2) // addu a1, t1, t2
+    a.imm(9, 0, R_A0, 3)
+    a.word(0x0000_000C) // syscall
+    a.jr(R_RA)
+    at
+}
+
+pub fn kernel_rom(mut a: Asm) {
+    let sysv = a.driver(kern_T_SYSCALL)
+    a.words[(kern_ROM_SLOT + kern_SLOT_SYSCALL).to_u64()] = sysv
+    let irqv = a.driver(kern_T_IRQ)
+    a.words[(kern_ROM_SLOT + kern_SLOT_IRQ).to_u64()] = irqv
+    let n: u32 = 0
+    while n < 4 {
+        let tv = a.driver(kern_T_TVER + n)
+        a.words[(kern_ROM_SLOT + kern_SLOT_TVER + n).to_u64()] = tv
+        n += 1
+    }
+    n = 0
+    while n < 4 {
+        let th = kern_plain_stub(mut a, kern_T_THAND + n)
+        a.words[(kern_ROM_SLOT + kern_SLOT_THAND + n).to_u64()] = th
+        n += 1
+    }
+    let dev = a.driver(kern_T_DELIVER)
+    a.entry(1, 0x07, dev)
+    let th = kern_changeth_asm(mut a)
+    a.entry(1, 0x10, th)
+    a.entry(1, 0x17, kern_RETURN)
+    a.entry(2, 0x06, kern_HANDLER)
+    a.entry(0, 0x9D, kern_GETCONF)
+    a.entry(1, 0x5B, kern_B5B_STUB)
+}
