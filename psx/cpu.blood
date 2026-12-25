@@ -422,6 +422,10 @@ priv fn cpu_do_store(mut m: Machine, op: u32, rs: u32, rt: u32, imm: u32) -> boo
 priv fn cpu_hook(mut m: Machine, pc: u32) -> bool {
     let p = pc & 0x1FFF_FFFF
     if p == 0x30000 {
+        if m.skip_intro && !intro_step(mut m) {
+            m.cycle += 500
+            return true
+        }
         if !m.exe_pending {
             if !m.skip_intro { return false }
             m.cpu.pc = m.cpu.r[31]
