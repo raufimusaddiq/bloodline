@@ -52,6 +52,10 @@ pub struct Machine {
     /// Bloodline's intro: the picture it has got to, plus one, and the cycle it began.
     pub intro_frame: u32
     pub intro_start: u64
+    /// Its sound, empty when there is none to play, how much has been played, and how loud the end still is.
+    pub intro_sound: Vec<f32>
+    pub intro_heard: u64
+    pub intro_tail: i32
     /// Interleaved stereo at 48 kHz, a ring of AUDIO_CAP frames.
     pub audio: Vec<f32>
     pub audio_head: u64
@@ -112,6 +116,9 @@ pub fn Machine.new() -> Machine {
         skip_intro: false
         intro_frame: 0
         intro_start: 0
+        intro_sound: []
+        intro_heard: 0
+        intro_tail: 0
         audio: Vec.filled(AUDIO_CAP * 2, 0.0f32)
         audio_head: 0
         audio_len: 0
@@ -196,6 +203,11 @@ pub fn mach_spu(mut m: Machine) {
         let out = spu_sample(mut m.spu, cd)
         let l = (out & 0xFFFF).to_i16().to_i32()
         let r = (out >> 16).to_i16().to_i32()
+        if m.intro_sound.len() > 0 {
+            let (il, ir) = intro_hear(mut m)
+            l = std.num.clamp(l + il, -32768, 32767)
+            r = std.num.clamp(r + ir, -32768, 32767)
+        }
         let pl = m.rs_left
         let pr = m.rs_right
         let ph = m.rs_phase

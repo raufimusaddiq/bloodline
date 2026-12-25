@@ -1,0 +1,144 @@
+namespace psx
+
+// The intro's sound, made when the intro starts: tiles rattling together over a rising rumble, a note
+// for each button, a heavy hit as the red strip lands, and a rush as it all flies apart.
+// Times are the pictures `intro.blood` counts in.
+
+const INTRO_PICTURE: i32 = 737
+const INTRO_SAMPLES: i32 = INTRO_FRAMES * INTRO_PICTURE
+/// Samples over which the sound dies away when the intro is over or skipped.
+const INTRO_TAIL: i32 = 2048
+
+priv struct IntroVoice {
+    at: i32
+    len: i32
+    /// Start and end pitch in Hz.
+    from: f32
+    to: f32
+    level: f32
+    /// How far it has died away by its end, as an exponent.
+    fall: f32
+    attack: f32 = 60.0
+    /// 0 is left, 1 is right.
+    pan: f32 = 0.5
+}
+
+priv fn intro_voice(mut out: Vec<f32>, v: IntroVoice) {
+    let phase: f32 = 0.0
+    let hz = v.from
+    let bend = std.f32.exp(std.f32.ln(v.to / v.from) * 4.0 / v.len.to_f32())
+    let env = v.level
+    let decay = std.f32.exp(-v.fall / v.len.to_f32())
+    for i in 0i32..v.len {
+        let at = v.at + i
+        if at >= INTRO_SAMPLES { return }
+        phase += hz / 44100.0
+        if phase >= 1.0 { phase -= 1.0 }
+        // The bend is over in the first quarter.
+        if i < v.len / 4 { hz *= bend }
+        env *= decay
+        let edge = std.f32.min(i.to_f32() / v.attack, 1.0) * std.f32.min((v.len - i).to_f32() / 200.0, 1.0)
+        let y = std.f32.sin(phase * 6.2831853) * env * edge
+        out[(at * 2).to_u64()] += y * (1.5 - v.pan)
+        out[(at * 2 + 1).to_u64()] += y * (0.5 + v.pan)
+    }
+}
+
+/// Filtered noise from picture `at` for `len` pictures, its loudness going from `a` through `b` to nothing.
+priv fn intro_rush(mut out: Vec<f32>, at: i32, len: i32, peak: i32, level: f32, dull: f32, bright: f32) {
+    let first = at * INTRO_PICTURE
+    let n = len * INTRO_PICTURE
+    let top = peak * INTRO_PICTURE
+    let l: f32 = 0.0
+    let r: f32 = 0.0
+    for i in 0i32..n {
+        if first + i >= INTRO_SAMPLES { return }
+        let k = if i < top { i.to_f32() / top.to_f32() } else { (n - i).to_f32() / (n - top).to_f32() }
+        let open = dull + (bright - dull) * k * k
+        l += ((intro_noise(i, at) - 128).to_f32() / 128.0 - l) * open
+        r += ((intro_noise(i, at + 500) - 128).to_f32() / 128.0 - r) * open
+        let g = level * k * k
+        out[((first + i) * 2).to_u64()] += l * g
+        out[((first + i) * 2 + 1).to_u64()] += r * g
+    }
+}
+
+/// The tick of tile (cx, cy) landing or leaving.
+priv fn intro_tick(mut out: Vec<f32>, cx: i32, cy: i32, picture: i32, level: f32) {
+    let n = intro_noise(cx, cy + 300)
+    let hz = 700.0 + n.to_f32() * 7.0
+    let at = picture * INTRO_PICTURE + intro_noise(cy, cx + 60) * 5
+    intro_voice(mut out, IntroVoice { at, len: 420, from: hz, to: hz * 0.6, level, fall: 5.0, attack: 6.0, pan: cx.to_f32() / 34.0 })
+}
+
+/// The whole sound, left and right by turns, from -1 to 1.
+pub fn intro_sound() -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled((INTRO_SAMPLES * 2).to_u64(), 0.0f32)
+    // Gathering: a low rush that swells until the pad is whole.
+    intro_rush(mut out, 0, 56, 45, 1.7, 0.01, 0.16)
+    intro_voice(mut out, IntroVoice { at: 0, len: 52 * INTRO_PICTURE, from: 41.0, to: 55.0, level: 0.3, fall: 0.6, attack: 30000.0 })
+    intro_voice(mut out, IntroVoice { at: 0, len: 52 * INTRO_PICTURE, from: 82.0, to: 110.0, level: 0.16, fall: 0.6, attack: 30000.0 })
+    // Phone speakers leave out the lowest notes, so the rumble and the chord have higher ones too.
+    intro_voice(mut out, IntroVoice { at: 0, len: 52 * INTRO_PICTURE, from: 246.0, to: 440.0, level: 0.07, fall: 0.3, attack: 30000.0 })
+    for cy in 0i32..18 {
+        for cx in 0i32..34 {
+            if (cx + cy * 3) % 4 != 0 { continue }
+            let n = intro_noise(cx, cy)
+            intro_tick(mut out, cx, cy, n / 13 + 20, 0.07)
+            intro_tick(mut out, cx, cy, INTRO_LEAVE_AT + n / 24, 0.04)
+        }
+    }
+    intro_voice(mut out, IntroVoice { at: 47 * INTRO_PICTURE, len: 9000, from: 170.0, to: 80.0, level: 0.4, fall: 6.0 })
+    // The four buttons, going up a D minor chord.
+    let notes: [f32; 4] = [587.33, 698.46, 880.0, 1174.66]
+    for i in 0i32..4 {
+        let at = (INTRO_KEYS_AT + i * 5) * INTRO_PICTURE
+        let hz = notes[i.to_u64()]
+        let pan = 0.6 + i.to_f32() * 0.05
+        intro_voice(mut out, IntroVoice { at, len: 300, from: 2600.0, to: 1300.0, level: 0.2, fall: 5.0, attack: 4.0, pan })
+        intro_voice(mut out, IntroVoice { at, len: 17000, from: hz, to: hz, level: 0.17, fall: 6.0, attack: 40.0, pan })
+        intro_voice(mut out, IntroVoice { at, len: 6000, from: hz * 2.0, to: hz * 2.0, level: 0.05, fall: 6.0, attack: 40.0, pan })
+    }
+    // The strip cuts in and lands.
+    intro_rush(mut out, INTRO_STRIP_AT - 4, 9, 7, 0.9, 0.1, 0.5)
+    let hit = (INTRO_STRIP_AT + 3) * INTRO_PICTURE
+    intro_voice(mut out, IntroVoice { at: hit, len: 34000, from: 190.0, to: 44.0, level: 1.3, fall: 6.0, attack: 30.0 })
+    intro_voice(mut out, IntroVoice { at: hit, len: 9000, from: 760.0, to: 180.0, level: 0.7, fall: 6.0, attack: 10.0 })
+    intro_rush(mut out, INTRO_STRIP_AT + 3, 16, 1, 1.6, 0.02, 0.35)
+    // A D minor chord rings on under the name, slightly apart left and right.
+    let chord: [f32; 6] = [73.42, 146.83, 220.0, 349.23, 440.0, 587.33]
+    for hz in chord {
+        let level = if hz < 200.0 { 0.14 } else { 0.08 }
+        intro_voice(mut out, IntroVoice { at: hit, len: 70000, from: hz, to: hz, level, fall: 2.6, attack: 900.0, pan: 0.2 })
+        intro_voice(mut out, IntroVoice { at: hit, len: 70000, from: hz * 1.004, to: hz * 1.004, level, fall: 2.6, attack: 900.0, pan: 0.8 })
+    }
+    // The light going over the pad.
+    intro_voice(mut out, IntroVoice { at: INTRO_SHINE_AT * INTRO_PICTURE, len: 30000, from: 880.0, to: 880.0, level: 0.05, fall: 2.0, attack: 12000.0, pan: 0.2 })
+    intro_voice(mut out, IntroVoice { at: INTRO_SHINE_AT * INTRO_PICTURE + 4000, len: 28000, from: 1174.66, to: 1174.66, level: 0.04, fall: 2.0, attack: 12000.0, pan: 0.8 })
+    // Everything flies apart.
+    intro_rush(mut out, INTRO_LEAVE_AT, 28, 7, 1.5, 0.02, 0.16)
+    let fade = 14 * INTRO_PICTURE
+    for i in 0i32..INTRO_SAMPLES {
+        let g = std.f32.min((INTRO_SAMPLES - i).to_f32() / fade.to_f32(), 1.0) * 0.7
+        for side in 0i32..2 {
+            let at = (i * 2 + side).to_u64()
+            let y = out[at]
+            // Loud parts lean on each other instead of clipping.
+            out[at] = y / std.f32.sqrt(1.0 + y * y) * g
+        }
+    }
+    out
+}
+
+/// The intro's next sample, left and right. Once the intro is over it dies away quickly.
+pub fn intro_hear(mut m: Machine) -> (i32, i32) {
+    let at = m.intro_heard * 2
+    if m.intro_frame == 0 { m.intro_tail -= 1 }
+    if m.intro_tail <= 0 || at + 1 >= m.intro_sound.len() {
+        m.intro_sound = []
+        return (0, 0)
+    }
+    m.intro_heard += 1
+    let g = m.intro_tail.to_f32() / INTRO_TAIL.to_f32() * 32767.0
+    ((m.intro_sound[at] * g).to_i32(), (m.intro_sound[at + 1] * g).to_i32())
+}

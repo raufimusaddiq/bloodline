@@ -22,6 +22,7 @@ const KEY_NAMES = { up: "Up", down: "Down", left: "Left", right: "Right", l3: "L
 const FIXED_HELP = [["Always pauses", "Esc"], ["Controller pause", "Select + Start"]];
 
 const ext = name => (name.match(/\.([^.]+)$/) || [, ""])[1].toLowerCase();
+const kept = key => { try { return JSON.parse(sessionStorage.getItem(key)); } catch (e) { return null; } };
 const stem = name => name.replace(/\.[^.]+$/, "");
 const baseName = path => path.split(/[\\/]/).pop();
 
@@ -675,6 +676,8 @@ async function fatal(msg) {
   show("setup");
   say(msg, $("msg"));
   refreshExtras();
+  // An update may have taken this page's files away.
+  freshen(true);
 }
 
 function loop(now) {
@@ -1055,6 +1058,42 @@ async function copyLink() {
   catch (e) { $("share-msg").textContent = LINK; }
 }
 
+/* ---------- updates ---------- */
+// Each release has its own address, so an open page can tell from the site's front page that there is
+// a newer one. It reloads by itself, but never while a game or a file is open or being chosen.
+const versionIn = text => (text.match(/\/v\/([0-9a-f]{16})\//) || [])[1];
+const version = versionIn(base.href);
+const updated = kept("updated"); // { to, screen, kind, failed }: why this page was reloaded, if it was
+let picking = false, opening = 0, checking = false;
+const idle = () => !session && !picking && !opening && !waiting && !openDialog();
+async function freshen(failed) {
+  // A file that is picked but not played yet would be lost, unless it could not be played anyway.
+  const free = () => idle() && (!picked || failed === true);
+  if (checking || !version || document.hidden || !free()) return;
+  checking = true;
+  try {
+    const reply = await fetch("/", { cache: "no-cache" });
+    const now = reply.ok ? versionIn(await reply.text()) : null;
+    // Reloading once for a version is enough: if that did not bring it, something keeps the old page.
+    if (!now || now === version || (updated && updated.to === now) || !free()) return;
+    sessionStorage.setItem("updated", JSON.stringify({ to: now, screen: document.body.dataset.screen, kind, failed: failed === true }));
+    location.reload();
+  } catch (e) {} finally { checking = false; }
+}
+setInterval(freshen, 60000);
+window.addEventListener("online", freshen);
+window.addEventListener("pageshow", e => { if (e.persisted) freshen(); });
+// A file window that closes without a choice says so, except in older browsers: there the next tap does.
+for (const id of ["file", "savefile", "biosfile"]) {
+  $(id).addEventListener("click", () => { picking = true; });
+  for (const type of ["change", "cancel"]) $(id).addEventListener(type, () => { picking = false; });
+}
+window.addEventListener("pointerdown", () => { picking = false; }, true);
+async function whileOpening(work) {
+  opening++;
+  try { return await work; } finally { opening--; }
+}
+
 /* ---------- layout ---------- */
 function layout() {
   if (!session) return;
@@ -1108,10 +1147,10 @@ $("back").addEventListener("click", goHome);
 $("open").addEventListener("click", () => {
   if (notYet()) return sayNotYet();
   $("file").value = ""; $("file").click(); });
-$("file").addEventListener("change", e => choose(e.target.files));
-$("savefile").addEventListener("change", e => { if (e.target.files[0]) importSave(e.target.files[0]); });
+$("file").addEventListener("change", e => whileOpening(choose(e.target.files)));
+$("savefile").addEventListener("change", e => { if (e.target.files[0]) whileOpening(importSave(e.target.files[0])); });
 $("bios-load").addEventListener("click", () => { $("biosfile").value = ""; $("biosfile").click(); });
-$("biosfile").addEventListener("change", e => { if (e.target.files[0]) loadBios(e.target.files[0]); });
+$("biosfile").addEventListener("change", e => { if (e.target.files[0]) whileOpening(loadBios(e.target.files[0])); });
 $("bios-remove").addEventListener("click", async () => {
   try { await del("bios"); } catch (e) { say("Could not remove the BIOS.", $("msg")); }
   refreshExtras();
@@ -1123,6 +1162,7 @@ $("reset").addEventListener("click", () => { if (session && session.ready) { ses
 $("quit").addEventListener("click", async () => {
   await stop();
   goHome();
+  freshen();
 });
 $("menu").addEventListener("cancel", e => { e.preventDefault(); resume(); });
 for (const b of all("[data-mute]")) b.addEventListener("click", () => { unlockAudio(); setMuted(!muted); sync(); });
@@ -1146,14 +1186,14 @@ window.addEventListener("drop", e => {
   const want = only("gba") ? "gba" : only("psx") ? "psx" : !either ? null : !$("setup").hidden ? kind : files.some(f => ext(f.name) === "bin") ? "psx" : kind;
   if (want && (want !== kind || $("setup").hidden)) openConsole(want);
   if (!want && $("setup").hidden) openConsole(kind);
-  choose(files);
+  whileOpening(choose(files));
 });
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     pause();
     if (session) flush(session);
-  }
+  } else freshen();
 });
 window.addEventListener("pagehide", () => {
   const s = session;
@@ -1182,7 +1222,9 @@ window.addEventListener("touchstart", e => {
 sweepScratch();
 // For tests: how the running game is doing.
 window.gameStats = () => session && session.stats;
-show("home");
+if (updated && updated.to === version && updated.screen !== "home" && CONSOLES[updated.kind]) openConsole(updated.kind);
+else show("home");
+if (updated && updated.to === version) toast("Bloodline was updated." + (updated.failed ? " Open your game again." : ""));
 if (ui) {
   ui.playWith(menuSound);
   // If the menu breaks mid-game, fall back to the plain pause dialog.
