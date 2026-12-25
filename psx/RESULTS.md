@@ -1,11 +1,13 @@
-# PS1 core: what was checked
+# PSX core: what was checked
 
-Emulator: this package, built to Wasm. Built-in BIOS: OpenBIOS (bios/openbios.bin, MIT, licence beside it),
-embedded as a constant in bios_data.blood because the page's interface has no way to hand over a built-in
-BIOS. A BIOS the user loads (kind 3) replaces it.
+Emulator: this package, built to Wasm, with its own BIOS (`bios*.blood`). A BIOS the user loads (kind 3)
+replaces it. OpenBIOS (`openbios_tests.blood`, MIT, licence in `bios/`) is only there for tests to compare with.
 
-## 1. OpenBIOS boot
-Boots, prints its banner on TTY and draws its shell (spinning cube).
+## 1. BIOS
+The same calls are made on our BIOS and on OpenBIOS and their results compared. Run on both, 71 of 72 small
+homebrew programs end on the same picture (the last one is a moving scene), the 240p Test Suite's menus,
+patterns and reset match, and the ps1-tests below give the same results. A real game was played on ours
+through its opening, saved to a memory card and loaded again on both.
 
 ## 2. ps1-tests (16 pass, 22 fail, 10 not judged)
 A pass means every reference TTY line appears in order and/or the picture is pixel-identical at 15 bits

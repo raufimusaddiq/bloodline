@@ -1440,3 +1440,40 @@ test "bios files async cd reentrant callback" {
     assert bios_r32(mut m, ctrl) == 1
     assert bios_r8(mut m, ctrl + 4) == 2
 }
+
+test "bios files a missing card file still ends with its card events" {
+    let m = bios_test_ours()
+    assert files_ft_call(mut m, 1, 0x4A, [0], b"") == 0
+    let _ = files_ft_call(mut m, 1, 0x4B, [], b"")
+    let log: u32 = 0x8002_2000
+    pads_t_record_stub(mut m, 0x8002_0000, log)
+    bios_w32(mut m, BIOS_TABLE_B + 7 * 4, 0x8002_0000)
+    let path: u32 = 0x8002_4000
+    bios_put_text(mut m, path, b"bu00:NOTHING")
+    assert files_ft_call(mut m, 1, 0x32, [path, 1], b"") == 0xFFFF_FFFF
+    let n = pads_t_log_count(mut m, log)
+    assert n > 0
+    assert pads_t_log_class(mut m, log, n - 1) == 0xF000_0011
+    assert pads_t_log_spec(mut m, log, n - 1) == 4
+}
+
+test "bios files takes back the interrupt of a program's own CD command" {
+    let m = bios_test_ours()
+    assert files_ft_call(mut m, 0, 0x95, [], b"") == 1
+    let log: u32 = 0x8002_2000
+    pads_t_record_stub(mut m, 0x8002_0000, log)
+    bios_w32(mut m, BIOS_TABLE_B + 7 * 4, 0x8002_0000)
+    assert files_ft_call(mut m, 0, 0x90, [], b"") == 0
+    bios_w8(mut m, 0x1F80_1800, 0)
+    bios_w8(mut m, 0x1F80_1801, 1)
+    let limit = m.cycle + 1_000_000
+    m.cpu.sr = 0x4000_0000
+    while (m.irq_status & 4) == 0 && m.cycle < limit { bios_test_step(mut m) }
+    assert (m.irq_status & 4) != 0
+    assert files_ft_call(mut m, 0, 0x90, [], b"") == 1
+    assert pads_t_log_count(mut m, log) == 1
+    assert pads_t_log_class(mut m, log, 0) == 0xF000_0003
+    assert pads_t_log_spec(mut m, log, 0) == 0x200
+    bios_w8(mut m, 0x1F80_1800, 1)
+    assert (bios_r8(mut m, 0x1F80_1803) & 7) == 0
+}
