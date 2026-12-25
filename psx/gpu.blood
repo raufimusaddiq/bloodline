@@ -215,7 +215,7 @@ priv fn gpu_tex_ctx(g: Gpu, cmd: u32, page: u32, clut: u32, is_rect: bool) -> Ra
         (e1 & 0x0e00) | (page & 0x1ff) | (page & 0x800)
     } else { e1 }
     let depth = ((eff >> 7) & 3).to_i32()
-    let abr = ((e1 >> 5) & 3).to_i32()
+    let abr = ((eff >> 5) & 3).to_i32()
     let dither = if is_rect { false } else { (e1 & 0x200) != 0 && (gouraud || (textured && !raw)) }
     RasCtx {
         clip_x1: g.draw_x1,
