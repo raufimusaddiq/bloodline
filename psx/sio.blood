@@ -142,6 +142,19 @@ pub fn sio_analog(mut s: Sio, pad: u32, on: bool, rx: u8, ry: u8, lx: u8, ly: u8
     }
 }
 
+pub fn sio_sticks(mut s: Sio, pad: u32, rx: u8, ry: u8, lx: u8, ly: u8) {
+    let on = sio_pad_type(s, pad) == 0x73
+    sio_analog(mut s, pad, on, rx, ry, lx, ly)
+}
+
+/// The pads' Analog button, which a game can lock.
+pub fn sio_analog_press(mut s: Sio) {
+    let on = !s.pad0.analog_on
+    if !s.pad0.analog_lock { s.pad0.analog_on = on }
+    if !s.pad1.analog_lock { s.pad1.analog_on = on }
+}
+
+/// Bits 0 to 7 are the big motor's strength, bit 8 the small motor.
 pub fn sio_rumble(s: Sio, pad: u32) -> u32 {
     let p = if pad == 0 { s.pad0 } else { s.pad1 }
     let r: u32 = p.rumble_m1.to_u32()

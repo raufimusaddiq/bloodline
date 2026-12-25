@@ -53,10 +53,42 @@ pub fn core_buttons(handle: u64, pad: u32, mask: u32) {
     c.buttons(pad, mask)
 }
 
+/// Whether the pad is in analog mode: only then does the game see the sticks.
+@export("core_analog")
+pub fn core_analog(handle: u64, pad: u32) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    if pad < 2 && sio_pad_type(c.m.sio, pad) == 0x73 { 1 } else { 0 }
+}
+
+@export("core_analog_press")
+pub fn core_analog_press(handle: u64) {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    sio_analog_press(mut c.m.sio)
+}
+
+/// Bits 0 to 7 are the big motor's strength, bit 8 the small motor.
+@export("core_rumble")
+pub fn core_rumble(handle: u64, pad: u32) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    if pad < 2 { sio_rumble(c.m.sio, pad) } else { 0 }
+}
+
+/// The next disc loaded goes into the running console: the lid opens, and closes again on the new disc.
+@export("core_disc_swap")
+pub fn core_disc_swap(handle: u64, on: u32) {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    c.swap = on != 0
+}
+
 @export("core_sticks")
 pub fn core_sticks(handle: u64, pad: u32, rx: u32, ry: u32, lx: u32, ly: u32) {
-    // A digital pad: the sticks are not wired.
-    let _ = (pad, rx, ry, lx, ly)
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    c.sticks(pad, rx, ry, lx, ly)
 }
 
 @export("core_run_frame")

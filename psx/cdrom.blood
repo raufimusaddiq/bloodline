@@ -17,6 +17,7 @@ const cd_FIRST: i64 = 30000
 const cd_FIRST_LATE: i64 = 60000
 const cd_GETID_WAIT: i64 = 18944
 const cd_PAUSE_1: i64 = 0x21181c
+const cd_LID: i64 = 67_737_600
 const cd_PAUSE_2: i64 = 0x10bd93
 const cd_PAUSE_IDLE: i64 = 0x1df2
 const cd_STOP_1: i64 = 0xd38aca
@@ -31,6 +32,8 @@ const cd_XA_NEG: [i32; 4] = [0, 0, -52, -55]
 pub struct Cdrom {
     disc: Disc,
     has_disc: bool,
+    /// When an open lid closes on the disc in it; 0 when it is closed.
+    lid_at: i64,
     now: i64,
     next_ok: i64,
     bank: u8,
@@ -130,6 +133,7 @@ pub fn Cdrom.new() -> Cdrom {
     Cdrom {
         disc: empty_disc,
         has_disc: false,
+        lid_at: 0,
         now: 0,
         next_ok: 0,
         bank: 0,
@@ -458,6 +462,28 @@ pub fn cd_insert(mut c: Cdrom, move d: Disc) {
     cd_reset_state(mut c)
 }
 
+/// Another disc for a running game: the lid opens, stays open for two seconds, and closes.
+@overflow(wrap)
+pub fn cd_swap(mut c: Cdrom, move d: Disc) {
+    c.disc = d
+    c.q_bad.clear()
+    c.has_disc = false
+    c.lid_at = c.now + cd_LID
+    c.op_kind = 0
+    c.read_active = false
+    c.read_last_valid = false
+    c.play_started = false
+    c.play_fast = 0
+    c.setloc_pending = false
+    c.pending_valid = false
+    c.latest_valid = false
+    c.q_head = 0
+    c.q_count = 0
+    for i in 0..cd_RING.to_u64() { c.ring_lba[i] = -1 }
+    c.status = 0x10
+    cd_q_push2(mut c, 5, c.now + cd_FIRST, 0x11, 0x08)
+}
+
 pub fn cd_eject(mut c: Cdrom) {
     c.has_disc = false
     c.disc.tracks.clear()
@@ -471,6 +497,11 @@ pub fn cd_eject(mut c: Cdrom) {
 
 @overflow(wrap)
 priv fn cd_reset_state(mut c: Cdrom) {
+    // A power cycle finds the lid closed.
+    if c.lid_at != 0 {
+        c.lid_at = 0
+        c.has_disc = true
+    }
     c.next_ok = c.now
     c.bank = 0
     c.param_len = 0
@@ -1206,6 +1237,13 @@ priv fn cd_finish_op(mut c: Cdrom) {
 @overflow(wrap)
 pub fn cd_tick(mut c: Cdrom, cycles: i32) -> bool {
     if cycles > 0 { c.now += cycles.to_i64() }
+    if c.lid_at != 0 && c.now >= c.lid_at {
+        c.lid_at = 0
+        c.has_disc = true
+        // Spinning again; the open lid shows until a program asks for the status.
+        c.status = 0x12
+        c.cur_lba = cd_first_lba(c)
+    }
     loop (guard: i32 = 0) {
         if guard >= 16 { break }
         if c.cur_int == 0 && c.pending_valid { cd_flush_pending(mut c) }
@@ -1254,7 +1292,7 @@ priv fn cd_exec_command(mut c: Cdrom) {
         }
         let st = cd_stat(c)
         cd_q_push1(mut c, 3, at, st)
-        c.status &= 0xEF
+        if c.lid_at == 0 { c.status &= 0xEF }
         return
     }
     if cmd == 0x02 {
@@ -1893,6 +1931,7 @@ pub fn cd_until(c: Cdrom) -> i64 {
         if c.busy && c.cmd_timer < at { at = c.cmd_timer }
     }
     if c.op_kind != 0 && c.op_at < at { at = c.op_at }
+    if c.lid_at != 0 && c.lid_at < at { at = c.lid_at }
     if c.read_active && (c.status & 0x20) != 0 && c.read_next < at { at = c.read_next }
     if c.play_started && (c.status & 0x80) != 0 && c.now + 112896 < at { at = c.now + 112896 }
     if at <= c.now { 1 } else { at - c.now }

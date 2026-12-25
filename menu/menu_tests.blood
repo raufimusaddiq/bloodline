@@ -344,3 +344,22 @@ test "shared pictures fill their size and take odd game pictures" {
         }
     }
 }
+
+test "the pause menu offers the disc and the sticks only when they are there" {
+    let s = State.new()
+    set_flags(mut s, F_SOUND | F_FULLSCREEN | F_RESUME)
+    for size in [(320.0f32, 568.0f32), (390.0, 844.0), (667.0, 375.0), (1280.0, 800.0)] {
+        resize(mut s, size.0, size.1, 1.0)
+        set_flags(mut s, F_SOUND | F_FULLSCREEN | F_RESUME)
+        show(mut s, PAUSE)
+        assert s.plan.n == 6
+        set_flags(mut s, F_SOUND | F_FULLSCREEN | F_RESUME | F_DISC | F_STICKS)
+        show(mut s, PAUSE)
+        assert s.plan.n == 8
+        for i in 0..8u64 {
+            let it = s.items[i]
+            assert it.x >= 0 && it.y >= 0 && it.x + it.w <= size.0.to_i32() + 1 && it.y + it.h <= size.1.to_i32() + 1
+        }
+    }
+    assert label_now(s, A_ANALOG) == "Analog off"
+}

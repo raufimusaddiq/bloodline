@@ -18,6 +18,8 @@ pub struct Core {
     file_sizes: Vec<u64>
     wanted: i32
     region_pending: bool
+    // The next disc goes into the running console.
+    swap: bool
     scratch: Vec<u8>
     raw: Vec<u8>
 }
@@ -31,6 +33,7 @@ pub fn Core.new() -> Core {
         file_sizes: Vec.new<u64>()
         wanted: -1
         region_pending: false
+        swap: false
         scratch: Vec.filled(2352, 0u8)
         raw: Vec.filled(2352, 0u8)
     }
@@ -102,9 +105,16 @@ priv fn core_load_program(mut c: Core, data: [u8]) -> bool {
 }
 
 priv fn core_insert(mut c: Core, move d: Disc) {
+    c.region_pending = true
+    if c.swap {
+        c.swap = false
+        c.wanted = -1
+        c.m.bios_want = -1
+        cd_swap(mut c.m.cd, move d)
+        return
+    }
     c.program = Vec.new<u8>()
     cd_insert(mut c.m.cd, move d)
-    c.region_pending = true
     c.reset()
 }
 
@@ -222,6 +232,10 @@ priv fn core_blank(mut c: Core, lba: i32) {
 
 pub fn Core.buttons(mut c: Core, pad: u32, mask: u32) {
     if pad < 2 { sio_buttons(mut c.m.sio, pad, mask) }
+}
+
+pub fn Core.sticks(mut c: Core, pad: u32, rx: u32, ry: u32, lx: u32, ly: u32) {
+    if pad < 2 { sio_sticks(mut c.m.sio, pad, (rx & 255).to_u8(), (ry & 255).to_u8(), (lx & 255).to_u8(), (ly & 255).to_u8()) }
 }
 
 pub fn Core.run_frame(mut c: Core) -> u32 {

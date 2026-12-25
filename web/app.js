@@ -72,8 +72,13 @@ let message = "";          // shown on menu.wasm's message screen
 let saving = false;        // on menu.wasm's saves screen
 let biosLoaded = false;
 function sync() {
-  if (!ui || !ui.on) return;
   const s = session;
+  if (s) {
+    $("analog").hidden = !withSticks();
+    $("analog").setAttribute("aria-pressed", String(s.analog[0]));
+    $("disc").hidden = !onDisc(s);
+  }
+  if (!ui || !ui.on) return;
   let name;
   if (s && !s.ready) name = "loading";
   else if (s && !s.paused) name = null;
@@ -83,7 +88,8 @@ function sync() {
   ui.show(name, {
     game: picked ? picked.label : "",
     message,
-    flags: { bios: biosLoaded, sound: !muted, fullscreen: canFull, still: window.matchMedia("(prefers-reduced-motion: reduce)").matches, resume: !!s },
+    flags: { bios: biosLoaded, sound: !muted, fullscreen: canFull, still: window.matchMedia("(prefers-reduced-motion: reduce)").matches, resume: !!s,
+      sticks: withSticks(), analog: !!s && s.analog[0], disc: !!s && onDisc(s) },
   });
   placeCredit();
   $("keys-float").hidden = !name || !(hasKeyboard.matches || keyed);
@@ -94,6 +100,7 @@ const menuActions = {
   back: () => { if (!saving) return goHome(); saving = false; sync(); },
   // The menu has no Play item: the tap on Open unlocks sound, and picking the file starts the game.
   open: () => { unlockAudio(); $("open").click(); },
+  analog: () => $("analog").click(), disc: () => $("disc").click(),
   resume, reset: () => $("reset").click(), home: () => $("quit").click(),
   sound: () => { unlockAudio(); setMuted(!muted); sync(); }, fullscreen: toggleFull,
   saves: () => { saving = true; sync(); },
@@ -308,6 +315,7 @@ async function choose(list) {
   if (notYet()) return sayNotYet();
   const files = Array.from(list);
   if (!files.length) return;
+  if (session) return changeDisc(files);
   say("", $("msg"));
   picked = null;
   showPicked();
@@ -326,6 +334,26 @@ async function choose(list) {
     if (picked.note) say(picked.note, $("msg"));
     $("go").focus();
   }
+}
+
+const onDisc = s => s.kind === "psx" && s.game.media !== "exe";
+// Another disc for the game that is running.
+async function changeDisc(files) {
+  const s = session;
+  const note = $("menu-msg");
+  let found;
+  say("", note);
+  try {
+    found = await checkPsx(files);
+    if (found.media === "exe") throw new Error("That is a program, not a disc.");
+  } catch (e) { return say(e.message, note); }
+  if (session !== s || !s.paused) return;
+  if (found.media === "pack" && !s.scratch) claimScratch(s);
+  s.ready = false;
+  $("loading").hidden = false;
+  $("loading").textContent = "Changing disc";
+  sync();
+  s.worker.postMessage({ t: "swap", media: found.media, files: found.files, cue: found.cue, sbi: found.sbi, scratch: s.scratch });
 }
 
 // A short-lived worker for one question about a file, answered by unpack.wasm.
@@ -575,7 +603,7 @@ async function play() {
   if (!picked || session) return;
   unlockAudio();
   const game = picked;
-  const s = session = { kind, game, worker: null, ready: false, paused: false, dirty: new Map(), flushes: new Map(), stats: null, raf: 0, pending: 0 };
+  const s = session = { kind, game, worker: null, ready: false, paused: false, dirty: new Map(), flushes: new Map(), stats: null, raf: 0, pending: 0, analog: [false, false], rumble: [0, 0], shaken: 0 };
   say("", $("menu-msg"));
   $("loading").hidden = false;
   $("loading").textContent = "Loading";
@@ -631,6 +659,18 @@ function fromWorker(s, m) {
   } else if (m.t === "flushed") {
     const done = s.flushes.get(m.id);
     if (done) { s.flushes.delete(m.id); done(); }
+  } else if (m.t === "pads") {
+    s.analog = m.analog;
+    s.rumble = m.rumble;
+    if (s.paused) sync();
+    shake(performance.now(), true);
+  } else if (m.t === "swapped") {
+    s.ready = true;
+    $("loading").hidden = true;
+    toast("");
+    if (!m.ok) { say(m.msg, $("menu-msg")); return sync(); }
+    toast(m.msg || "The disc is changed.");
+    resume();
   } else if (m.t === "imported") {
     if (s.imported) s.imported(m);
   } else if (m.t === "progress") {
@@ -685,6 +725,7 @@ function loop(now) {
   if (!s) return;
   s.raf = requestAnimationFrame(loop);
   const pad = gamepads();
+  shake(now);
   // A slow device must not build a queue of ticks: input would lag further and further behind.
   if (s.paused) return;
   pad.masks.forEach((m, i) => { padTaps[i] |= m & ~padMasks[i]; padMasks[i] = m; });
@@ -692,7 +733,7 @@ function loop(now) {
   s.pending++;
   const own = mask(), taps = [tapped | padTaps[0], padTaps[1]];
   tapped = 0; padTaps.fill(0);
-  s.worker.postMessage({ t: "tick", now, pads: [own | pad.masks[0], pad.masks[1]], taps, sticks: pad.sticks });
+  s.worker.postMessage({ t: "tick", now, pads: [own | pad.masks[0], pad.masks[1]], taps, sticks: pad.sticks, lean: pad.lean });
 }
 
 function pause() {
@@ -700,6 +741,7 @@ function pause() {
   if (!s || s.paused) return;
   s.paused = true;
   clearInput();
+  shake(performance.now(), true);
   stayAwake(false);
   if (s.ready) s.worker.postMessage({ t: "pause" });
   refreshExtras();
@@ -872,7 +914,7 @@ function holdBack() {
 
 // What the game sees.
 function gamepads() {
-  const out = { masks: [0, 0], sticks: [[128, 128, 128, 128], [128, 128, 128, 128]] };
+  const out = { masks: [0, 0], lean: [0, 0], sticks: [[128, 128, 128, 128], [128, 128, 128, 128]] };
   const c = CONSOLES[session.kind];
   padList().forEach((g, i) => {
     const byte = v => Math.max(0, Math.min(255, Math.round(128 + v * 127)));
@@ -880,12 +922,25 @@ function gamepads() {
     for (const n of block) if (!down.has(n)) block.delete(n);
     const names = [];
     for (const n of down) if (c.pad[n] && !block.has(n)) names.push(c.pad[n]);
-    // Neither core has a pad with sticks, so the left one works as the arrows.
-    names.push(...stickNames(g));
+    // Until the game reads the sticks, the left one works as the arrows.
+    out.lean[i] = bitsOf(stickNames(g));
     if (session.kind === "psx") out.sticks[i] = [2, 3, 0, 1].map(n => byte(axisOf(g, n)));
     out.masks[i] = bitsOf(names);
   });
   return out;
+}
+
+const withSticks = () => !!session && session.kind === "psx" && padList().some(g => g.axes.length >= 4);
+// Controllers shake for a moment at a time, so a long shake is asked for again and again.
+function shake(now, fresh) {
+  const s = session;
+  if (!s || (!fresh && (now - s.shaken < 150 || !(s.rumble[0] || s.rumble[1])))) return;
+  s.shaken = now;
+  padList().forEach((g, i) => {
+    const motor = g.vibrationActuator, r = s.paused ? 0 : s.rumble[i];
+    if (!motor || !motor.playEffect) return;
+    motor.playEffect("dual-rumble", { duration: r ? 250 : 1, strongMagnitude: (r & 255) / 255, weakMagnitude: r >> 8 ? 1 : 0 }).catch(() => {});
+  });
 }
 
 // Menus and pausing, for as long as a controller is connected.
@@ -931,8 +986,8 @@ function padConfirm() {
   if (!b) return padMove("ArrowDown");
   // Browsers open files and full screen only for a tap, click or key, never for a controller.
   const what = b.dataset.action || "";
-  const guarded = ["open", "biosLoad", "fullscreen"].includes(what) || (what === "import" && saveKeys().length === 1)
-    || b.matches("#open, #bios-load, [data-full], [data-card], [data-act^=import]");
+  const guarded = ["open", "disc", "biosLoad", "fullscreen"].includes(what) || (what === "import" && saveKeys().length === 1)
+    || b.matches("#open, #disc, #bios-load, [data-full], [data-card], [data-act^=import]");
   if (guarded && navigator.userActivation && !navigator.userActivation.isActive) {
     return toast(coarse.matches ? "Tap this one. Browsers don't let a controller do it." : "Click this one or press Enter. Browsers don't let a controller do it.");
   }
@@ -1159,6 +1214,8 @@ $("go").addEventListener("click", play);
 $("pause").addEventListener("click", pause);
 $("resume").addEventListener("click", resume);
 $("reset").addEventListener("click", () => { if (session && session.ready) { session.worker.postMessage({ t: "reset" }); resume(); } });
+$("analog").addEventListener("click", () => { if (session && session.ready) { session.worker.postMessage({ t: "analog" }); } });
+$("disc").addEventListener("click", () => { if (session && session.ready) { $("file").value = ""; $("file").click(); } });
 $("quit").addEventListener("click", async () => {
   await stop();
   goHome();

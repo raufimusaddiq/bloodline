@@ -333,3 +333,17 @@ test "memory card bad checksum invalid sector and load save" {
     assert sio_card_view(s, 1)[0] == 0x4D
     assert sio_card_changed(s) == 1
 }
+
+test "the analog button switches the pads unless the game locked it" {
+    let s = Sio.new()
+    sio_sticks(mut s, 0, 1, 2, 3, 4)
+    assert sio_pad_type(s, 0) == 0x41
+    sio_analog_press(mut s)
+    assert sio_pad_type(s, 0) == 0x73
+    assert sio_pad_sticks(s, 0).2 == 3
+    sio_sticks(mut s, 0, 9, 8, 7, 6)
+    assert sio_pad_type(s, 0) == 0x73
+    s.pad0.analog_lock = true
+    sio_analog_press(mut s)
+    assert sio_pad_type(s, 0) == 0x73
+}

@@ -74,13 +74,17 @@ pub fn label_of(action: u32) -> str {
         13 => "Export"
         14 => "Import"
         15 => "OK"
+        16 => "Analog on"
+        17 => "Change disc"
         _ => ""
     }
 }
 
 /// The label as shown, which for the sound switch follows the flag.
 pub fn label_now(s: State, action: u32) -> str {
-    if action == A_SOUND && (s.flags & F_SOUND) == 0 { "Sound off" } else { label_of(action) }
+    if action == A_SOUND && (s.flags & F_SOUND) == 0 { "Sound off" }
+    else if action == A_ANALOG && (s.flags & F_ANALOG) == 0 { "Analog off" }
+    else { label_of(action) }
 }
 
 priv fn enabled(s: State, a: u32) -> bool {
@@ -297,8 +301,15 @@ pub fn plan_layout(mut s: State) {
         let list: [u32; 3] = [A_OPEN, A_SAVES, A_BACK]
         menu_screen(mut s, r, list, false)
     } else if s.at == PAUSE {
-        let list: [u32; 6] = [A_RESUME, A_RESET, A_SOUND, A_FULLSCREEN, A_SAVES, A_QUIT]
-        menu_screen(mut s, r, list, false)
+        let list: [u32; 8] = [0u32; 8]
+        let n: u64 = 0
+        for a in [A_RESUME, A_RESET, A_DISC, A_ANALOG, A_SOUND, A_FULLSCREEN, A_SAVES, A_QUIT] {
+            if a == A_DISC && (s.flags & F_DISC) == 0 { continue }
+            if a == A_ANALOG && (s.flags & F_STICKS) == 0 { continue }
+            list[n] = a
+            n += 1
+        }
+        menu_screen(mut s, r, list[0..n], false)
     } else if s.at == SAVES {
         let list: [u32; 3] = [A_EXPORT, A_IMPORT, A_BACK]
         menu_screen(mut s, r, list, true)

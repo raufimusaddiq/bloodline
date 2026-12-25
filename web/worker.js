@@ -13,6 +13,9 @@ let disc = false, dark = DARK, hurried = 0;
 let sent = 0, report = null, reportAt = 0;
 const latest = [0, 0], sticky = [0, 0];
 let sticks = [[128, 128, 128, 128], [128, 128, 128, 128]];
+// The left sticks as arrows, for a game that reads a pad without sticks.
+let lean = [0, 0];
+let padState = "";
 const posted = [0, 0], postedAt = [0, 0];
 const spare = [];
 let inFlight = 0;
@@ -65,6 +68,7 @@ const NO_STORAGE = "This browser cannot unpack a disc from an archive. Unpack it
 const mega = n => Math.ceil(n / 1048576) + " MB";
 
 // Takes a disc out of an archive into the browser's own storage, a piece at a time.
+let round = 0;             // discs unpacked for this game; the one playing keeps its files until the next is in
 async function takeOut(u, list, scratch, first = 0) {
   if (!navigator.storage || !navigator.storage.getDirectory || !scratch) throw new Error(NO_STORAGE);
   const total = list.reduce((n, f) => n + f.size, 0);
@@ -80,7 +84,7 @@ async function takeOut(u, list, scratch, first = 0) {
     let file, access;
     try {
       // The names inside an archive are not to be trusted as file names.
-      file = await dir.getFileHandle("f" + (first + i), { create: true });
+      file = await dir.getFileHandle("f" + round + "-" + (first + i), { create: true });
       access = await file.createSyncAccessHandle();
     } catch (e) { throw new Error(e.name === "QuotaExceededError" ? full : NO_STORAGE); }
     try {
@@ -141,6 +145,55 @@ function setClock() {
   if (x.core_clock) x.core_clock(h, now / 1000 - now.getTimezoneOffset() * 60);
 }
 
+// Puts a disc in the drive. Returns what the player should know about it.
+async function insert(m, swap) {
+  let { media } = m, cue = null, next, note = "";
+  let sbi = m.sbi ? disk(m.sbi) : null;
+  if (media === "pack") {
+    round++;
+    const got = await unpackDisc(m.files.map(f => disk(f)), m.scratch);
+    next = got.files;
+    media = got.kind;
+    sbi = sbi || got.sbi;
+    note = got.later;
+    if (media === "cue") cue = new TextEncoder().encode(got.cue);
+  } else {
+    next = m.files.map(f => disk(f));
+    if (media === "cue") cue = readAll(m.cue);
+  }
+  if (media === "exe") {
+    if (swap) throw new Error("That is a program, not a disc.");
+    if (!load(2, whole(next[0]))) throw new Error(lastError());
+  } else {
+    for (let i = 0; i < next.length; i++) {
+      if (!x.core_disc_file(h, i, next[i].size)) throw new Error(lastError());
+    }
+    if (swap) x.core_disc_swap(h, 1);
+    const ok = media === "cue" ? load(4, cue) : load(7, next[0].read(0, 65536));
+    if (swap) x.core_disc_swap(h, 0);
+    if (!ok) throw new Error(lastError());
+    if (sbi && !load(8, whole(sbi))) note = lastError();
+  }
+  files = next;
+  return note;
+}
+async function dropRound(scratch, old) {
+  try {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(scratch);
+    for await (const name of dir.keys()) if (name.startsWith("f" + old + "-")) await dir.removeEntry(name);
+  } catch (e) {}
+}
+async function swapDisc(m) {
+  const before = round;
+  let note = "", ok = true;
+  try { note = await insert(m, true); } catch (e) {
+    if (e instanceof WebAssembly.RuntimeError) throw e;
+    ok = false; note = e.message || String(e);
+  }
+  if (m.scratch && round !== before) await dropRound(m.scratch, ok ? before : round);
+  postMessage({ t: "swapped", ok, msg: note });
+}
+
 async function boot(m) {
   const res = await fetch(m.core + ".wasm");
   if (res.status === 404) throw new Error("The site was updated. Reload the page.");
@@ -155,32 +208,9 @@ async function boot(m) {
 
   const notes = [];
   if (m.bios && !load(3, new Uint8Array(m.bios))) notes.push(lastError());
-  let media = m.media, cue = null;
-  let sbi = m.sbi ? disk(m.sbi) : null;
-  if (media === "pack") {
-    const disc = await unpackDisc(m.files.map(f => disk(f)), m.scratch);
-    files = disc.files;
-    media = disc.kind;
-    sbi = sbi || disc.sbi;
-    if (disc.later) notes.push(disc.later);
-    if (media === "cue") cue = new TextEncoder().encode(disc.cue);
-  } else {
-    files = m.files.map(f => disk(f));
-    if (media === "cue") cue = readAll(m.cue);
-  }
-  disc = media !== "gba";
-  if (media === "gba") {
-    if (!load(1, whole(files[0]))) throw new Error(lastError());
-  } else if (media === "exe") {
-    if (!load(2, whole(files[0]))) throw new Error(lastError());
-  } else {
-    for (let i = 0; i < files.length; i++) {
-      if (!x.core_disc_file(h, i, files[i].size)) throw new Error(lastError());
-    }
-    const ok = media === "cue" ? load(4, cue) : load(7, files[0].read(0, 65536));
-    if (!ok) throw new Error(lastError());
-  }
-  if (sbi && media !== "gba" && media !== "exe" && !load(8, whole(sbi))) notes.push(lastError());
+  disc = m.media !== "gba";
+  if (disc) notes.push(await insert(m, false));
+  else if (!load(1, readAll(m.files[0]))) throw new Error(lastError());
   m.saves.forEach((data, card) => {
     if (data && !load(5 + card, new Uint8Array(data))) notes.push(lastError());
   });
@@ -188,7 +218,7 @@ async function boot(m) {
   setClock();
   rate = x.core_frame_rate(h) || 60;
   running = true;
-  postMessage({ t: "ready", note: notes.join(" ") });
+  postMessage({ t: "ready", note: notes.filter(Boolean).join(" ") });
 }
 
 function supplyDisc() {
@@ -204,7 +234,8 @@ function supplyDisc() {
 
 function runOne() {
   for (let pad = 0; pad < 2; pad++) {
-    x.core_buttons(h, pad, latest[pad] | sticky[pad]);
+    const sees = x.core_analog && x.core_analog(h, pad);
+    x.core_buttons(h, pad, latest[pad] | sticky[pad] | (sees ? 0 : lean[pad]));
     x.core_sticks(h, pad, ...sticks[pad]);
   }
   for (let reads = 0; reads < 256; reads++) {
@@ -214,6 +245,16 @@ function runOne() {
     supplyDisc();
   }
   return false;
+}
+
+// Tells the page when the game takes the sticks into use, or wants a controller to shake.
+function pads() {
+  if (!x.core_analog) return;
+  const analog = [0, 1].map(p => x.core_analog(h, p) === 1), rumble = [0, 1].map(p => x.core_rumble(h, p) >>> 0);
+  const now = analog.join() + rumble.join();
+  if (now === padState) return;
+  padState = now;
+  postMessage({ t: "pads", analog, rumble });
 }
 
 // Returns whether there was anything to hear. With `quiet`, silence is not passed on.
@@ -320,13 +361,16 @@ const handle = {
     if (paused) return postMessage({ t: "ticked" });
     for (let pad = 0; pad < 2; pad++) { latest[pad] = m.pads[pad]; sticky[pad] |= m.taps[pad]; }
     sticks = m.sticks;
+    lean = m.lean;
     tick(m);
+    pads();
     postMessage({ t: "ticked" });
   },
   buf(m) { inFlight--; if (spare.length < 2) spare.push(m.buf); },
   pause() {
     paused = true;
     latest[0] = latest[1] = sticky[0] = sticky[1] = 0;
+    lean = [0, 0];
     link.postMessage({ clear: true });
     saves(performance.now(), true);
   },
@@ -339,6 +383,8 @@ const handle = {
     credit = 0;
     if (paused && runOne()) { drainAudio(false); present(); }
   },
+  analog() { x.core_analog_press(h); pads(); },
+  swap(m) { return swapDisc(m); },
   import(m) {
     const ok = load(5 + m.card, new Uint8Array(m.data));
     if (ok) {
@@ -359,7 +405,7 @@ onmessage = async e => {
   }
   try {
     if (m.t === "boot") await boot(m);
-    else if (running) handle[m.t](m);
+    else if (running) await handle[m.t](m);
     // Nothing to write yet, but the page is waiting.
     else if (m.t === "flush") postMessage({ t: "flushed", id: m.id });
   } catch (err) { fail(err); }
