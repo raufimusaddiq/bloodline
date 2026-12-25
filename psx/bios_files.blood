@@ -2747,10 +2747,6 @@ pub fn files_rom(mut a: Asm) {
     a.func(0, 0x94)
     a.func(0, 0x95)
     a.func(0, 0x9E)
-    a.func(0, 0x90)
-    a.func(0, 0x91)
-    a.func(0, 0x92)
-    a.func(0, 0x93)
     a.func(0, 0x96)
     a.func(0, 0x97)
     a.func(0, 0x98)
@@ -2920,6 +2916,12 @@ pub fn files_rom(mut a: Asm) {
     a.entry(0, 0x56, at)
     a.entry(0, 0x72, at)
     slot += 1
+    // A90 to A93, the CD-ROM interrupt functions
+    for n in 0x90u32..0x94 {
+        let at = a.driver(slot)
+        a.entry(0, n, at)
+        slot += 1
+    }
     // A43 Exec real MIPS
     files_emit_exec(mut a)
 }
@@ -3613,8 +3615,7 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
         if slot == 22 {
             let ph = m.cpu.r[17]
             if ph == 0 {
-                bios_w32(mut m, files_F_IRQA0, 1)
-                bios_w32(mut m, files_F_IRQA1, 1)
+                files_cd_hardware(mut m)
                 bios_w32(mut m, files_F_CWD, 0)
                 m.cpu.r[17] = 1
                 ph = 1
@@ -3733,6 +3734,7 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
             files_st_set(mut m, st, 0, 0)
             return bios_finish(mut m, 0)
         }
+        if slot >= 34 && slot <= 37 { return files_cd_irq(mut m, slot) }
         if slot == 33 {
             let step = m.cpu.r[17]
             while step < 5 {
@@ -4064,8 +4066,7 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
             return .Done
         }
         if table == 0 && n == 0x95 {
-            bios_w32(mut m, files_F_IRQA0, 1)
-            bios_w32(mut m, files_F_IRQA1, 1)
+            files_cd_hardware(mut m)
             bios_ret(mut m, 1)
             return .Done
         }
@@ -4087,10 +4088,6 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
             bios_ret(mut m, 0)
             return .Done
         }
-        if table == 0 && (n == 0x90 || n == 0x91 || n == 0x92 || n == 0x93) {
-            bios_ret(mut m, 0)
-            return .Done
-        }
         if table == 0 && (n == 0x96 || n == 0x97 || n == 0x98 || n == 0x99) {
             let r: u32 = if n == 0x96 { files_add_cdrom(mut m) } else if n == 0x97 { files_add_bu(mut m) } else if n == 0x98 { files_add_tty(mut m, 1) } else { files_add_tty(mut m, 0) }
             bios_ret(mut m, r)
@@ -4098,6 +4095,72 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
         }
     }
     .Other
+}
+
+// The CD controller's four ports.
+priv const files_CD_REG: u32 = 0x1F80_1800
+
+/// Leaves the controller and its interrupts as the kernel's own CD start does.
+@overflow(wrap)
+priv fn files_cd_hardware(mut m: Machine) {
+    bios_w32(mut m, files_F_IRQA0, 1)
+    bios_w32(mut m, files_F_IRQA1, 1)
+    bios_w32(mut m, files_S_CDHAND, 0)
+    bios_w32(mut m, 0x1F80_10F0, 0x9099)
+    bios_w32(mut m, 0x1F80_10F4, (bios_r32(mut m, 0x1F80_10F4) & 0x00FF_FFFF) | 0x8800_0000)
+    bios_w8(mut m, files_CD_REG, 1)
+    bios_w8(mut m, files_CD_REG + 3, 0x1F)
+    bios_w8(mut m, files_CD_REG, 1)
+    bios_w8(mut m, files_CD_REG + 2, 0x1F)
+    bios_w32(mut m, 0x1F80_1070, ~0xCu32)
+    bios_w32(mut m, 0x1F80_1074, bios_r32(mut m, 0x1F80_1074) | 0xC)
+}
+
+/// A(90h) to A(93h): is it a CD interrupt, is it a CD DMA one, and what to do for each. The BIOS reads discs without the controller, so these only see interrupts of
+/// programs that drive it themselves: they take the interrupt back and pass it on as an event.
+@overflow(wrap)
+priv fn files_cd_irq(mut m: Machine, slot: u32) -> BiosStep {
+    if m.cpu.r[17] != 0 { return bios_finish(mut m, 1) }
+    let bit: u32 = if slot == 34 || slot == 36 { 4 } else { 8 }
+    if slot >= 36 {
+        let ack = if slot == 36 { files_F_IRQA0 } else { files_F_IRQA1 }
+        if bios_r32(mut m, ack) == 0 { return bios_finish(mut m, 0) }
+        bios_w32(mut m, 0x1F80_1070, ~bit)
+        m.cpu.r[17] = 1
+        m.cpu.r[9] = 0x17
+        return bios_call(mut m, 0xB0, 0, 0)
+    }
+    if (bios_r32(mut m, 0x1F80_1074) & bios_r32(mut m, 0x1F80_1070) & bit) == 0 { return bios_finish(mut m, 0) }
+    if slot == 35 {
+        bios_w32(mut m, 0x1F80_10F4, (bios_r32(mut m, 0x1F80_10F4) & 0x00FF_FFFF) | 0x8800_0000)
+        return bios_finish(mut m, 1)
+    }
+    bios_w8(mut m, files_CD_REG, 1)
+    let flags = bios_r8(mut m, files_CD_REG + 3)
+    bios_w8(mut m, files_CD_REG + 3, flags & 0x1F)
+    let kind = flags & 7
+    // After an error the drive is started again once, and only then is the error reported.
+    let again = bios_r32(mut m, files_S_CDHAND) != 0
+    let spec: u32 = 0
+    if kind == 5 {
+        bios_w32(mut m, files_F_CDERR1, bios_r8(mut m, files_CD_REG + 1))
+        bios_w32(mut m, files_F_CDERR2, bios_r8(mut m, files_CD_REG + 1))
+        if again { spec = 0x8000 } else {
+            bios_w8(mut m, files_CD_REG, 0)
+            bios_w8(mut m, files_CD_REG + 1, 0x0A)
+        }
+        bios_w32(mut m, files_S_CDHAND, if again { 0 } else { 1 })
+    } else if kind != 0 && kind < 5 {
+        if kind != 4 { let _ = bios_r8(mut m, files_CD_REG + 1) }
+        spec = 0x200
+        if again && kind == 2 {
+            spec = 0x8000
+            bios_w32(mut m, files_S_CDHAND, 0)
+        } else if again && kind == 3 { spec = 0 }
+    }
+    if spec == 0 { return bios_finish(mut m, 1) }
+    m.cpu.r[17] = 1
+    files_cd_deliver(mut m, spec)
 }
 
 priv fn files_cd_deliver(mut m: Machine, spec: u32) -> BiosStep {

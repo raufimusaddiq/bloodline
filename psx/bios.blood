@@ -339,6 +339,9 @@ priv fn bios_start(mut m: Machine) -> BiosStep {
         let exe = std.mem.take(mut m.exe)
         let _ = exe_load(mut m, exe.view_of())
         m.exe = move exe
+        // A program put straight into memory starts with interrupts on, as from Sony's menu.
+        m.cpu.sr = 0x4000_0401
+        mach_irq(mut m)
         return .Done
     }
     if !cd_loaded(m.cd) { return .Done }
