@@ -2,7 +2,7 @@
   <a href="https://games.musaddiqr.com"><img src=".github/bloodline.png" alt="A PSX and a GBA on two bleeding stone altars" width="100%"></a>
 </p>
 
-<h1 align="center">Bloodline</h1>
+<h1 align="center"><img src=".github/pad.svg" alt="" width="114"><br>Bloodline</h1>
 
 <p align="center">
   <b>PSX and Game Boy Advance, resurrected in your browser.</b><br>
@@ -21,7 +21,7 @@ are included or linked.
 - **Saves stay with you.** They are kept in the browser, and memory cards can come from other emulators.
 - **Share the kill.** A story or post picture with your paused game hung in the hall.
 
-## Blood types
+## <img src=".github/pad.svg" alt="" height="16"> Blood types
 
 What each altar accepts:
 
@@ -36,7 +36,7 @@ What each altar accepts:
 For PSX, `.chd` is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
 is first unpacked into the browser's own storage, and removed when the game stops or at the next start.
 
-## Anatomy
+## <img src=".github/pad.svg" alt="" height="16"> Anatomy
 
 | Organ | What it does |
 | --- | --- |
@@ -50,7 +50,7 @@ is first unpacked into the browser's own storage, and removed when the game stop
 
 The emulators, unpacker and menu are built to WebAssembly. The server is a native program.
 
-## Blood test
+## <img src=".github/pad.svg" alt="" height="16"> Blood test
 
 Draw a sample from every package:
 
@@ -60,7 +60,7 @@ for p in psx gba unpack menu standin server; do (cd $p && blood test && blood ch
 
 `blood test` runs the tests. `blood check` verifies types and ownership.
 
-## Transfusion
+## <img src=".github/pad.svg" alt="" height="16"> Transfusion
 
 You need [Blood](https://blood-lang.org) 0.0.22 or a compatible version.
 
@@ -73,7 +73,7 @@ You need [Blood](https://blood-lang.org) 0.0.22 or a compatible version.
 `compose.yml` is the live site's setup: it joins an existing Docker network called `idx_default`, so
 change that to your own.
 
-## Controls
+## <img src=".github/pad.svg" alt="" height="16"> Controls
 
 | | PSX | GBA |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ change that to your own.
 
 P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
 
-## Open wounds
+## <img src=".github/pad.svg" alt="" height="16"> Open wounds
 
 Both consoles run free homebrew at full speed, but this is young blood:
 
@@ -94,7 +94,7 @@ Both consoles run free homebrew at full speed, but this is young blood:
 - **One disc per game.** Discs cannot be swapped yet.
 - **GBA has no link cable,** and a cartridge's clock starts from the same date on each load.
 
-## Donors
+## <img src=".github/pad.svg" alt="" height="16"> Donors
 
 - **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** starts the PSX, under the [MIT licence](psx/bios/LICENSE).
 - **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
