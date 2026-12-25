@@ -135,6 +135,12 @@ async function card(m) {
   postMessage({ t: "card", data: found && found.buffer });
 }
 
+// A GBA cartridge with a clock shows the visitor's own time. The PSX has none.
+function setClock() {
+  const now = new Date();
+  if (x.core_clock) x.core_clock(h, now / 1000 - now.getTimezoneOffset() * 60);
+}
+
 async function boot(m) {
   const res = await fetch(m.core + ".wasm");
   if (res.status === 404) throw new Error("The site was updated. Reload the page.");
@@ -179,6 +185,7 @@ async function boot(m) {
     if (data && !load(5 + card, new Uint8Array(data))) notes.push(lastError());
   });
   for (const card of [0, 1]) posted[card] = x.core_save_changed(h, card) >>> 0;
+  setClock();
   rate = x.core_frame_rate(h) || 60;
   running = true;
   postMessage({ t: "ready", note: notes.join(" ") });
@@ -323,7 +330,7 @@ const handle = {
     link.postMessage({ clear: true });
     saves(performance.now(), true);
   },
-  resume() { paused = false; last = 0; credit = 0; },
+  resume() { paused = false; last = 0; credit = 0; setClock(); },
   flush(m) { saves(performance.now(), true); postMessage({ t: "flushed", id: m.id }); },
   reset() {
     x.core_reset(h);

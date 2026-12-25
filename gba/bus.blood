@@ -133,7 +133,7 @@ pub fn bus_read8(m: Machine, addr: u32) -> u8 {
     if reg == 2 { return m.ewram[(addr & 0x3FFFF).to_u64()] }
     if reg >= 8 && reg <= 13 {
         let off: u32 = addr & 0x01FFFFFF
-        if off < m.rom_len && !m.has_rtc && reg != 13 { return m.rom[off.to_u64()] }
+        if off < m.rom_len && reg != 13 && (!m.has_rtc || off > 0xC9) { return m.rom[off.to_u64()] }
         return bus_rom_slow8(m, addr)
     }
     bus_read8_other(m, addr)
@@ -180,7 +180,7 @@ pub fn bus_read16(m: Machine, addr: u32) -> u16 {
     if reg == 3 { return std.bytes.load_u16_le(m.iwram, (a & 0x7FFF).to_u64()) }
     if reg >= 8 && reg <= 13 {
         let off: u32 = a & 0x01FFFFFF
-        if off < m.rom_len && !m.has_rtc && reg != 13 { return std.bytes.load_u16_le(m.rom, off.to_u64()) }
+        if off < m.rom_len && reg != 13 && (!m.has_rtc || off > 0xC9) { return std.bytes.load_u16_le(m.rom, off.to_u64()) }
         return bus_rom_slow16(m, a)
     }
     if reg == 2 { return std.bytes.load_u16_le(m.ewram, (a & 0x3FFFF).to_u64()) }
@@ -208,7 +208,7 @@ pub fn bus_read32(m: Machine, addr: u32) -> u32 {
     if reg == 3 { return std.bytes.load_u32_le(m.iwram, (a & 0x7FFF).to_u64()) }
     if reg >= 8 && reg <= 13 {
         let off: u32 = a & 0x01FFFFFF
-        if off < m.rom_len && !m.has_rtc && reg != 13 { return std.bytes.load_u32_le(m.rom, off.to_u64()) }
+        if off < m.rom_len && reg != 13 && (!m.has_rtc || off > 0xC9) { return std.bytes.load_u32_le(m.rom, off.to_u64()) }
         return bus_rom_slow16(m, a).to_u32() | (bus_rom_slow16(m, a + 2).to_u32() << 16)
     }
     if reg == 2 { return std.bytes.load_u32_le(m.ewram, (a & 0x3FFFF).to_u64()) }

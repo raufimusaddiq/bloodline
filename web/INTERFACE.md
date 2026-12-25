@@ -46,6 +46,7 @@ core_save_size(handle: u64, card: u32) -> u32
 core_save_read(handle: u64, card: u32, mut out: [u8]) -> u32
 core_save_changed(handle: u64, card: u32) -> u32
 core_reset(handle: u64)
+core_clock(handle: u64, secs: f64)   (GBA only: local time, in seconds since 1970)
 core_last_error(handle: u64, mut out: [u8]) -> u32
 ```
 

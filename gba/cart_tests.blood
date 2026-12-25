@@ -25,6 +25,7 @@ priv fn cart_t_rtc_start(mut c: Cart) {
 }
 
 priv fn cart_t_rtc_send(mut c: Cart, byte: u8) {
+    cart_gpio_write(mut c, 1, 7)
     for i in 0..8u32 {
         let b = ((byte.to_u32() >> i) & 1).to_u16()
         cart_t_rtc_pin(mut c, 0, b, 1)
@@ -34,13 +35,16 @@ priv fn cart_t_rtc_send(mut c: Cart, byte: u8) {
 }
 
 priv fn cart_t_rtc_read_byte(mut c: Cart) -> u8 {
+    // As games do it: the data pin is an input, written as 0, and read while the clock is high.
+    cart_gpio_write(mut c, 1, 5)
     let v: u32 = 0
     for i in 0..8u32 {
+        cart_t_rtc_pin(mut c, 0, 0, 1)
+        cart_t_rtc_pin(mut c, 1, 0, 1)
         let b = ((cart_gpio_read(c, 0) & 2) >> 1).to_u32()
         v = v | (b << i)
-        cart_t_rtc_pin(mut c, 1, b.to_u16(), 1)
-        cart_t_rtc_pin(mut c, 0, b.to_u16(), 1)
     }
+    cart_t_rtc_pin(mut c, 0, 0, 1)
     v.to_u8()
 }
 

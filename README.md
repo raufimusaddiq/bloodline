@@ -92,7 +92,7 @@ Both consoles run free homebrew at full speed, but this is young blood:
 - **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists every hardware test, passed and failed.
 - **PSX has the original pad without sticks.** A controller's left stick works as the arrows.
 - **One disc per game.** Discs cannot be swapped yet.
-- **GBA has no link cable,** and a cartridge's clock starts from the same date on each load.
+- **GBA has no link cable.**
 
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
 

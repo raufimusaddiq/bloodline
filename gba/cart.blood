@@ -54,6 +54,8 @@ pub struct Cart {
     rtc_out_active: bool
     rtc_control: u8
     rtc_unix: u64
+    // The game has set the clock itself.
+    rtc_set: bool
     rtc_dow_zero: bool
     rtc_force_irq: bool
 }
@@ -96,6 +98,7 @@ pub fn Cart.new() -> Cart {
         rtc_out_active: false
         rtc_control: 0x40
         rtc_unix: 0
+        rtc_set: false
         rtc_dow_zero: false
         rtc_force_irq: false
     }
@@ -396,6 +399,11 @@ pub fn cart_set_time(mut c: Cart, unix_secs: u64) {
     c.rtc_dow_zero = false
 }
 
+/// The visitor's own date and time, unless the game has set the clock.
+pub fn cart_clock(mut c: Cart, unix_secs: u64) {
+    if !c.rtc_set { cart_set_time(mut c, unix_secs) }
+}
+
 pub fn cart_rtc_take_irq(mut c: Cart) -> bool {
     let v = c.rtc_force_irq
     c.rtc_force_irq = false
@@ -497,6 +505,7 @@ priv fn cart_rtc_fill_out(mut c: Cart) {
 priv fn cart_rtc_force_reset(mut c: Cart) {
     c.rtc_control = 0
     c.rtc_unix = 946684800
+    c.rtc_set = true
     c.rtc_dow_zero = true
     c.rtc_force_irq = false
 }
@@ -506,6 +515,7 @@ priv fn cart_rtc_commit(mut c: Cart) {
     if cmd == 4 {
         c.rtc_control = c.rtc_in[0] & 0x6A
     } else if cmd == 2 {
+        c.rtc_set = true
         let year = 2000 + cart_unbcd(c.rtc_in[0])
         let month = cart_clamp_i64(cart_unbcd(c.rtc_in[1]), 1, 12)
         let day = cart_clamp_i64(cart_unbcd(c.rtc_in[2]), 1, 31)
@@ -516,6 +526,7 @@ priv fn cart_rtc_commit(mut c: Cart) {
         c.rtc_unix = (days * 86400 + hour * 3600 + minute * 60 + second).to_u64()
         c.rtc_dow_zero = false
     } else if cmd == 6 {
+        c.rtc_set = true
         let hour = cart_rtc_decode_hour(c, c.rtc_in[0])
         let minute = cart_clamp_i64(cart_unbcd(c.rtc_in[1]), 0, 59)
         let second = cart_clamp_i64(cart_unbcd(c.rtc_in[2]), 0, 59)
@@ -625,7 +636,8 @@ pub fn cart_gpio_read(c: Cart, reg_in: u32) -> u16 {
 
 pub fn cart_gpio_write(mut c: Cart, reg_in: u32, v: u16) {
     let reg = reg_in & 3
-    if reg == 0 { c.gpio_data = v & 0xF }
+    // Only the pins the game drives change; the others keep what the cartridge's chip put there.
+    if reg == 0 { c.gpio_data = (v & c.gpio_dir) | (c.gpio_data & ~c.gpio_dir & 0xF) }
     else if reg == 1 { c.gpio_dir = v & 0xF }
     else if reg == 2 { c.gpio_ctrl = v & 1 }
     cart_rtc_process(mut c)
