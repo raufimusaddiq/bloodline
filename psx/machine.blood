@@ -49,16 +49,13 @@ pub struct Machine {
     pub exe_pending: bool
     /// Play Bloodline's intro instead of the BIOS's own.
     pub skip_intro: bool
-<<<<<<< HEAD
     /// The ROM is Bloodline's own, so its trap instructions run Blood code.
     pub blood_bios: bool
     /// A sector the BIOS waits for, or -1.
     pub bios_want: i32
-=======
     /// Bloodline's intro: the picture it has got to, plus one, and the cycle it began.
     pub intro_frame: u32
     pub intro_start: u64
->>>>>>> main
     /// Interleaved stereo at 48 kHz, a ring of AUDIO_CAP frames.
     pub audio: Vec<f32>
     pub audio_head: u64
@@ -117,13 +114,10 @@ pub fn Machine.new() -> Machine {
         exe: Vec.new<u8>()
         exe_pending: false
         skip_intro: false
-<<<<<<< HEAD
         blood_bios: false
         bios_want: -1
-=======
         intro_frame: 0
         intro_start: 0
->>>>>>> main
         audio: Vec.filled(AUDIO_CAP * 2, 0.0f32)
         audio_head: 0
         audio_len: 0
