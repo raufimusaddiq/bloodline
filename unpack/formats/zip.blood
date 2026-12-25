@@ -107,12 +107,17 @@ pub fn zip_list(file: u32, size: u64) -> Vec<ZipMember> needs { Source } fails {
     out
 }
 
-/// Where a member's data begins.
-pub fn zip_data(file: u32, size: u64, m: ZipMember) -> u64 needs { Source } fails { Bad } {
+/// What the directory alone says about whether a member can be read.
+pub fn zip_check(m: ZipMember) fails { Bad } {
     if m.encrypted { fail bad("This .zip has a password, so it cannot be opened.") }
     if m.method != 0 && m.method != 8 {
         fail bad("This .zip uses a compression that is not supported. Use ordinary (deflate) zip.")
     }
+}
+
+/// Where a member's data begins.
+pub fn zip_data(file: u32, size: u64, m: ZipMember) -> u64 needs { Source } fails { Bad } {
+    zip_check(m)?
     if m.at > size || size - m.at < 30 { fail damaged() }
     let head = fetch(file, m.at, 30)?
     if !starts(head, 0, "PK\x03\x04") { fail damaged() }

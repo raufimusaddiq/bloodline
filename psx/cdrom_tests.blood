@@ -924,3 +924,24 @@ test "a damaged sbi is refused and changes nothing" {
     let kept = cd_t_locp_at_170(mut c)
     assert kept[7] == 0x20
 }
+
+test "cd data asked for in two parts goes on through the sector" {
+    let c = Cdrom.new()
+    cd_t_raw(166, mut c.deliver_buf)
+    c.mode = 0xA0
+    cd_write8(mut c, 0, 0)
+    cd_write8(mut c, 3, 0x80)
+    // The header and subheader first, as Sony's library reads them.
+    assert cd_dma_word(mut c) == 0x0216_0200
+    assert cd_dma_word(mut c) == 0x0008_0000
+    assert cd_dma_word(mut c) == 0x0008_0000
+    // Asking again must not go back to the header.
+    cd_write8(mut c, 3, 0x80)
+    for i in 0u64..2048 { assert cd_read8(mut c, 2) == c.deliver_buf[24 + i] }
+    // Dropping the request and asking again starts the sector over.
+    cd_write8(mut c, 3, 0)
+    assert (cd_read8(mut c, 0) & 0x40) == 0
+    cd_write8(mut c, 3, 0x80)
+    assert (cd_read8(mut c, 0) & 0x40) != 0
+    assert cd_dma_word(mut c) == 0x0216_0200
+}

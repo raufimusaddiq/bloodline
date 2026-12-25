@@ -88,7 +88,7 @@ P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Sta
 
 Both consoles run free homebrew at full speed, but this is young blood:
 
-- **Commercial games are untested.** Some may not start, or may show glitches.
+- **Few commercial games have been tried.** Some may not start, or may show glitches.
 - **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists every hardware test, passed and failed.
 - **PSX has the original pad without sticks.** A controller's left stick works as the arrows.
 - **One disc per game.** Discs cannot be swapped yet.

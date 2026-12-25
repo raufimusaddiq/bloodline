@@ -33,6 +33,26 @@ pub fn Archive.seven(file: u32, bytes: u64) -> Archive needs { Source } fails { 
     Archive { file, bytes, members, zip: [], seven }
 }
 
+/// What the directory says stands in the way of taking a member, if anything.
+pub fn Archive.check(a: Archive, member: u64) fails { Bad } {
+    if a.seven.len() == 0 {
+        zip_check(a.zip[member])?
+    } else {
+        let _ = seven_check(a.seven[0].folders[a.seven[0].members[member].folder])?
+    }
+}
+
+/// A sheet this far into a solid folder is read while opening; one further in waits until the
+/// folder is unpacked, so that it is decoded only once.
+const NEAR: u64 = 8_388_608
+
+/// Whether a small member can be read without decoding much before it.
+pub fn Archive.near(a: Archive, member: u64) -> bool {
+    if a.seven.len() == 0 { return true }
+    let m = a.seven[0].members[member].folder
+    seven_stored(a.seven[0].folders[m]) || a.seven[0].members[member].offset + a.members[member].size <= NEAR
+}
+
 /// Where the taking of one member has got to.
 pub struct Taking {
     pub member: u64
@@ -85,6 +105,10 @@ pub fn Taking.start(mut t: Taking, a: Archive, member: u64) needs { Source } fai
         t.stream.clear()
         t.stream.push(seven_folder_start(a.seven[0].folders[folder], a.file)?)
         t.folder = folder
+    }
+    if seven_stored(a.seven[0].folders[folder]) {
+        t.stream[0].skip_stored(offset)?
+        return
     }
     // A solid folder has to be decoded from its start to reach a later member.
     let waste = Vec.filled(PIECE, 0u8)

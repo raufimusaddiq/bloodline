@@ -124,6 +124,26 @@ pub fn Feed.take(mut f: Feed, mut out: [u8]) needs { Source } fails { Bad } {
     }
 }
 
+/// Has at least `n` bytes (at most a chunk) in memory unless the input ends first, and returns how
+/// many there are. `held` shows them; `skip` takes them.
+pub fn Feed.ahead(mut f: Feed, n: u64) -> u64 needs { Source } fails { Bad } {
+    let held = f.buf.len() - f.at
+    if held >= n || f.next >= f.end { return held }
+    let more = std.num.min(FEED_CHUNK, f.end - f.next)
+    // What is left is under `n`, a few bytes: it moves to the front of a fresh buffer.
+    let next = Vec.filled(held + more, 0u8)
+    let _ = std.slice.copy_bytes(mut next.slice_mut(0, held), f.buf[f.at..f.buf.len()])
+    fetch_into(f.file, f.next, mut next.slice_mut(held, held + more))?
+    f.buf = move next
+    f.next += more
+    f.at = 0
+    held + more
+}
+
+pub fn Feed.held(f: Feed) -> [u8] from { f } {
+    f.buf[f.at..f.buf.len()]
+}
+
 /// Bytes not yet taken.
 pub fn Feed.left(f: Feed) -> u64 {
     (f.buf.len() - f.at) + (f.end - f.next)

@@ -28,10 +28,14 @@ pub struct Unpack {
     pub picks: Vec<u64>
     archive: Vec<Archive>
     taking: Taking
+    /// The first input that is the game: after an archive, the files taken out of it.
+    from: u64
+    /// The members asked for so far, over all rounds.
+    taken: Vec<u64>
 }
 
 pub fn Unpack.new() -> Unpack {
-    Unpack { inputs: [], kind: 0, cue: "", note: "", files: [], chd: [], pbp: [], ecm: [], toc: [], picks: [], archive: [], taking: Taking.new() }
+    Unpack { inputs: [], kind: 0, cue: "", note: "", files: [], chd: [], pbp: [], ecm: [], toc: [], picks: [], archive: [], taking: Taking.new(), from: 0, taken: [] }
 }
 
 pub fn Unpack.add(mut u: Unpack, name: str, size: u64) -> bool {
@@ -57,7 +61,7 @@ pub fn Unpack.size_of(u: Unpack, i: u64) -> u64 {
 
 priv fn find_input(u: Unpack, name: str) -> Option<u64> {
     let want = lower(name)
-    for i in 0..u.inputs.len() {
+    for i in u.from..u.inputs.len() {
         if lower(u.inputs[i].name) == want { return .Some(i) }
     }
     .None
@@ -239,7 +243,7 @@ priv fn open_psx(mut u: Unpack) needs { Source } fails { Bad } {
     let sheets: Vec<u64> = []
     let packed: Vec<u64> = []
     let images: Vec<u64> = []
-    for i in 0..u.inputs.len() {
+    for i in u.from..u.inputs.len() {
         let kind = extension(u.inputs[i].name)
         if kind == "m3u" {
             lists.push(i)
@@ -326,13 +330,119 @@ priv fn first_game(a: Archive, want: str -> bool) -> (Option<u64>, u64) {
     (best, count)
 }
 
+/// The members that might be the data of the sheet at `pick`, judged by the directory: the disc
+/// images in its folder (or anywhere, if that has none) that are not named after another sheet.
+priv fn likely_data(a: Archive, pick: u64) -> Vec<u64> {
+    let folder = folder_of(a.members[pick].name)
+    let own = lower(stem(base_name(a.members[pick].name)))
+    let stems: Vec<str> = []
+    for m in a.members {
+        let base = base_name(m.name)
+        if is_sheet(extension(base)) && folder_of(m.name) == folder && stems.len() < 100 { stems.push(lower(stem(base))) }
+    }
+    let beside: Vec<u64> = []
+    let elsewhere: Vec<u64> = []
+    for i in 0..a.members.len() {
+        let base = base_name(a.members[i].name)
+        let kind = extension(base)
+        if i == pick || base.starts_with("._") || !is_disc(kind) || is_program(kind) { continue }
+        let low = lower(base)
+        let owner: u64 = stems.len()
+        let longest: u64 = 0
+        for k in 0..stems.len() {
+            if stems[k].len() > longest && low.starts_with(stems[k]) {
+                owner = k
+                longest = stems[k].len()
+            }
+        }
+        if owner < stems.len() && stems[owner] != own { continue }
+        if folder_of(a.members[i].name) == folder { beside.push(i) } else { elsewhere.push(i) }
+    }
+    if beside.len() > 0 { beside } else { elsewhere }
+}
+
+/// The member a .cue or .toc line means: the file, or for a .cue the file as an .ecm.
+priv fn data_member(a: Archive, sheet: u64, kind: str, name: str) -> Option<u64> {
+    let at = find_member(a, sheet, name)
+    if at is .None && kind == "cue" { at = find_member(a, sheet, "${name}.ecm") }
+    at
+}
+
+priv fn sheet_names(kind: str, text: str) -> Vec<str> fails { Bad } {
+    let names = if kind == "cue" { cue_names(text) } else { toc_names(text) }
+    if names.len() == 0 { fail bad("The .$kind in this archive lists no disc files.") }
+    names
+}
+
+/// The members to take out for the game at `pick`, itself among them.
+priv fn game_members(a: Archive, pick: u64) -> Vec<u64> needs { Source } fails { Bad } {
+    let picks: Vec<u64> = [pick]
+    let kind = extension(a.members[pick].name)
+    let own = base_name(a.members[pick].name)
+    if kind == "cue" || kind == "toc" {
+        if a.members[pick].encrypted { fail bad(PASSWORD) }
+        a.check(pick)?
+        if a.near(pick) {
+            let names = sheet_names(kind, sheet_member(a, pick)?)?
+            for i in 0..names.len() {
+                let .Some(m) = data_member(a, pick, kind, names[i]) else { fail bad("${names[i]} is missing from the archive.") }
+                if !picks.contains(m) { picks.push(m) }
+            }
+        } else {
+            // Read after unpacking, when `settle` asks for anything it names that was left.
+            for m in likely_data(a, pick) { picks.push(m) }
+        }
+    } else if kind == "ccd" || kind == "mds" {
+        let data = if kind == "ccd" { "${stem(own)}.img" } else { "${stem(own)}.mdf" }
+        let at = find_member(a, pick, data)
+        if at is .None && kind == "ccd" { at = find_member(a, pick, "${data}.ecm") }
+        let .Some(m) = at else { fail bad("$data is missing from the archive.") }
+        picks.push(m)
+    }
+    let wanted = "${stem(own)}.sbi"
+    let beside = find_member(a, pick, wanted)
+    if beside is .None {
+        let (found, n) = first_game(a) { k => k == "sbi" }
+        if n == 1 { beside = found }
+    }
+    if beside is .Some(m) {
+        if a.members[m].size <= SHEET_MAX { picks.push(m) }
+    }
+    picks
+}
+
+/// Asks for `picks` to be taken out, after checking what the directory can tell about them.
+priv fn ask(mut u: Unpack, move picks: Vec<u64>) fails { Bad } {
+    let total: u64 = 0
+    for p in picks {
+        if u.archive[0].members[p].encrypted { fail bad(PASSWORD) }
+        u.archive[0].check(p)?
+        total += u.archive[0].members[p].size
+        // Twice the largest disc leaves room for subchannel data.
+        if total > DISC_MAX * 2 { fail bad("This disc is too big for a PSX disc.") }
+    }
+    if picks.len() > 150 { fail bad("This archive holds too many files.") }
+    for p in picks { u.taken.push(p) }
+    // In archive order, each solid folder of a .7z is decoded only once.
+    picks.sort()
+    u.picks = move picks
+    u.kind = KIND_EXTRACT
+}
+
+/// The first disc by name, and how many there are.
+priv fn first_disc(a: Archive) -> (Option<u64>, u64) {
+    let (found, n) = first_game(a) { k => is_sheet(k) }
+    if found is .Some(_) { return (found, n) }
+    first_game(a) { k => is_disc(k) }
+}
+
 priv fn open_archive(mut u: Unpack, main: u64, console: u64) needs { Source } fails { Bad } {
     let file = main.to_u32()
     let size = u.inputs[main].size
     let a = if extension(u.inputs[main].name) == "7z" { Archive.seven(file, size)? } else { Archive.zip(file, size)? }
-    let pick: u64 = 0
-    let games: u64 = 0
     let picks: Vec<u64> = []
+    let games: u64 = 0
+    let chosen = ""
     if console == CONSOLE_GBA {
         let (found, n) = first_game(a) { k => k == "gba" || k == "agb" }
         if found is .None {
@@ -341,84 +451,105 @@ priv fn open_archive(mut u: Unpack, main: u64, console: u64) needs { Source } fa
             n = m
         }
         let .Some(i) = found else { fail bad("There is no GBA game in this archive.") }
-        pick = i
         games = n
-        if a.members[pick].size > GBA_MAX { fail bad("A GBA game is at most 32 MB.") }
-        picks.push(pick)
+        chosen = base_name(a.members[i].name)
+        if a.members[i].size > GBA_MAX { fail bad("A GBA game is at most 32 MB.") }
+        picks.push(i)
     } else {
         let (list, _) = first_game(a) { k => k == "m3u" }
-        if list is .Some(i) {
+        if list is .Some(i) && a.near(i) {
             let names = m3u_names(sheet_member(a, i)?)
             if names.len() == 0 { fail bad("The .m3u in this archive lists no discs.") }
             let .Some(first) = find_member(a, i, names[0]) else { fail bad("${names[0]} is missing from the archive.") }
             if !is_sheet(extension(names[0])) && !is_disc(extension(names[0])) { fail damaged() }
-            pick = first
-            games = 1
+            picks = game_members(a, first)?
             if names.len() > 1 { u.note = "Opened disc 1 of ${names.len()}; changing discs is not supported yet." }
         } else {
-            let (found, n) = first_game(a) { k => is_sheet(k) }
-            if found is .None {
-                let (images, m) = first_game(a) { k => is_disc(k) }
-                found = images
-                n = m
+            let (found, n) = first_disc(a)
+            let .Some(first) = found else { fail bad("There is no PSX game in this archive.") }
+            picks = game_members(a, first)?
+            if list is .Some(i) {
+                // Which disc is first is read after unpacking; by name is the likely answer.
+                picks.push(i)
+            } else {
+                games = n
+                chosen = base_name(a.members[first].name)
             }
-            let .Some(i) = found else { fail bad("There is no PSX game in this archive.") }
-            pick = i
-            games = n
-        }
-        picks.push(pick)
-        let kind = extension(a.members[pick].name)
-        let own = base_name(a.members[pick].name)
-        if kind == "cue" {
-            let names = cue_names(sheet_member(a, pick)?)
-            if names.len() == 0 { fail bad("The .cue in this archive lists no disc files.") }
-            for i in 0..names.len() {
-                let at = find_member(a, pick, names[i])
-                if at is .None { at = find_member(a, pick, "${names[i]}.ecm") }
-                let .Some(m) = at else { fail bad("${names[i]} is missing from the archive.") }
-                if !picks.contains(m) { picks.push(m) }
-            }
-        } else if kind == "toc" {
-            let names = toc_names(sheet_member(a, pick)?)
-            if names.len() == 0 { fail bad("The .toc in this archive lists no disc files.") }
-            for i in 0..names.len() {
-                let .Some(m) = find_member(a, pick, names[i]) else { fail bad("${names[i]} is missing from the archive.") }
-                if !picks.contains(m) { picks.push(m) }
-            }
-        } else if kind == "ccd" || kind == "mds" {
-            let data = if kind == "ccd" { "${stem(own)}.img" } else { "${stem(own)}.mdf" }
-            let at = find_member(a, pick, data)
-            if at is .None && kind == "ccd" { at = find_member(a, pick, "${data}.ecm") }
-            let .Some(m) = at else { fail bad("$data is missing from the archive.") }
-            picks.push(m)
-        }
-        let wanted = "${stem(base_name(a.members[pick].name))}.sbi"
-        let beside = find_member(a, pick, wanted)
-        if beside is .None {
-            let (found, n) = first_game(a) { k => k == "sbi" }
-            if n == 1 { beside = found }
-        }
-        if beside is .Some(m) {
-            if a.members[m].size <= SHEET_MAX { picks.push(m) }
         }
     }
-    let total: u64 = 0
-    for p in picks {
-        if a.members[p].encrypted { fail bad(PASSWORD) }
-        total += a.members[p].size
-        // Twice the largest disc leaves room for subchannel data.
-        if total > DISC_MAX * 2 { fail bad("This disc is too big for a PSX disc.") }
-    }
-    if games > 1 { u.note = "Several games inside. Opened ${base_name(a.members[pick].name)}." }
-    // Taken in archive order, a solid .7z is decoded only once.
-    picks.sort()
-    u.picks = move picks
+    if games > 1 { u.note = "Several games inside. Opened $chosen." }
     u.archive.push(move a)
-    u.kind = KIND_EXTRACT
+    ask(mut u, move picks)?
+}
+
+/// With the files taken out to hand: what the game still needs from the archive, having read the
+/// sheets among them.
+priv fn still_needed(u: Unpack) -> Vec<u64> needs { Source } fails { Bad } {
+    let list: Option<u64> = .None
+    let sheet: Option<u64> = .None
+    for i in u.from..u.inputs.len() {
+        let kind = extension(u.inputs[i].name)
+        if kind == "m3u" { list = .Some(i) }
+        if (kind == "cue" || kind == "toc") && sheet is .None { sheet = .Some(i) }
+    }
+    let more: Vec<u64> = []
+    if list is .Some(i) {
+        let names = m3u_names(read_sheet(u, i)?)
+        if names.len() == 0 { fail bad("The .m3u in this archive lists no discs.") }
+        if !is_sheet(extension(names[0])) && !is_disc(extension(names[0])) { fail damaged() }
+        sheet = find_input(u, names[0])
+        if sheet is .None {
+            // The list starts with another disc than the one guessed.
+            let .Some(first) = find_member(u.archive[0], u.taken[0], names[0]) else {
+                fail bad("${names[0]} is missing from the archive.")
+            }
+            for m in game_members(u.archive[0], first)? {
+                if !u.taken.contains(m) { more.push(m) }
+            }
+            return more
+        }
+    }
+    let .Some(at) = sheet else { return more }
+    let kind = extension(u.inputs[at].name)
+    if kind != "cue" && kind != "toc" { return more }
+    // The sheet's own member, to look for names beside it.
+    let own = lower(u.inputs[at].name)
+    let member: Option<u64> = .None
+    for m in u.taken {
+        if lower(base_name(u.archive[0].members[m].name)) == own {
+            member = .Some(m)
+            break
+        }
+    }
+    let .Some(near) = member else { fail damaged() }
+    let names = sheet_names(kind, read_sheet(u, at)?)?
+    for i in 0..names.len() {
+        if find_input(u, names[i]) is .Some(_) { continue }
+        if kind == "cue" && find_input(u, "${names[i]}.ecm") is .Some(_) { continue }
+        let .Some(m) = data_member(u.archive[0], near, kind, names[i]) else { fail bad("${names[i]} is missing from the archive.") }
+        if u.taken.contains(m) { fail damaged() }
+        if !more.contains(m) { more.push(m) }
+    }
+    more
+}
+
+/// After the picks have been taken out and added as inputs: opens the game in them, or asks for
+/// more of the archive.
+pub fn Unpack.settle(mut u: Unpack) needs { Source } fails { Bad } {
+    if u.kind != KIND_EXTRACT || u.archive.len() == 0 || u.inputs.len() <= u.from { fail damaged() }
+    let more = still_needed(u)?
+    if more.len() > 0 {
+        ask(mut u, move more)?
+        return
+    }
+    u.kind = 0
+    u.picks.clear()
+    open_psx(mut u)?
 }
 
 pub fn Unpack.open(mut u: Unpack, console: u64) needs { Source } fails { Bad } {
     if u.kind != 0 { fail damaged() }
+    let picked = u.inputs.len()
     if console == CONSOLE_GBA {
         if u.inputs.len() != 1 { fail bad("Pick one game at a time.") }
         let kind = extension(u.inputs[0].name)
@@ -427,6 +558,8 @@ pub fn Unpack.open(mut u: Unpack, console: u64) needs { Source } fails { Bad } {
         return
     }
     open_psx(mut u)?
+    // An archive asks for members first; what is taken out is added after the picked files.
+    if u.kind == KIND_EXTRACT { u.from = picked }
 }
 
 /// Reads virtual file `i` from `at` and returns how many bytes, short only at its end.

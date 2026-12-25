@@ -34,9 +34,11 @@ self.makeUnpacker = async (code, inputs) => {
     try { view(p, n).set(data); return call(p, n); }
     finally { x.blood_free(p, Math.max(1, n)); }
   };
-  for (const f of inputs) {
+  const add = f => {
     if (!give(new TextEncoder().encode(f.name).slice(0, 1024), (p, n) => x.unpack_add(h, p, n, f.size))) throw new Error("Too many files.");
-  }
+  };
+  inputs = [...inputs];
+  inputs.forEach(add);
 
   function read(i, at, length, name) {
     const out = new Uint8Array(length);
@@ -51,16 +53,26 @@ self.makeUnpacker = async (code, inputs) => {
     return got === length ? out : out.subarray(0, got);
   }
 
+  function found() {
+    const kind = KINDS[x.unpack_kind(h)];
+    const files = [];
+    for (let i = 0, n = x.unpack_count(h) >>> 0; i < n; i++) {
+      const name = text(x.unpack_name(h, i, buf, BUF)), size = x.unpack_size(h, i);
+      files.push({ name, size, read: (at, length) => read(i, at, Math.max(0, Math.min(length, size - at)), name) });
+    }
+    return { kind, files, cue: text(x.unpack_text(h, 1, buf, BUF)), note: text(x.unpack_text(h, 2, buf, BUF)) };
+  }
+
   return {
     open(console) {
       if (!x.unpack_open(h, CONSOLE[console])) throw new Error(lastError());
-      const kind = KINDS[x.unpack_kind(h)];
-      const files = [];
-      for (let i = 0, n = x.unpack_count(h) >>> 0; i < n; i++) {
-        const name = text(x.unpack_name(h, i, buf, BUF)), size = x.unpack_size(h, i);
-        files.push({ name, size, read: (at, length) => read(i, at, Math.max(0, Math.min(length, size - at)), name) });
-      }
-      return { kind, files, cue: text(x.unpack_text(h, 1, buf, BUF)), note: text(x.unpack_text(h, 2, buf, BUF)) };
+      return found();
+    },
+    // Hands back what was taken out of the archive; the result is the game, or more to take.
+    settle(taken) {
+      for (const f of taken) { inputs.push(f); add(f); }
+      if (!x.unpack_settle(h)) throw new Error(lastError());
+      return found();
     },
     // Takes member i out of an archive, handing each piece to sink(bytes, offset). Returns its size.
     extract(i, sink) {

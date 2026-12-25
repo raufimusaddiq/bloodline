@@ -284,12 +284,27 @@ priv fn read_streams(mut c: Cursor, limit: u64) -> (Vec<SevenFolder>, Vec<SevenM
     (folders, parts)
 }
 
-/// Decodes the whole of a small folder, for a packed header or a sheet.
-pub fn seven_folder_start(f: SevenFolder, file: u32) -> SevenStream fails { Bad } {
+/// Whether a folder is only stored, so any place in it can be read straight away.
+pub fn seven_stored(f: SevenFolder) -> bool {
+    f.method == .Some(METHOD_COPY)
+}
+
+/// What the header alone says about whether a folder can be read; returns its method.
+pub fn seven_check(f: SevenFolder) -> u64 fails { Bad } {
     if f.aes { fail bad("This .7z has a password, so it cannot be opened.") }
     let .Some(method) = f.method else {
         fail bad("This .7z uses a compression that is not supported. Use LZMA or LZMA2.")
     }
+    if method == METHOD_AES { fail bad("This .7z has a password, so it cannot be opened.") }
+    if method != METHOD_COPY && method != METHOD_LZMA && method != METHOD_LZMA2 {
+        fail bad("This .7z uses a compression that is not supported. Use LZMA or LZMA2.")
+    }
+    method
+}
+
+/// A folder ready to be decoded from its start.
+pub fn seven_folder_start(f: SevenFolder, file: u32) -> SevenStream fails { Bad } {
+    let method = seven_check(f)?
     let feed = Feed.file(file, f.at, f.at + f.packed)
     let dict: u64 = 4096
     if method == METHOD_LZMA {
@@ -298,10 +313,6 @@ pub fn seven_folder_start(f: SevenFolder, file: u32) -> SevenStream fails { Bad 
     } else if method == METHOD_LZMA2 {
         if f.props.len() != 1 { fail damaged() }
         dict = lzma2_dict(f.props[0])?
-    } else if method == METHOD_AES {
-        fail bad("This .7z has a password, so it cannot be opened.")
-    } else if method != METHOD_COPY {
-        fail bad("This .7z uses a compression that is not supported. Use LZMA or LZMA2.")
     }
     let z = Lzma.new(dict, if method == METHOD_COPY { 0 } else { f.size })?
     if method == METHOD_LZMA {
@@ -320,6 +331,13 @@ pub struct SevenStream {
     pub at: u64
     size: u64
     started: bool
+}
+
+/// Moves on to `to` in a stored folder without reading what lies between.
+pub fn SevenStream.skip_stored(mut s: SevenStream, to: u64) fails { Bad } {
+    if s.method != METHOD_COPY || to < s.at || to > s.size { fail damaged() }
+    s.feed.skip(to - s.at)?
+    s.at = to
 }
 
 /// The next `out.len()` bytes of the folder, which must have that many left.

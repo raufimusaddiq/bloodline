@@ -151,6 +151,18 @@ pub fn dma_read(d: Dma, addr: u32) -> u32 {
     if shift == 0 { word } else { word >> shift }
 }
 
+/// Starts channel `ch` (0 to 5) if it is switched on and waiting, and returns its bit.
+priv fn dma_try_start(mut d: Dma, ch: u32) -> u32 {
+    let i = ch.to_u64()
+    let v = d.ch[i].chcr
+    if !dma_ch_master_enabled(d, ch) || (v & 0x0100_0000) == 0 || d.ch[i].active { return 0 }
+    let sync = (v >> 9) & 3
+    if sync == 3 || (sync == 0 && (v & 0x1000_0000) == 0 && ch != 4) { return 0 }
+    d.ch[i].active = true
+    d.ch[i].chcr = v & ~0x1000_0000
+    1 << ch
+}
+
 @overflow(wrap)
 priv fn dma_write_chcr(mut d: Dma, ch: u32, mask: u32, data: u32) -> u32 {
     let i = ch.to_u64()
@@ -172,19 +184,8 @@ priv fn dma_write_chcr(mut d: Dma, ch: u32, mask: u32, data: u32) -> u32 {
         let merged = (old.chcr & ~mask) | (data & mask)
         let nv = merged & dma_CHCR_MASK
         if (nv & 0x0100_0000) == 0 { d.ch[i].active = false }
-        let started = false
-        if dma_ch_master_enabled(d, ch) && (nv & 0x0100_0000) != 0 && !d.ch[i].active {
-            let sync = (nv >> 9) & 3
-            let trig = (nv & 0x1000_0000) != 0
-            let should = if sync == 0 { trig || ch == 4 } else if sync == 1 || sync == 2 { true } else { false }
-            if should {
-                d.ch[i].active = true
-                d.ch[i].chcr = nv & ~0x1000_0000
-                start_bits = 1 << ch
-                started = true
-            }
-        }
-        if !started { d.ch[i].chcr = nv }
+        d.ch[i].chcr = nv
+        start_bits = dma_try_start(mut d, ch)
     }
     start_bits
 }
@@ -235,7 +236,10 @@ pub fn dma_write(mut d: Dma, addr: u32, size: u32, v: u32) -> u32 {
         }
     } else if off == 0x70 {
         d.dpcr = (d.dpcr & ~mask) | (data & mask)
-        0
+        // A transfer asked for while its channel was off begins now.
+        let bits: u32 = 0
+        for ch in 0u32..6 { bits |= dma_try_start(mut d, ch) }
+        bits
     } else if off == 0x74 {
         dma_write_dicr(mut d, mask, data)
         0

@@ -864,7 +864,14 @@ pub fn cd_write8(mut c: Cdrom, port: u32, v: u8) {
                 c.param_len += 1
             }
         } else if r == 3 {
-            if (v & 0x80) != 0 { cd_start_data_request(mut c) }
+            if (v & 0x80) == 0 {
+                // Dropping the request empties the buffer.
+                c.data_pos = c.data_len
+                c.drq = false
+            } else if !c.drq || c.data_pos >= c.data_len {
+                // Asking again part way through a sector goes on from there.
+                cd_start_data_request(mut c)
+            }
         }
         return
     }
@@ -1448,6 +1455,8 @@ priv fn cd_exec_command(mut c: Cdrom) {
         cd_q_push1(mut c, 3, at, cd_stat(c))
         let idle = !c.read_active && !c.play_started
         let dly = if idle { cd_PAUSE_IDLE } else if (c.mode & 0x80) != 0 { cd_PAUSE_2 } else { cd_PAUSE_1 }
+        // No more sectors come once the pause is taken, only its second answer.
+        c.read_active = false
         c.op_kind = 5
         c.op_at = at + dly
         return

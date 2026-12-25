@@ -20,13 +20,11 @@ const P_LITERAL: u64 = 1860
 /// The largest dictionary a browser is asked to hold.
 pub const LZMA_MAX_WINDOW: u64 = 268_435_456
 
-pub struct Lzma {
-    probs: Vec<u16>
-    win: Vec<u8>
-    wpos: u64
-    /// Bytes put out since the dictionary was last reset.
-    total: u64
-    dict: u64
+/// The most input one symbol can take: under 50 bits, each at most a byte.
+const LOOK: u64 = 64
+
+/// Everything the symbol loop changes. It works on copies in locals and writes them back.
+priv struct LzState {
     range: u32
     code: u32
     state: u64
@@ -34,12 +32,23 @@ pub struct Lzma {
     rep1: u64
     rep2: u64
     rep3: u64
+    /// Where the window is written next.
+    wpos: u64
+    /// Bytes put out since the dictionary was last reset.
+    total: u64
+    /// Bytes of a match still to copy when the output filled up.
+    pending: u64
+    ended: bool
+}
+
+pub struct Lzma {
+    probs: Vec<u16>
+    win: Vec<u8>
+    st: LzState
+    dict: u64
     lc: u64
     lp: u64
     pb: u64
-    /// Bytes of a match still to copy when the output filled up.
-    pending: u64
-    pub ended: bool
 }
 
 /// `dict` is the declared dictionary, `size` the most that will ever be put out.
@@ -49,21 +58,11 @@ pub fn Lzma.new(dict: u64, size: u64) -> Lzma fails { Bad } {
     Lzma {
         probs: []
         win: Vec.filled(w, 0u8)
-        wpos: 0
-        total: 0
+        st: LzState { range: 0, code: 0, state: 0, rep0: 0, rep1: 0, rep2: 0, rep3: 0, wpos: 0, total: 0, pending: 0, ended: false }
         dict: std.num.max(dict, 4096)
-        range: 0
-        code: 0
-        state: 0
-        rep0: 0
-        rep1: 0
-        rep2: 0
-        rep3: 0
         lc: 3
         lp: 0
         pb: 2
-        pending: 0
-        ended: false
     }
 }
 
@@ -74,7 +73,6 @@ pub fn Lzma.props(mut z: Lzma, prop: u8) fails { Bad } {
     z.lc = p % 9
     z.lp = (p / 9) % 5
     z.pb = (p / 9) / 5
-    if z.lc + z.lp > 8 { fail damaged() }
 }
 
 /// Forgets the probability model, keeping the dictionary.
@@ -82,18 +80,18 @@ pub fn Lzma.reset_state(mut z: Lzma) {
     let n = P_LITERAL + (0x300u64 << (z.lc + z.lp))
     z.probs.clear()
     z.probs = Vec.filled(n, PROB_HALF)
-    z.state = 0
-    z.rep0 = 0
-    z.rep1 = 0
-    z.rep2 = 0
-    z.rep3 = 0
-    z.pending = 0
-    z.ended = false
+    z.st.state = 0
+    z.st.rep0 = 0
+    z.st.rep1 = 0
+    z.st.rep2 = 0
+    z.st.rep3 = 0
+    z.st.pending = 0
+    z.st.ended = false
 }
 
 pub fn Lzma.reset_dict(mut z: Lzma) {
-    z.total = 0
-    z.wpos = 0
+    z.st.total = 0
+    z.st.wpos = 0
 }
 
 /// Starts a range coded stretch: a zero byte and four bytes of code.
@@ -101,212 +99,311 @@ pub fn Lzma.start_range(mut z: Lzma, mut f: Feed) needs { Source } fails { Bad }
     if f.byte()? != 0 { fail damaged() }
     let code: u32 = 0
     for _ in 0u64..4 { code = (code << 8) | f.byte()?.to_u32() }
-    z.code = code
-    z.range = 0xFFFF_FFFF
+    z.st.code = code
+    z.st.range = 0xFFFF_FFFF
 }
 
 /// Bytes stored as they are still join the dictionary.
 pub fn Lzma.stored(mut z: Lzma, data: [u8]) {
-    for i in 0..data.len() { lz_put(mut z, data[i]) }
-}
-
-@inline
-priv fn lz_put(mut z: Lzma, b: u8) {
-    z.win[z.wpos] = b
-    z.wpos += 1
-    if z.wpos == z.win.len() { z.wpos = 0 }
-    z.total += 1
-}
-
-/// The byte `back` places behind the write position (1 = the last one).
-@inline
-priv fn lz_peek(z: Lzma, back: u64) -> u8 {
     let n = z.win.len()
-    z.win[if z.wpos >= back { z.wpos - back } else { z.wpos + n - back }]
+    let at: u64 = 0
+    while at < data.len() {
+        if z.st.wpos == n { z.st.wpos = 0 }
+        let w = z.st.wpos
+        let k = std.num.min(data.len() - at, n - w)
+        let _ = std.slice.copy_bytes(mut z.win.slice_mut(w, w + k), data[at..at + k])
+        z.st.wpos = w + k
+        z.st.total += k
+        at += k
+    }
+}
+
+/// The range coder and where it reads. It is passed and returned by value: the compiler keeps it
+/// in registers that way, and in memory when a helper takes it `mut`.
+@derive(Copy)
+priv struct Rc {
+    range: u32
+    code: u32
+    ip: u64
 }
 
 @inline
 @overflow(wrap)
-priv fn lz_normalize(mut z: Lzma, mut f: Feed) needs { Source } fails { Bad } {
-    if z.range < TOP {
-        z.range = z.range << 8
-        z.code = (z.code << 8) | f.byte()?.to_u32()
+priv fn rc_normalize(range: u32, code: u32, ip: u64, input: [u8]) -> Rc {
+    if range < TOP {
+        return Rc { range: range << 8, code: (code << 8) | input[ip].to_u32(), ip: ip + 1 }
     }
+    Rc { range, code, ip }
+}
+
+/// The coder after one bit, and the bit.
+@inline
+@overflow(wrap)
+priv fn rc_bit(r: Rc, input: [u8], mut probs: [u16], at: u64) -> (Rc, u64) {
+    let p = probs[at].to_u32()
+    let bound = (r.range >> 11) * p
+    // No branch on the bit: in literals it is close to a coin toss, and a wrong guess costs more
+    // than both outcomes. `one` is all ones for a 1.
+    let bit = if r.code >= bound { 1u32 } else { 0u32 }
+    let one = 0u32 - bit
+    let up = p + ((2048 - p) >> 5)
+    let down = p - (p >> 5)
+    probs[at] = (up ^ ((up ^ down) & one)).to_u16()
+    let range = bound ^ ((bound ^ (r.range - bound)) & one)
+    (rc_normalize(range, r.code - (bound & one), r.ip, input), bit.to_u64())
 }
 
 @inline
 @overflow(wrap)
-priv fn lz_bit(mut z: Lzma, mut f: Feed, at: u64) -> u64 needs { Source } fails { Bad } {
-    let p = z.probs[at].to_u32()
-    let bound = (z.range >> 11) * p
-    let bit: u64 = 0
-    if z.code < bound {
-        z.range = bound
-        z.probs[at] = (p + ((2048 - p) >> 5)).to_u16()
-    } else {
-        z.range -= bound
-        z.code -= bound
-        z.probs[at] = (p - (p >> 5)).to_u16()
-        bit = 1
-    }
-    lz_normalize(mut z, mut f)?
-    bit
-}
-
-priv fn lz_tree(mut z: Lzma, mut f: Feed, base: u64, bits: u64) -> u64 needs { Source } fails { Bad } {
+priv fn rc_tree(r: Rc, input: [u8], mut probs: [u16], base: u64, bits: u64) -> (Rc, u64) {
+    let c = r
     let m: u64 = 1
-    for _ in 0..bits { m = (m << 1) | lz_bit(mut z, mut f, base + m)? }
-    m - (1u64 << bits)
+    for _ in 0..bits {
+        let (next, b) = rc_bit(c, input, mut probs, base + m)
+        c = next
+        m = (m << 1) | b
+    }
+    (c, m - (1u64 << bits))
 }
 
-priv fn lz_reverse(mut z: Lzma, mut f: Feed, base: u64, bits: u64) -> u64 needs { Source } fails { Bad } {
+@inline
+@overflow(wrap)
+priv fn rc_reverse(r: Rc, input: [u8], mut probs: [u16], base: u64, bits: u64) -> (Rc, u64) {
+    let c = r
     let m: u64 = 1
     let v: u64 = 0
     for i in 0..bits {
-        let b = lz_bit(mut z, mut f, base + m)?
+        let (next, b) = rc_bit(c, input, mut probs, base + m)
+        c = next
         m = (m << 1) | b
         v |= b << i
     }
-    v
+    (c, v)
 }
 
-@overflow(wrap)
-priv fn lz_direct(mut z: Lzma, mut f: Feed, bits: u64) -> u64 needs { Source } fails { Bad } {
-    let v: u64 = 0
-    for _ in 0..bits {
-        z.range = z.range >> 1
-        v = v << 1
-        if z.code >= z.range {
-            z.code -= z.range
-            v |= 1
-        }
-        lz_normalize(mut z, mut f)?
-    }
-    v
-}
-
-priv fn lz_length(mut z: Lzma, mut f: Feed, base: u64, pos_state: u64) -> u64 needs { Source } fails { Bad } {
-    if lz_bit(mut z, mut f, base)? == 0 {
-        return lz_tree(mut z, mut f, base + 2 + pos_state * 8, 3)?
-    }
-    if lz_bit(mut z, mut f, base + 1)? == 0 {
-        return 8 + lz_tree(mut z, mut f, base + 130 + pos_state * 8, 3)?
-    }
-    16 + lz_tree(mut z, mut f, base + 258, 8)?
-}
-
-priv fn lz_literal(mut z: Lzma, mut f: Feed) -> u8 needs { Source } fails { Bad } {
-    let prev = if z.total == 0 { 0u64 } else { lz_peek(z, 1).to_u64() }
-    let ctx = ((z.total & ((1u64 << z.lp) - 1)) << z.lc) + (prev >> (8 - z.lc))
-    let base = P_LITERAL + ctx * 0x300
-    let sym: u64 = 1
-    if z.state >= 7 {
-        if z.rep0 >= z.total || z.rep0 >= z.win.len() { fail damaged() }
-        let guess = lz_peek(z, z.rep0 + 1).to_u64()
-        while sym < 0x100 {
-            let m = (guess >> (7 - lz_width(sym))) & 1
-            let b = lz_bit(mut z, mut f, base + ((1 + m) << 8) + sym)?
-            sym = (sym << 1) | b
-            if m != b { break }
-        }
-    }
-    while sym < 0x100 { sym = (sym << 1) | lz_bit(mut z, mut f, base + sym)? }
-    (sym - 0x100).to_u8()
-}
-
-/// How many bits of a literal are in `sym`, which starts at 1.
 @inline
-priv fn lz_width(sym: u64) -> u64 {
-    let n: u64 = 0
-    let v = sym >> 1
-    while v > 0 {
-        v >>= 1
-        n += 1
+@overflow(wrap)
+priv fn rc_length(r: Rc, input: [u8], mut probs: [u16], base: u64, pos_state: u64) -> (Rc, u64) {
+    let (first, long) = rc_bit(r, input, mut probs, base)
+    if long == 0 {
+        return rc_tree(first, input, mut probs, base + 2 + pos_state * 8, 3)
     }
-    n
+    let (second, longer) = rc_bit(first, input, mut probs, base + 1)
+    if longer == 0 {
+        let (c, v) = rc_tree(second, input, mut probs, base + 130 + pos_state * 8, 3)
+        return (c, 8 + v)
+    }
+    let (c, v) = rc_tree(second, input, mut probs, base + 258, 8)
+    (c, 16 + v)
+}
+
+/// Copies `len` bytes from `back` places behind `at` to `at`, which does not run off the window.
+/// The source may wrap round, and may overlap the destination, repeating what it has just written.
+@inline
+@overflow(wrap)
+priv fn lz_copy(mut win: [u8], at: u64, back: u64, len: u64) {
+    let n = win.len()
+    let from = if at >= back { at - back } else { at + n - back }
+    if len >= 32 && back >= len && from <= n - len {
+        std.slice.copy_within(mut win, at, from, len)
+        return
+    }
+    for i in 0..len {
+        win[at + i] = win[from]
+        from += 1
+        if from == n { from = 0 }
+    }
+}
+
+/// Decodes symbols into the window from `st.wpos` up to `end`, while no more than `stop` bytes of
+/// input are used; `input` must reach LOOK bytes past that. Returns the bytes used.
+@overflow(wrap)
+priv fn lz_run(mut st: LzState, input: [u8], stop: u64, mut probs: [u16], mut win: [u8], end: u64, dict: u64, lc: u64, lp: u64, pb: u64) -> u64 fails { Bad } {
+    let r = Rc { range: st.range, code: st.code, ip: 0 }
+    let state = st.state
+    let rep0 = st.rep0
+    let rep1 = st.rep1
+    let rep2 = st.rep2
+    let rep3 = st.rep3
+    let wpos = st.wpos
+    // Until the window wraps, the count of bytes and the write position move together.
+    let ahead = st.total - wpos
+    let size = win.len()
+    let pos_mask = (1u64 << pb) - 1
+    let lit_mask = (1u64 << lp) - 1
+    while wpos < end && r.ip <= stop {
+        let total = ahead + wpos
+        let pos_state = total & pos_mask
+        let (after, is_match) = rc_bit(r, input, mut probs, P_IS_MATCH + (state << 4) + pos_state)
+        r = after
+        if is_match == 0 {
+            let prev = if total == 0 { 0u64 } else if wpos > 0 { win[wpos - 1].to_u64() } else { win[size - 1].to_u64() }
+            let base = P_LITERAL + (((total & lit_mask) << lc) + (prev >> (8 - lc))) * 0x300
+            let sym: u64 = 1
+            if state >= 7 {
+                if rep0 >= total || rep0 >= size { fail damaged() }
+                let back = rep0 + 1
+                let guess = win[if wpos >= back { wpos - back } else { wpos + size - back }].to_u64()
+                // `offs` stays 0x100 while the bits agree with the guess, and is 0 from the first that does not.
+                let offs: u64 = 0x100
+                for _ in 0u64..8 {
+                    guess = guess << 1
+                    let was = offs
+                    offs = offs & guess
+                    let (next, b) = rc_bit(r, input, mut probs, base + offs + was + sym)
+                    r = next
+                    sym = (sym << 1) | b
+                    offs = offs ^ (was & (b - 1))
+                }
+            } else {
+                for _ in 0u64..8 {
+                    let (next, b) = rc_bit(r, input, mut probs, base + sym)
+                    r = next
+                    sym = (sym << 1) | b
+                }
+            }
+            win[wpos] = (sym & 0xFF).to_u8()
+            wpos += 1
+            state = if state < 4 { 0 } else if state < 10 { state - 3 } else { state - 6 }
+            continue
+        }
+        let len: u64 = 0
+        let (chosen, is_rep) = rc_bit(r, input, mut probs, P_IS_REP + state)
+        r = chosen
+        if is_rep == 1 {
+            if total == 0 { fail damaged() }
+            let (g0, not_first) = rc_bit(r, input, mut probs, P_REP_G0 + state)
+            r = g0
+            if not_first == 0 {
+                let (short, long) = rc_bit(r, input, mut probs, P_REP0_LONG + (state << 4) + pos_state)
+                r = short
+                if long == 0 {
+                    state = if state < 7 { 9 } else { 11 }
+                    if rep0 >= total || rep0 >= size { fail damaged() }
+                    lz_copy(mut win, wpos, rep0 + 1, 1)
+                    wpos += 1
+                    continue
+                }
+            } else {
+                let dist: u64 = 0
+                let (g1, not_second) = rc_bit(r, input, mut probs, P_REP_G1 + state)
+                r = g1
+                if not_second == 0 {
+                    dist = rep1
+                } else {
+                    let (g2, not_third) = rc_bit(r, input, mut probs, P_REP_G2 + state)
+                    r = g2
+                    if not_third == 0 {
+                        dist = rep2
+                    } else {
+                        dist = rep3
+                        rep3 = rep2
+                    }
+                    rep2 = rep1
+                }
+                rep1 = rep0
+                rep0 = dist
+            }
+            let (sized, extra) = rc_length(r, input, mut probs, P_REP_LEN, pos_state)
+            r = sized
+            len = extra + 2
+            state = if state < 7 { 8 } else { 11 }
+        } else {
+            rep3 = rep2
+            rep2 = rep1
+            rep1 = rep0
+            let (sized, extra) = rc_length(r, input, mut probs, P_LEN, pos_state)
+            r = sized
+            len = extra
+            state = if state < 7 { 7 } else { 10 }
+            let (slotted, slot) = rc_tree(r, input, mut probs, P_SLOT + (if len < 3 { len } else { 3 }) * 64, 6)
+            r = slotted
+            len += 2
+            if slot < 4 {
+                rep0 = slot
+            } else {
+                let direct = (slot >> 1) - 1
+                let dist = (2 | (slot & 1)) << direct
+                if slot < 14 {
+                    let (next, v) = rc_reverse(r, input, mut probs, P_SPEC + dist - slot, direct)
+                    r = next
+                    dist += v
+                } else {
+                    let v: u64 = 0
+                    for _ in 0..direct - 4 {
+                        r.range = r.range >> 1
+                        v = v << 1
+                        if r.code >= r.range {
+                            r.code -= r.range
+                            v |= 1
+                        }
+                        r = rc_normalize(r.range, r.code, r.ip, input)
+                    }
+                    dist += v << 4
+                    let (aligned, low) = rc_reverse(r, input, mut probs, P_ALIGN, 4)
+                    r = aligned
+                    dist += low
+                }
+                rep0 = dist
+                if dist == 0xFFFF_FFFF {
+                    st.ended = true
+                    break
+                }
+            }
+        }
+        if rep0 >= total || rep0 >= size || rep0 >= dict { fail damaged() }
+        let room = end - wpos
+        let now = if len < room { len } else { room }
+        lz_copy(mut win, wpos, rep0 + 1, now)
+        wpos += now
+        st.pending = len - now
+    }
+    st.range = r.range
+    st.code = r.code
+    st.state = state
+    st.rep0 = rep0
+    st.rep1 = rep1
+    st.rep2 = rep2
+    st.rep3 = rep3
+    st.total = ahead + wpos
+    st.wpos = wpos
+    r.ip
 }
 
 /// Fills `out` as far as it can and returns the count. Less than `out.len()` means the end marker.
 pub fn Lzma.decode(mut z: Lzma, mut f: Feed, mut out: [u8]) -> u64 needs { Source } fails { Bad } {
     let want = out.len()
     let done: u64 = 0
+    let size = z.win.len()
     while done < want {
-        if z.pending > 0 {
-            let b = lz_peek(z, z.rep0 + 1)
-            out[done] = b
-            lz_put(mut z, b)
-            done += 1
-            z.pending -= 1
-            continue
-        }
-        if z.ended { break }
-        let pos_state = z.total & ((1u64 << z.pb) - 1)
-        if lz_bit(mut z, mut f, P_IS_MATCH + (z.state << 4) + pos_state)? == 0 {
-            let b = lz_literal(mut z, mut f)?
-            out[done] = b
-            lz_put(mut z, b)
-            done += 1
-            z.state = if z.state < 4 { 0 } else if z.state < 10 { z.state - 3 } else { z.state - 6 }
-            continue
-        }
-        let len: u64 = 0
-        if lz_bit(mut z, mut f, P_IS_REP + z.state)? == 1 {
-            if z.total == 0 { fail damaged() }
-            if lz_bit(mut z, mut f, P_REP_G0 + z.state)? == 0 {
-                if lz_bit(mut z, mut f, P_REP0_LONG + (z.state << 4) + pos_state)? == 0 {
-                    z.state = if z.state < 7 { 9 } else { 11 }
-                    if z.rep0 >= z.total || z.rep0 >= z.win.len() { fail damaged() }
-                    let b = lz_peek(z, z.rep0 + 1)
-                    out[done] = b
-                    lz_put(mut z, b)
-                    done += 1
-                    continue
-                }
-            } else {
-                let dist: u64 = 0
-                if lz_bit(mut z, mut f, P_REP_G1 + z.state)? == 0 {
-                    dist = z.rep1
-                } else {
-                    if lz_bit(mut z, mut f, P_REP_G2 + z.state)? == 0 {
-                        dist = z.rep2
-                    } else {
-                        dist = z.rep3
-                        z.rep3 = z.rep2
-                    }
-                    z.rep2 = z.rep1
-                }
-                z.rep1 = z.rep0
-                z.rep0 = dist
-            }
-            len = lz_length(mut z, mut f, P_REP_LEN, pos_state)?
-            z.state = if z.state < 7 { 8 } else { 11 }
+        if z.st.pending == 0 && z.st.ended { break }
+        if z.st.wpos == size { z.st.wpos = 0 }
+        let start = z.st.wpos
+        let end = std.num.min(size, start + (want - done))
+        if z.st.pending > 0 {
+            if z.st.rep0 >= z.st.total || z.st.rep0 >= size { fail damaged() }
+            let k = std.num.min(z.st.pending, end - start)
+            lz_copy(mut z.win.slice_mut(0, size), start, z.st.rep0 + 1, k)
+            z.st.wpos += k
+            z.st.total += k
+            z.st.pending -= k
         } else {
-            z.rep3 = z.rep2
-            z.rep2 = z.rep1
-            z.rep1 = z.rep0
-            len = lz_length(mut z, mut f, P_LEN, pos_state)?
-            z.state = if z.state < 7 { 7 } else { 10 }
-            let slot = lz_tree(mut z, mut f, P_SLOT + std.num.min(len, 3) * 64, 6)?
-            if slot < 4 {
-                z.rep0 = slot
+            let have = f.ahead(LOOK)?
+            if have >= LOOK {
+                let used = lz_run(mut z.st, f.held(), have - LOOK, mut z.probs.slice_mut(0, z.probs.len()), mut z.win.slice_mut(0, size), end, z.dict, z.lc, z.lp, z.pb)?
+                f.skip(used)?
             } else {
-                let direct = (slot >> 1) - 1
-                let dist = (2 | (slot & 1)) << direct
-                if slot < 14 {
-                    dist += lz_reverse(mut z, mut f, P_SPEC + dist - slot, direct)?
-                } else {
-                    dist += lz_direct(mut z, mut f, direct - 4)? << 4
-                    dist += lz_reverse(mut z, mut f, P_ALIGN, 4)?
-                }
-                z.rep0 = dist
-                if dist == 0xFFFF_FFFF {
-                    z.ended = true
-                    continue
-                }
+                // The last bytes of the stream, with room behind them for the loop to look into.
+                let last: [u8; 128] = [0; 128]
+                let _ = std.slice.copy_bytes(mut last[0..have], f.held())
+                let used = lz_run(mut z.st, last, have, mut z.probs.slice_mut(0, z.probs.len()), mut z.win.slice_mut(0, size), end, z.dict, z.lc, z.lp, z.pb)?
+                if used > have { fail damaged() }
+                f.skip(used)?
             }
         }
-        if z.rep0 >= z.total || z.rep0 >= z.win.len() || z.rep0 >= z.dict { fail damaged() }
-        z.pending = len + 2
+        let made = z.st.wpos - start
+        let _ = std.slice.copy_bytes(mut out[done..done + made], z.win[start..start + made])
+        done += made
     }
     done
 }
@@ -317,7 +414,7 @@ pub fn lzma_exact(mut z: Lzma, move data: Vec<u8>, mut out: [u8]) needs { Source
     z.reset_dict()
     z.reset_state()
     z.start_range(mut f)?
-    if z.decode(mut f, mut out)? != out.len() || z.pending > 0 { fail damaged() }
+    if z.decode(mut f, mut out)? != out.len() || z.st.pending > 0 { fail damaged() }
 }
 
 /// An LZMA2 stream: chunks, each stored or LZMA coded, sharing one dictionary.
@@ -386,7 +483,7 @@ priv fn lzma2_chunk(mut s: Lzma2, mut f: Feed) needs { Source } fails { Bad } {
     }
     if s.need_props { fail damaged() }
     if reset >= 1 { s.z.reset_state() }
-    s.z.ended = false
+    s.z.st.ended = false
     s.stored = false
     if packed > f.left() { fail damaged() }
     s.chunk_end = f.left() - packed
@@ -412,7 +509,7 @@ pub fn Lzma2.decode(mut s: Lzma2, mut f: Feed, mut out: [u8]) -> u64 needs { Sou
         }
         done += n
         s.left -= n
-        if s.left == 0 && !s.stored && (s.z.pending > 0 || f.left() != s.chunk_end) { fail damaged() }
+        if s.left == 0 && !s.stored && (s.z.st.pending > 0 || f.left() != s.chunk_end) { fail damaged() }
     }
     done
 }

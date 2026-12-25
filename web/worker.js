@@ -62,7 +62,7 @@ const NO_STORAGE = "This browser cannot unpack a disc from an archive. Unpack it
 const mega = n => Math.ceil(n / 1048576) + " MB";
 
 // Takes a disc out of an archive into the browser's own storage, a piece at a time.
-async function takeOut(u, list, scratch) {
+async function takeOut(u, list, scratch, first = 0) {
   if (!navigator.storage || !navigator.storage.getDirectory || !scratch) throw new Error(NO_STORAGE);
   const total = list.reduce((n, f) => n + f.size, 0);
   const full = "There is not enough free space to unpack this disc (" + mega(total) + "). Free some space, or unpack it first.";
@@ -77,7 +77,7 @@ async function takeOut(u, list, scratch) {
     let file, access;
     try {
       // The names inside an archive are not to be trusted as file names.
-      file = await dir.getFileHandle("f" + i, { create: true });
+      file = await dir.getFileHandle("f" + (first + i), { create: true });
       access = await file.createSyncAccessHandle();
     } catch (e) { throw new Error(e.name === "QuotaExceededError" ? full : NO_STORAGE); }
     try {
@@ -99,13 +99,19 @@ async function takeOut(u, list, scratch) {
 
 // Returns what the core should be fed: { kind, cue, files }, with any .sbi that was in an archive.
 async function unpackDisc(picked, scratch) {
-  let u = await unpacker(picked), disc = u.open("psx");
-  if (disc.kind === "extract") {
-    const taken = await takeOut(u, disc.files, scratch);
-    u = await unpacker(taken);
-    disc = u.open("psx");
-    disc.sbi = taken.find(f => /\.sbi$/i.test(f.name));
+  const u = await unpacker(picked);
+  let disc = u.open("psx");
+  const note = disc.note;
+  let taken = [];
+  // One round, unless a sheet inside turns out to name something else in the archive.
+  while (disc.kind === "extract") {
+    const got = await takeOut(u, disc.files, scratch, taken.length);
+    taken = taken.concat(got);
+    disc = u.settle(got);
   }
+  disc.sbi = taken.find(f => /\.sbi$/i.test(f.name));
+  // Something learned only from inside, which the page has not said yet.
+  disc.later = disc.note === note ? "" : disc.note;
   return disc;
 }
 
@@ -147,6 +153,7 @@ async function boot(m) {
     files = disc.files;
     media = disc.kind;
     sbi = sbi || disc.sbi;
+    if (disc.later) notes.push(disc.later);
     if (media === "cue") cue = new TextEncoder().encode(disc.cue);
   } else {
     files = m.files.map(f => disk(f));

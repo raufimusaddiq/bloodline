@@ -112,7 +112,11 @@ picked file. The exports are in `unpack/wasm/surface.blood`; `unpack.js` wraps t
 
 - `open(console)` returns `{ kind, files, cue, note }`. `kind` is `cue`, `image` or `exe`, with virtual
   files that are read at any offset (the worker feeds them to the core like picked files), or
-  `extract`: archive members to copy out with `extract(i, sink)` and open again.
+  `extract`: archive members to copy out with `extract(i, sink)` and hand to `settle`.
+- `settle(files)` takes what was copied out and returns the game, or `extract` again for something a
+  sheet names that was not copied yet. `open` answers from the archive's directory: it reads a sheet
+  only when that is cheap (any zip, or the first 8 MB of a `.7z` folder), and otherwise picks the
+  likely disc files and checks them in `settle`, so a solid folder is normally decoded once.
 - `card(bytes)` returns the 128 KB PSX card inside an emulator's save file, or null.
 
 Worker messages besides `boot`: `{t:"probe", console, files}` answers `probed` (and, for GBA, the

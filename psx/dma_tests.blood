@@ -159,3 +159,14 @@ test "subword register writes merge and madr masks 24 bits" {
     dma_write(mut d, 0x1F8010F0, 2, 0x4321)
     assert (dma_read(d, 0x1F8010F0) & 0xFFFF) == 0x4321
 }
+
+test "a transfer asked for while its channel is off starts when it is switched on" {
+    let d = Dma.new()
+    dma_write(mut d, 0x1F8010F0, 4, 0x3333_3333)
+    assert dma_write(mut d, 0x1F8010A8, 4, 0x0100_0401) == 0
+    assert dma_write(mut d, 0x1F8010F0, 4, 0x3333_3B33) == 4
+    // Once only.
+    assert dma_write(mut d, 0x1F8010F0, 4, 0x3333_3B33) == 0
+    assert dma_done(mut d, 2) == false
+    assert dma_write(mut d, 0x1F8010F0, 4, 0x3333_3B33) == 0
+}
