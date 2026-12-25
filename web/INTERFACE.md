@@ -132,7 +132,7 @@ The host takes after every video frame. Cap what waits at about one second.
 
 ## Frame rate
 
-`core_frame_rate` is 59.94 (NTSC), 50.0 (PAL) or 59.73 (GBA). It is read every tick.
+`core_frame_rate` is about 59.82 or 59.94 (NTSC), 49.75 or 50 (PAL) or 59.73 (GBA). It is read every tick.
 
 ## Saves
 

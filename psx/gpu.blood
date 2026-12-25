@@ -85,7 +85,24 @@ priv fn gpu_vidx(x: i32, y: i32) -> u64 {
 @overflow(wrap)
 @inline
 priv fn gpu_line_len(g: Gpu) -> i64 {
-    if (g.dispmode & 8) != 0 { 23842 } else { 23891 }
+    if (g.dispmode & 8) != 0 { 3406 * CLOCK_DEN } else { 3413 * CLOCK_DEN }
+}
+
+// The video clock over the CPU's 33.8688 MHz: 53.693175 MHz for NTSC and 53.203425 MHz for PAL.
+// Positions are kept in video clocks times CLOCK_DEN, so nothing is lost to rounding.
+const CLOCK_DEN: i64 = 451584
+
+@inline
+priv fn gpu_clock_num(g: Gpu) -> i64 {
+    if (g.dispmode & 8) != 0 { 709379 } else { 715909 }
+}
+
+/// Pictures a second.
+pub fn gpu_rate(g: Gpu) -> f64 {
+    let pal = (g.dispmode & 8) != 0
+    let interlaced = (g.dispmode & 0x20) != 0
+    let lines: f64 = if pal { if interlaced { 312.5 } else { 314.0 } } else if interlaced { 262.5 } else { 263.0 }
+    if pal { 53203425.0 / (3406.0 * lines) } else { 53693175.0 / (3413.0 * lines) }
 }
 
 @overflow(wrap)
@@ -856,9 +873,9 @@ pub fn gpu_stat(g: Gpu) -> u32 {
 pub fn gpu_tick(mut g: Gpu, cycles: i32) -> u32 {
     let ev: u32 = 0
     if cycles > 0 {
-        let rem: i64 = cycles.to_i64() * 11
+        let rem: i64 = cycles.to_i64() * gpu_clock_num(g)
         let cpp: i64 = gpu_mode_cycles_per_pix(g).to_i64()
-        let dot_len: i64 = cpp * 7
+        let dot_len: i64 = cpp * CLOCK_DEN
         let guard: i32 = 0
         while rem > 0 {
             let llen = gpu_line_len(g)
@@ -916,7 +933,8 @@ pub fn gpu_next(g: Gpu) -> i32 {
     let to_vb: i64 = (lines_to_vb.to_i64() - 1) * llen + to_line
     if to_vb < to_line { to_vb = to_line }
     let units: i64 = if to_line < to_vb { to_line } else { to_vb }
-    let c: i64 = (units + 10) / 11
+    let num = gpu_clock_num(g)
+    let c: i64 = (units + num - 1) / num
     if c < 1 { c = 1 }
     if c > 2147483647 { c = 2147483647 }
     c.to_i32()

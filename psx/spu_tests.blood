@@ -12,8 +12,8 @@ priv fn spu_test_voice0(mut s: Spu, block_addr: u32) {
     spu_write16(mut s, 0x6, (block_addr / 8).to_u16())
     spu_write16(mut s, 0x8, 0x03ff)
     spu_write16(mut s, 0xa, 0x0000)
-    spu_write16(mut s, 0x180, 0x7fff)
-    spu_write16(mut s, 0x182, 0x7fff)
+    spu_write16(mut s, 0x180, 0x3fff)
+    spu_write16(mut s, 0x182, 0x3fff)
     spu_write16(mut s, 0x1aa, 0xc000)
 }
 
@@ -58,7 +58,7 @@ test "spu memory transfer manual write and DMA (ps1-tests)" {
 test "spu ADPCM voice output, loop flags and ENDX" {
     let s = Spu.new()
     // shift=8 filter=0, flags=loop start+end+repeat (0x07), nibbles 0x77
-    let block: [u32; 4] = [0x77770780, 0x77777777, 0x77777777, 0x77777777]
+    let block: [u32; 4] = [0x77770708, 0x77777777, 0x77777777, 0x77777777]
     spu_test_upload(mut s, 0x1000, block)
     spu_test_voice0(mut s, 0x1000)
     spu_write16(mut s, 0x188, 1)
@@ -87,7 +87,7 @@ test "spu ADPCM voice output, loop flags and ENDX" {
 test "spu ADPCM filters and gaussian interpolation via capture buffer" {
     let s = Spu.new()
     // shift=12 filter=0, loop flags, constant nibble 7 -> ADPCM sample = 7
-    let block: [u32; 4] = [0x777707c0, 0x77777777, 0x77777777, 0x77777777]
+    let block: [u32; 4] = [0x7777070c, 0x77777777, 0x77777777, 0x77777777]
     spu_test_upload(mut s, 0x1000, block)
     spu_test_voice0(mut s, 0x1000)
     // freeze attack at full envelope by writing ENVX and frozen ADSR1
@@ -117,7 +117,7 @@ test "spu noise, capture buffers and IRQ" {
     assert spu_dma_read(mut s) == 0x12341234
     // noise voice on a fresh SPU with fast noise rate
     let s2 = Spu.new()
-    let block: [u32; 4] = [0x77770780, 0x77777777, 0x77777777, 0x77777777]
+    let block: [u32; 4] = [0x77770708, 0x77777777, 0x77777777, 0x77777777]
     spu_test_upload(mut s2, 0x1000, block)
     spu_test_voice0(mut s2, 0x1000)
     spu_write16(mut s2, 0x1aa, 0xc000 | (0xf << 10) | (3 << 8))
@@ -170,12 +170,12 @@ test "spu reverb formula and volume sweep" {
     spu_write16(mut s, 0x1fe, 0x7fff) // vRIN
     spu_write16(mut s, 0x1aa, 0xc084) // CD reverb enable + reverb master
     let cd: u32 = 0x40004000
-    let _ = spu_sample(mut s, cd)
-    let _ = spu_sample(mut s, cd)
-    // Lin = (0x7fff*0x4000)>>15 = 0x3fff; same = (Lin*vIIR)>>15 = 0x3ffe
-    spu_write16(mut s, 0x1a6, 0xfc00 + 0x10)
+    // Long enough for the filter before the reverb to fill with the constant input.
+    for _ in 0..100 { let _ = spu_sample(mut s, cd) }
+    // The 40th step wrote 80 bytes on from mLSAME: the input times vLIN, less a little rounding.
+    spu_write16(mut s, 0x1a6, 0xfc00 + 0x10 + 10)
     let w0 = spu_dma_read(mut s)
-    assert (w0 & 0xffff) == 0x3ffe
+    assert (w0 & 0xffff) >= 0x3ff8 && (w0 & 0xffff) <= 0x3fff
     // volume sweep on voice 1 left: direct 0x3fff then linear decrease
     let s2 = Spu.new()
     spu_write16(mut s2, 0x1aa, 0xc000)
@@ -206,7 +206,7 @@ priv fn spu_test_pmon_capture(pmon: u16) -> u32 {
     spu_dma_write(mut s, 0x77777777)
     // voice 3 (index 2) alternating 0,7 nibbles, shift 12
     spu_write16(mut s, 0x1a6, 0x1040 / 8)
-    spu_dma_write(mut s, 0x700007c0)
+    spu_dma_write(mut s, 0x7000070c)
     spu_dma_write(mut s, 0x70707070)
     spu_dma_write(mut s, 0x70707070)
     spu_dma_write(mut s, 0x70707070)
@@ -242,4 +242,32 @@ test "spu pitch modulation changes modulated voice" {
     let plain = spu_test_pmon_capture(0)
     let mod = spu_test_pmon_capture(4)
     assert plain != mod
+}
+
+test "spu block header has the shift low and the filter above it" {
+    // Shift 12 and filter 1: a steady 7 climbs towards 7 / (1 - 60/64) = 112.
+    let s = Spu.new()
+    let block: [u32; 4] = [0x7777071c, 0x77777777, 0x77777777, 0x77777777]
+    spu_test_upload(mut s, 0x1000, block)
+    spu_test_voice0(mut s, 0x1000)
+    spu_write16(mut s, 0x8, 0x7fff)
+    spu_write16(mut s, 0x188, 1)
+    spu_write16(mut s, 0xc, 0x7fff)
+    for _ in 0..200 { let _ = spu_sample(mut s, 0) }
+    spu_write16(mut s, 0x1a6, 0x900 / 8)
+    let v = (spu_dma_read(mut s) & 0xffff).to_i16().to_i32()
+    assert v > 90 && v <= 112
+}
+
+test "spu main volume doubles a fixed level and applies to the reverb" {
+    let s = Spu.new()
+    spu_write16(mut s, 0x180, 0x3fff)
+    assert spu_read16(s, 0x1b8) == 0x7ffe
+    spu_write16(mut s, 0x180, 0x4000)
+    assert spu_read16(s, 0x1b8) == 0x8000
+    // A slide down from full reaches silence.
+    spu_write16(mut s, 0x180, 0x3fff)
+    spu_write16(mut s, 0x180, 0xa003)
+    for _ in 0..10 { let _ = spu_sample(mut s, 0) }
+    assert spu_read16(s, 0x1b8) == 0
 }

@@ -282,7 +282,7 @@ pub fn Core.take_audio(mut c: Core, mut out: [f32]) -> u64 {
 }
 
 pub fn Core.frame_rate(c: Core) -> f64 {
-    if gpu_is_pal(c.m.gpu) { 50.0 } else { 59.94 }
+    gpu_rate(c.m.gpu)
 }
 
 pub fn Core.save_size(card: u32) -> u64 {
