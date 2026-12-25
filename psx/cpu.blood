@@ -656,6 +656,14 @@ pub fn cpu_exec(mut m: Machine) {
             }
             40 | 41 | 42 | 46 => { ok = cpu_do_store(mut m, op, rs, rt, imm) }
             48 | 49 | 50 | 51 | 56 | 57 | 58 | 59 => { ok = cpu_cop_mem(mut m, op, rs, rt, imm) }
+            63 if m.blood_bios && cur_pc >= 0xBFC0_0000 => {
+                cpu_commit_loads(mut m)
+                if !bios_trap(mut m, insn & 0x03FF_FFFF) {
+                    m.cpu.pc = cur_pc
+                    m.cpu.npc = cur_pc + 4
+                    m.cycle += 100
+                }
+            }
             _ => { cpu_fault(mut m, 10, 0); ok = false }
         }
         if ok { cpu_commit_loads(mut m) }

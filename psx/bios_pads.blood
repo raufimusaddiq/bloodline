@@ -1,0 +1,28 @@
+namespace psx
+
+// Controllers and memory cards.
+
+/// Adds this module's stubs and table entries to the ROM.
+pub fn pads_rom(mut a: Asm) { }
+
+/// Sets up this module's memory at power-on.
+pub fn pads_init(mut m: Machine) { }
+
+/// Runs one of this module's traps.
+pub fn pads_trap(mut m: Machine, id: u32) -> BiosStep { .Other }
+
+// The memory card device, for the files module. `fcb` is the address of an open file's control
+// block, `path` the whole name as given ("bu00:NAME"), `entry` a guest directory entry of 28h bytes.
+// Results are what the device functions of a retail kernel return.
+
+pub fn card_open(mut m: Machine, fcb: u32, path: [u8], mode: u32) -> u32 { 1 }
+pub fn card_read(mut m: Machine, fcb: u32, dst: u32, len: u32) -> u32 { 0xFFFF_FFFF }
+pub fn card_write(mut m: Machine, fcb: u32, src: u32, len: u32) -> u32 { 0xFFFF_FFFF }
+pub fn card_close(mut m: Machine, fcb: u32) -> u32 { 0 }
+/// Returns `entry`, or 0 when nothing matches.
+pub fn card_first(mut m: Machine, fcb: u32, path: [u8], entry: u32) -> u32 { 0 }
+pub fn card_next(mut m: Machine, fcb: u32, entry: u32) -> u32 { 0 }
+pub fn card_erase(mut m: Machine, path: [u8]) -> u32 { 0 }
+pub fn card_rename(mut m: Machine, path: [u8], to: [u8]) -> u32 { 0 }
+pub fn card_undelete(mut m: Machine, path: [u8]) -> u32 { 0 }
+pub fn card_format(mut m: Machine, path: [u8]) -> u32 { 0 }

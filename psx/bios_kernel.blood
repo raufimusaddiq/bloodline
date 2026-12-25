@@ -1,0 +1,22 @@
+namespace psx
+
+// The kernel: exceptions and interrupts, handler chains, syscalls, events, threads, timers and the
+// kernel heap.
+
+/// Adds this module's stubs and table entries to the ROM.
+pub fn kernel_rom(mut a: Asm) { }
+
+/// Sets up this module's memory at power-on.
+pub fn kernel_init(mut m: Machine, events: u32, threads: u32) { }
+
+/// Runs one of this module's traps.
+pub fn kernel_trap(mut m: Machine, id: u32) -> BiosStep { .Other }
+
+/// Takes `size` bytes from the kernel heap, or returns 0.
+pub fn kernel_alloc(mut m: Machine, size: u32) -> u32 { 0 }
+
+/// C(02h): puts a handler structure at the front of a priority chain.
+pub fn kernel_enqueue(mut m: Machine, priority: u32, struc: u32) { }
+
+/// C(03h): takes a handler structure out of a priority chain.
+pub fn kernel_dequeue(mut m: Machine, priority: u32, struc: u32) { }

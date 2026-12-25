@@ -244,6 +244,17 @@ pub fn Core.run_frame(mut c: Core) -> u32 {
             }
             core_blank(mut c, lba)
         }
+        if c.m.bios_want >= 0 {
+            let lba = c.m.bios_want
+            if !cd_has(c.m.cd, lba) {
+                if disc_locate(cd_disc(c.m.cd), lba).0 >= 0 {
+                    c.wanted = lba
+                    return FRAME_NEED_DISC
+                }
+                core_blank(mut c, lba)
+            }
+            c.m.bios_want = -1
+        }
         mach_schedule(mut c.m)
         cpu_exec(mut c.m)
     }

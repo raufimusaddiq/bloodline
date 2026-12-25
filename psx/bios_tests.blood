@@ -1,0 +1,96 @@
+namespace psx
+
+// The test kit: the same call can be made on our BIOS and on OpenBIOS, and the results compared.
+
+/// A machine that has been through our BIOS's reset, waiting in its idle loop.
+pub fn bios_test_ours() -> Machine {
+    let m = Machine.new()
+    let rom = bios_rom()
+    for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
+    m.blood_bios = true
+    for _ in 0..4 { bios_test_step(mut m) }
+    m
+}
+
+/// A machine that OpenBIOS has set up, stopped where its intro would start.
+pub fn bios_test_open() -> Machine {
+    let m = Machine.new()
+    for i in 0..BUS_BIOS_WORDS {
+        let w: u32 = 0
+        for k in 0..4 {
+            let j = i * 4 + k
+            if j < BIOS_IMAGE.len() { w |= BIOS_IMAGE[j].to_u32() << (k.to_u32() * 8) }
+        }
+        m.bios[i] = w
+    }
+    for _ in 0..200000 {
+        bios_test_step(mut m)
+        if (m.cpu.pc & 0x1FFF_FFFF) >= 0x3_0000 && (m.cpu.pc & 0x1FFF_FFFF) < 0x20_0000 { break }
+    }
+    m
+}
+
+/// One stretch of emulation, up to the next device event.
+@overflow(wrap)
+pub fn bios_test_step(mut m: Machine) {
+    mach_events(mut m)
+    mach_schedule(mut m)
+    if m.next_event > m.cycle + 200 { m.next_event = m.cycle + 200 }
+    cpu_exec(mut m)
+}
+
+/// Calls function `n` of table 0 (A), 1 (B) or 2 (C) and returns v0. The stack is at 801F0000h.
+@overflow(wrap)
+pub fn bios_test_call(mut m: Machine, table: u32, n: u32, args: [u32]) -> u32 {
+    let home: u32 = 0x8001_0000
+    bios_w32(mut m, home, 0x0800_4000)
+    bios_w32(mut m, home + 4, 0)
+    m.cpu.r[29] = 0x801F_0000
+    for i in 0..args.len() {
+        if i < 4 { m.cpu.r[4 + i] = args[i] } else { bios_w32(mut m, 0x801F_0000 + i.to_u32() * 4, args[i]) }
+    }
+    m.cpu.r[9] = n
+    m.cpu.r[31] = home
+    m.cpu.pc = 0xA0 + table * 16
+    m.cpu.npc = m.cpu.pc + 4
+    m.cpu.in_delay = false
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+    let limit = m.cycle + 100_000_000
+    while m.cycle < limit {
+        bios_test_step(mut m)
+        let p = m.cpu.pc
+        if p == home || p == home + 4 { return m.cpu.r[2] }
+    }
+    assert false
+    0
+}
+
+test "bios assembler and driver stubs" {
+    let a = Asm.new(0x8002_0000)
+    a.li(R_T0, 0x1234_5678)
+    a.addiu(R_SP, R_SP, 0xFFF8)
+    assert a.words[0] == 0x3C08_1234
+    assert a.words[1] == 0x3508_5678
+    assert a.words[2] == 0x27BD_FFF8
+    let mark = a.beq_later(R_V0, 0)
+    a.nop()
+    a.land(mark)
+    assert a.words[3] == 0x1040_0002
+    assert a.here() == 0x8002_0018
+}
+
+test "bios boots to its idle loop and calls reach the tables" {
+    let m = bios_test_ours()
+    assert m.cpu.pc >= 0xBFC0_0008 && m.cpu.pc < 0xBFC0_0020
+    // A function nobody provides returns 0.
+    m.cpu.r[2] = 5
+    assert bios_test_call(mut m, 0, 0xBE, [1]) == 0
+}
+
+test "bios OpenBIOS runs in the test kit" {
+    let m = bios_test_open()
+    // strlen
+    bios_put_text(mut m, 0x8002_0000, b"blood")
+    assert bios_test_call(mut m, 0, 0x1B, [0x8002_0000]) == 5
+}

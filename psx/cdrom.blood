@@ -1926,3 +1926,9 @@ pub fn cd_set_region(mut c: Cdrom, tag: str) { disc_set_region(mut c.disc, tag) 
 
 /// Power cycle the drive with the same disc in it.
 pub fn cd_reset(mut c: Cdrom) { cd_reset_state(mut c) }
+
+/// The 2352 raw bytes of a sector that `cd_has`.
+pub fn cd_sector(c: Cdrom, lba: i32) -> [u8] {
+    let base = cd_ring_slot(lba) * cd_SECTOR.to_u64()
+    c.ring_data[base..base + cd_SECTOR.to_u64()]
+}

@@ -1,0 +1,15 @@
+namespace psx
+
+// Files and devices, the disc's file system, loading and starting programs.
+
+/// Adds this module's stubs and table entries to the ROM.
+pub fn files_rom(mut a: Asm) { }
+
+/// Sets up this module's memory at power-on.
+pub fn files_init(mut m: Machine) { }
+
+/// Runs one of this module's traps.
+pub fn files_trap(mut m: Machine, id: u32) -> BiosStep { .Other }
+
+/// Finds, loads and starts the disc's program. Runs again until it has.
+pub fn files_boot(mut m: Machine) -> BiosStep { .Done }

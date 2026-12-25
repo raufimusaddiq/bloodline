@@ -1,0 +1,13 @@
+namespace psx
+
+// The C library: strings, memory, numbers, sorting, the user heap, printf and the console, and the
+// few GPU functions.
+
+/// Adds this module's stubs and table entries to the ROM.
+pub fn lib_rom(mut a: Asm) { }
+
+/// Sets up this module's memory at power-on.
+pub fn lib_init(mut m: Machine) { }
+
+/// Runs one of this module's traps.
+pub fn lib_trap(mut m: Machine, id: u32) -> BiosStep { .Other }
