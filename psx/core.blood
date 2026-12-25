@@ -41,14 +41,15 @@ pub fn Core.new() -> Core {
 priv fn core_fill_bios(mut c: Core) {
     let custom = c.user_bios.len() == BIOS_BYTES
     c.m.skip_intro = !custom
+    c.m.blood_bios = !custom
+    if !custom {
+        let rom = bios_rom()
+        for i in 0..BUS_BIOS_WORDS { c.m.bios[i] = if i < rom.words.len() { rom.words[i] } else { 0 } }
+        return
+    }
     for i in 0..BUS_BIOS_WORDS {
-        let at = i * 4
         let w: u32 = 0
-        for k in 0..4 {
-            let j = at + k
-            let b: u8 = if custom { c.user_bios[j] } else if j < BIOS_IMAGE.len() { BIOS_IMAGE[j] } else { 0 }
-            w |= b.to_u32() << (k.to_u32() * 8)
-        }
+        for k in 0..4 { w |= c.user_bios[i * 4 + k].to_u32() << (k.to_u32() * 8) }
         c.m.bios[i] = w
     }
 }

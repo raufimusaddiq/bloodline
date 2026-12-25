@@ -320,9 +320,13 @@ priv fn bios_handoff(mut m: Machine) {
 
 // Starts the program the user opened, or the disc's.
 priv fn bios_start(mut m: Machine) -> BiosStep {
-    if m.skip_intro && !intro_step(mut m) {
-        bios_cost(mut m, 400)
-        return .Again
+    if m.skip_intro {
+        if !intro_step(mut m) {
+            bios_cost(mut m, 400)
+            return .Again
+        }
+        // This trap runs again for every sector the boot waits for; the intro is for once.
+        m.skip_intro = false
     }
     if m.exe_pending {
         m.exe_pending = false
