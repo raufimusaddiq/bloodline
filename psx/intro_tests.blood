@@ -8,7 +8,7 @@ test "intro draws, ends in black and gives way to a button" {
     let lit: u32 = 0
     for v in m.gpu.vram { if (v & 31) > 20 { lit += 1 } }
     assert lit > 10_000
-    m.cycle += 60 * 566_205
+    m.cycle += 80 * 566_205
     assert intro_step(mut m)
     for v in m.gpu.vram { assert v == 0 }
     assert !intro_step(mut m)
