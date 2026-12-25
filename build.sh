@@ -29,7 +29,8 @@ if [ "$mode" = "test" ]; then
             continue
         fi
         echo "== $pkg"
-        (cd "$pkg" && blood test && blood check && blood lint)
+        # Only our own files: the packages from outside have their own style.
+        (cd "$pkg" && blood test && blood check && find . -type f -name '*.blood' ! -name package.blood ! -name workspace.blood ! -path '*/.blood/*' -exec blood lint {} +)
     done
 fi
 

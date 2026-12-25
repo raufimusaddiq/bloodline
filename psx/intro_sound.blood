@@ -9,6 +9,7 @@ const INTRO_SAMPLES: i32 = INTRO_FRAMES * INTRO_PICTURE
 /// Samples over which the sound dies away when the intro is over or skipped.
 const INTRO_TAIL: i32 = 2048
 
+@derive(Copy)
 priv struct IntroVoice {
     at: i32
     len: i32

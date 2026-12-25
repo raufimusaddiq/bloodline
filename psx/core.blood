@@ -166,7 +166,9 @@ pub fn Core.add_disc_file(mut c: Core, index: u32, size: u32) -> bool {
     if index >= 100 { return core_refuse(mut c, "A disc cannot have that many files.") }
     let i = index.to_u64()
     if i == 0 { c.file_sizes.clear() }
-    while c.file_sizes.len() <= i { c.file_sizes.push(0) }
+    let need = i + 1
+    if c.file_sizes.len() < need { c.file_sizes.reserve(need - c.file_sizes.len()) }
+    while c.file_sizes.len() < need { c.file_sizes.push(0) }
     c.file_sizes[i] = size.to_u64()
     true
 }

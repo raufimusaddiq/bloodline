@@ -100,7 +100,6 @@ pub struct Box {
     h: i32 = 0
 }
 
-@derive(Copy)
 pub struct Plan {
     a: Station = Station {}
     b: Station = Station {}

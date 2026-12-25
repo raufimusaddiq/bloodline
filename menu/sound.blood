@@ -17,6 +17,7 @@ pub struct Sounds {
     pending: u64 = 5
 }
 
+@derive(Copy)
 priv struct Voice {
     /// Start and end pitch in Hz.
     from: f32
