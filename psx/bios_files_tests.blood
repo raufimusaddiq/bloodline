@@ -1,0 +1,1443 @@
+namespace psx
+
+// Tests for the files module.
+
+priv fn files_ft_le32(mut v: Vec<u8>, at: u64, x: u32) {
+    v[at] = (x & 0xFF).to_u8()
+    v[at + 1] = ((x >> 8) & 0xFF).to_u8()
+    v[at + 2] = ((x >> 16) & 0xFF).to_u8()
+    v[at + 3] = ((x >> 24) & 0xFF).to_u8()
+}
+
+priv fn files_ft_put(mut v: Vec<u8>, at: u64, bytes: [u8]) {
+    let i: u64 = 0
+    while i < bytes.len() {
+        v[at + i] = bytes[i]
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn files_ft_dir_rec(mut v: Vec<u8>, at: u64, name: [u8], lba: u32, size: u32, is_dir: bool) -> u64 {
+    let nl = name.len()
+    let len = 33 + nl + (if (33 + nl) % 2 != 0 { 1 } else { 0 })
+    v[at] = len.to_u8()
+    v[at + 1] = 0
+    files_ft_le32(mut v, at + 2, lba)
+    files_ft_le32(mut v, at + 10, size)
+    v[at + 25] = if is_dir { 2 } else { 0 }
+    v[at + 32] = nl.to_u8()
+    let i: u64 = 0
+    while i < nl {
+        v[at + 33 + i] = name[i]
+        i += 1
+    }
+    at + len
+}
+
+@overflow(wrap)
+priv fn files_ft_make_iso(cnf: [u8], exe: [u8], extra_name: [u8]) -> Vec<u8> {
+    let sectors: u64 = 40
+    let v = Vec.filled(sectors * 2048, 0u8)
+    let vd: u64 = 16 * 2048
+    v[vd] = 1
+    files_ft_put(mut v, vd + 1, b"CD001")
+    v[vd + 6] = 1
+    files_ft_le32(mut v, vd + 80, sectors.to_u32())
+    files_ft_le32(mut v, vd + 132, 10)
+    files_ft_le32(mut v, vd + 140, 18)
+    let rd: u64 = vd + 156
+    v[rd] = 34
+    files_ft_le32(mut v, rd + 2, 19)
+    files_ft_le32(mut v, rd + 10, 2048)
+    v[rd + 25] = 2
+    v[rd + 32] = 1
+    v[rd + 33] = 0
+    let pt: u64 = 18 * 2048
+    v[pt] = 1
+    files_ft_le32(mut v, pt + 2, 19)
+    v[pt + 6] = 1
+    v[pt + 8] = 0
+    let d: u64 = 19 * 2048
+    let n0 = Vec.new<u8>()
+    n0.push(0u8)
+    let n1 = Vec.new<u8>()
+    n1.push(1u8)
+    let p: u64 = d
+    p = files_ft_dir_rec(mut v, p, n0.view_of(), 19, 2048, true)
+    p = files_ft_dir_rec(mut v, p, n1.view_of(), 19, 2048, true)
+    let i: u64 = 0
+    if cnf.len() > 0 {
+        p = files_ft_dir_rec(mut v, p, b"SYSTEM.CNF;1", 20, cnf.len().to_u32(), false)
+        p = files_ft_dir_rec(mut v, p, b"MAIN.EXE;1", 21, exe.len().to_u32(), false)
+        while i < cnf.len() {
+            v[20 * 2048 + i] = cnf[i]
+            i += 1
+        }
+    } else {
+        p = files_ft_dir_rec(mut v, p, b"PSX.EXE;1", 21, exe.len().to_u32(), false)
+    }
+    if extra_name.len() > 0 {
+        p = files_ft_dir_rec(mut v, p, extra_name, 23, 0x100, false)
+    }
+    i = 0
+    while i < exe.len() {
+        v[21 * 2048 + i] = exe[i]
+        i += 1
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn files_ft_make_exe(entry: u32, gp: u32, t_addr: u32, t_size: u32, b_addr: u32, b_size: u32) -> Vec<u8> {
+    let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
+    files_ft_put(mut v, 0, b"PS-X EXE")
+    files_ft_le32(mut v, 0x10, entry)
+    files_ft_le32(mut v, 0x14, gp)
+    files_ft_le32(mut v, 0x18, t_addr)
+    files_ft_le32(mut v, 0x1C, t_size)
+    files_ft_le32(mut v, 0x28, b_addr)
+    files_ft_le32(mut v, 0x2C, b_size)
+    let a = Asm.new(t_addr)
+    a.li(R_T0, 0x0018_0000)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T0)
+    a.sw(R_A0, 4, R_T0)
+    a.sw(R_A1, 8, R_T0)
+    a.sw(R_GP, 12, R_T0)
+    a.sw(R_SP, 16, R_T0)
+    a.sw(R_FP, 20, R_T0)
+    a.sw(R_RA, 24, R_T0)
+    a.li(R_T2, b_addr)
+    a.lw(R_A3, 0, R_T2)
+    a.sw(R_A3, 28, R_T0)
+    let lp = a.here()
+    a.beq(0, 0, lp)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() {
+        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        i += 1
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn files_ft_supply(mut m: Machine, image: [u8]) {
+    let lba = m.bios_want
+    if lba < 0 { return }
+    let raw = Vec.filled(2352, 0u8)
+    let sec = (lba - 150).to_u64()
+    if lba >= 150 && (sec + 1) * 2048 <= image.len() {
+        let i: u64 = 0
+        while i < 2048 {
+            raw[16 + i] = image[sec * 2048 + i]
+            i += 1
+        }
+    }
+    cd_supply(mut m.cd, lba, raw.view_of())
+    m.bios_want = -1
+}
+
+@overflow(wrap)
+priv fn files_ft_call(mut m: Machine, table: u32, n: u32, args: [u32], image: [u8]) -> u32 {
+    let home: u32 = 0x8001_8000
+    bios_w32(mut m, home, 0x0800_0000 | ((home >> 2) & 0x03FF_FFFF))
+    bios_w32(mut m, home + 4, 0)
+    m.cpu.r[29] = 0x801F_0000
+    for i in 0..args.len() {
+        if i < 4 { m.cpu.r[4 + i] = args[i] } else { bios_w32(mut m, 0x801F_0000 + i.to_u32() * 4, args[i]) }
+    }
+    m.cpu.r[9] = n
+    m.cpu.r[31] = home
+    m.cpu.pc = 0xA0 + table * 16
+    m.cpu.npc = m.cpu.pc + 4
+    m.cpu.in_delay = false
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+    let limit = m.cycle + 100_000_000
+    while m.cycle < limit {
+        if m.bios_want >= 0 { files_ft_supply(mut m, image) }
+        bios_test_step(mut m)
+        let p = m.cpu.pc
+        if p == home || p == home + 4 { return m.cpu.r[2] }
+    }
+    assert false
+    0
+}
+
+@overflow(wrap)
+priv fn files_ft_boot(mut m: Machine, image: [u8]) -> bool {
+    let limit = m.cycle + 200_000_000
+    let guard: u32 = 0
+    while m.cycle < limit && guard < 200000 {
+        if m.bios_want >= 0 { files_ft_supply(mut m, image) }
+        bios_test_step(mut m)
+        if bios_r32(mut m, 0x0018_0000) == 0xCAFE_BABE { return true }
+        guard += 1
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn files_ft_make_machine(image: [u8]) -> Machine {
+    let m = Machine.new()
+    let rom = bios_rom()
+    for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
+    m.blood_bios = true
+    let d = disc_from_size(image.len(), image)
+    cd_insert(mut m.cd, move d)
+    m
+}
+
+test "bios files boot disc program" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nTCB = 4\r\nEVENT = 16\r\nSTACK = 801FFE00\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = files_ft_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert files_ft_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 1
+    assert bios_r32(mut m, 0x180008) == 0
+    assert bios_r32(mut m, 0x18000C) == 0x1234_5678
+    assert bios_r32(mut m, 0x180010) == 0x801F_FE00
+    assert bios_r32(mut m, 0x180014) == 0x801F_FE00
+    assert bios_r32(mut m, 0x180018) == 0xBFC0_0008
+    assert bios_r32(mut m, 0x18001C) == 0
+    assert files_ft_tty_has(m, "S_ADDR(")
+    assert !files_ft_tty_has(m, "files_S_ADDR(")
+}
+
+test "bios files open read cd" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image)
+    cd_insert(mut m.cd, move d)
+    let path = 0x8002_0000
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;1")
+    let fd = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+    assert fd == 2
+    let buf = 0x8002_1000
+    let n = files_ft_call(mut m, 0, 0x02, [fd, buf, 0x800], image.view_of())
+    assert n == cnf.len().to_u32()
+    let b0 = bios_r8(mut m, buf)
+    assert b0 == 66
+    let pos = files_ft_call(mut m, 0, 0x01, [fd, 0, 1], image.view_of())
+    assert pos == cnf.len().to_u32()
+    let closed = files_ft_call(mut m, 0, 0x04, [fd], image.view_of())
+    assert closed == fd
+}
+
+@overflow(wrap)
+priv fn files_ft_make_exe_ret(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
+    let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
+    files_ft_put(mut v, 0, b"PS-X EXE")
+    files_ft_le32(mut v, 0x10, entry)
+    files_ft_le32(mut v, 0x14, gp)
+    files_ft_le32(mut v, 0x18, t_addr)
+    files_ft_le32(mut v, 0x1C, t_size)
+    let a = Asm.new(t_addr)
+    a.li(R_T0, 0x0018_0000)
+    a.sw(R_A0, 0, R_T0)
+    a.sw(R_A1, 4, R_T0)
+    a.sw(R_GP, 8, R_T0)
+    a.sw(R_SP, 12, R_T0)
+    a.sw(R_FP, 16, R_T0)
+    a.li(R_V0, 9)
+    a.jr(R_RA)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() {
+        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        i += 1
+    }
+    v
+}
+
+test "bios files cd open names and errors" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    let path = 0x8002_0000
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;1")
+    let fd = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+    assert fd >= 0
+    // read errors
+    assert files_ft_call(mut m, 0, 0x01, [fd, 0, 0], image.view_of()) == 0
+    assert files_ft_call(mut m, 0, 0x02, [fd, 0x8002_1000, 0x400], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 22
+    assert files_ft_call(mut m, 0, 0x01, [fd, 0x80, 0], image.view_of()) == 0x80
+    assert files_ft_call(mut m, 0, 0x02, [fd, 0x8002_1000, 0x800], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 0, 0x01, [fd, 0, 0], image.view_of()) == 0
+    let n = files_ft_call(mut m, 0, 0x02, [fd, 0x8002_1000, 0x1000], image.view_of())
+    assert n == cnf.len().to_u32()
+    assert files_ft_call(mut m, 0, 0x01, [fd, 0, 1], image.view_of()) == cnf.len().to_u32()
+    assert files_ft_call(mut m, 0, 0x03, [fd, 0x8002_1000, 0x800], image.view_of()) == 0
+    assert files_ft_call(mut m, 0, 0x04, [fd], image.view_of()) == fd
+    // bad handles
+    assert files_ft_call(mut m, 0, 0x01, [99, 0, 0], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 9
+    // names
+    let names: [str; 5] = ["cdrom:\\SYSTEM.CNF;1", "cdrom:system.cnf;1", "cdrom:SYSTEM.CNF", "cdrom:SYSTEM.CNF;1?", "cdrom0:SYSTEM.CNF;1"]
+    for i in 0..5 {
+        bios_put_text(mut m, path, names[i])
+        let f = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+        assert f >= 0
+        let _ = files_ft_call(mut m, 0, 0x04, [f], image.view_of())
+    }
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;2")
+    assert files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 2
+    bios_put_text(mut m, path, b"cdrom:SYS*")
+    assert files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of()) == 0xFFFF_FFFF
+    bios_put_text(mut m, path, b"nodev:a")
+    assert files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 19
+    // cd
+    bios_put_text(mut m, path, b"cdrom:\\")
+    assert files_ft_call(mut m, 1, 0x40, [path], image.view_of()) == 0
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;1")
+    let f2 = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+    assert f2 >= 0
+    let _ = files_ft_call(mut m, 0, 0x04, [f2], image.view_of())
+    // CdGetLbn / CdReadSector / CdGetStatus
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;1")
+    assert files_ft_call(mut m, 0, 0xA4, [path], image.view_of()) == 20
+    bios_put_text(mut m, path, b"cdrom:NOFILE;1")
+    assert files_ft_call(mut m, 0, 0xA4, [path], image.view_of()) == 0xFFFF_FFFF
+    let secbuf = 0x8002_2000
+    assert files_ft_call(mut m, 0, 0xA5, [1, 16, secbuf], image.view_of()) == 1
+    assert bios_r8(mut m, secbuf + 1) == 67
+    assert files_ft_call(mut m, 0, 0xA5, [0, 16, secbuf], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 0, 0xA6, [], image.view_of()) == 2
+}
+
+test "bios files firstfile nextfile" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    let path = 0x8002_0000
+    let entry = 0x8002_1000
+    bios_put_text(mut m, path, b"cdrom:*")
+    let r = files_ft_call(mut m, 1, 0x42, [path, entry], image.view_of())
+    assert r == entry
+    // first entry is ".." (byte 1)
+    assert bios_r8(mut m, entry) == 1
+    let r2 = files_ft_call(mut m, 1, 0x43, [entry], image.view_of())
+    assert r2 == entry
+    let n1 = bios_r8(mut m, entry)
+    assert n1 == 83
+    let r3 = files_ft_call(mut m, 1, 0x43, [entry], image.view_of())
+    assert r3 == entry
+    assert bios_r8(mut m, entry) == 77
+    let r4 = files_ft_call(mut m, 1, 0x43, [entry], image.view_of())
+    assert r4 == 0
+    // exact pattern
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;1")
+    assert files_ft_call(mut m, 1, 0x42, [path, entry], image.view_of()) == entry
+    assert bios_r8(mut m, entry) == 83
+    assert files_ft_call(mut m, 1, 0x43, [entry], image.view_of()) == 0
+}
+
+test "bios files async cd" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    let dst = 0x8002_1000
+    let st = 0x8002_2000
+    bios_w8(mut m, st, 0xEE)
+    assert files_ft_call(mut m, 0, 0x7C, [st], image.view_of()) == 1
+    assert bios_r8(mut m, st) == 2
+    assert files_ft_call(mut m, 0, 0x81, [0x80], image.view_of()) == 1
+    let msf = 0x8002_2010
+    bios_w8(mut m, msf, 0x00)
+    bios_w8(mut m, msf + 1, 0x02)
+    bios_w8(mut m, msf + 2, 0x16)
+    assert files_ft_call(mut m, 0, 0x78, [msf], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x7E, [1, dst, 0x80], image.view_of()) == 1
+    assert bios_r8(mut m, dst + 1) == 67
+    assert files_ft_call(mut m, 0, 0x7E, [0, dst, 0x80], image.view_of()) == 0
+}
+
+test "bios files load and exec" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe_ret(0x10000, 0x1234_5678, 0x10000, 0x800)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    let path = 0x8002_0000
+    let hdr = 0x8002_1000
+    bios_put_text(mut m, path, b"cdrom:MAIN.EXE;1")
+    for i in 0..24 { bios_w32(mut m, hdr + i.to_u32() * 4, 0xA5A5_A5A5) }
+    assert files_ft_call(mut m, 0, 0x41, [path, hdr], image.view_of()) == 1
+    assert bios_r32(mut m, hdr) == 0x10000
+    assert bios_r32(mut m, hdr + 4) == 0x1234_5678
+    assert bios_r32(mut m, hdr + 8) == 0x10000
+    assert bios_r32(mut m, hdr + 12) == 0x800
+    assert bios_r32(mut m, hdr + 0x3C) == 0xA5A5_A5A5
+    // Load body
+    assert files_ft_call(mut m, 0, 0x42, [path, hdr], image.view_of()) == 1
+    let first = bios_r32(mut m, 0x10000)
+    assert first == exe[0x800].to_u32() | (exe[0x801].to_u32() << 8) | (exe[0x802].to_u32() << 16) | (exe[0x803].to_u32() << 24)
+    // Exec
+    let eh = 0x8002_2000
+    for i in 0..24 { bios_w32(mut m, eh + i.to_u32() * 4, 0) }
+    bios_w32(mut m, eh + 0, 0x10000)
+    bios_w32(mut m, eh + 4, 0x1234_5678)
+    bios_w32(mut m, eh + 0x18, 0x10800)
+    bios_w32(mut m, eh + 0x1C, 0x10)
+    bios_w32(mut m, eh + 0x20, 0x801F_0000)
+    bios_w32(mut m, eh + 0x24, 0x100)
+    bios_w32(mut m, 0x10800, 0xDEAD_BEEF)
+    m.cpu.r[16] = 0x1111_0000
+    m.cpu.r[30] = 0x2222_0000
+    m.cpu.r[28] = 0x3333_0000
+    assert files_ft_call(mut m, 0, 0x43, [eh, 5, 6], image.view_of()) == 1
+    assert bios_r32(mut m, 0x180000) == 5
+    assert bios_r32(mut m, 0x180004) == 6
+    assert bios_r32(mut m, 0x180008) == 0x1234_5678
+    assert bios_r32(mut m, 0x18000C) == 0x801F_0100
+    assert bios_r32(mut m, 0x180010) == 0x801F_0100
+    assert bios_r32(mut m, 0x10800) == 0
+    assert bios_r32(mut m, eh + 0x28) == 0x801F_0000
+    assert bios_r32(mut m, eh + 0x2C) == 0x2222_0000
+    assert bios_r32(mut m, eh + 0x30) == 0x3333_0000
+    assert bios_r32(mut m, eh + 0x38) == 0x1111_0000
+}
+
+@overflow(wrap)
+priv fn files_ft_make_exe_load_exec(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
+    let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
+    files_ft_put(mut v, 0, b"PS-X EXE")
+    files_ft_le32(mut v, 0x10, entry)
+    files_ft_le32(mut v, 0x14, gp)
+    files_ft_le32(mut v, 0x18, t_addr)
+    files_ft_le32(mut v, 0x1C, t_size)
+    let a = Asm.new(t_addr)
+    a.li(R_T0, 0x801F_FE00)
+    let br = a.bne_later(R_SP, R_T0)
+    // call A(51h) LoadExec("cdrom:MAIN.EXE;1", 0x801FFD00, 0)
+    a.li(R_T0, 0xA0)
+    a.li(R_T1, 0x51)
+    a.move_reg(9, R_T1)
+    a.li(R_A0, t_addr + 0x200)
+    a.li(R_A1, 0x801F_FD00)
+    a.addiu(R_A2, 0, 0)
+    a.jalr(R_T0)
+    let lp1 = a.here()
+    a.beq(0, 0, lp1)
+    a.land(br)
+    a.li(R_T0, 0x0018_0000)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T0)
+    a.sw(R_SP, 4, R_T0)
+    a.word(0x4000_0000 | (R_T1 << 16) | (12 << 11))
+    a.nop()
+    a.sw(R_T1, 8, R_T0)
+    let lp2 = a.here()
+    a.beq(0, 0, lp2)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() {
+        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        i += 1
+    }
+    files_ft_put(mut v, 0x800 + 0x200, b"cdrom:\\MAIN.EXE;1")
+    v
+}
+
+test "bios files boot missing cnf" {
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(b"", exe.view_of(), b"")
+    let m = files_ft_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert files_ft_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 1
+    assert bios_r32(mut m, 0x180010) == 0x801F_FF00
+    assert bios_r8(mut m, 0x180) == 0
+}
+
+test "bios files load exec" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
+    let exe = files_ft_make_exe_load_exec(0x10000, 0x1234_5678, 0x10000, 0x800)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = files_ft_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert files_ft_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 0x801F_FD00
+    assert (bios_r32(mut m, 0x180008) & 0x405) == 0x405
+}
+
+@overflow(wrap)
+priv fn files_ft_make_exe_warm(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
+    let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
+    files_ft_put(mut v, 0, b"PS-X EXE")
+    files_ft_le32(mut v, 0x10, entry)
+    files_ft_le32(mut v, 0x14, gp)
+    files_ft_le32(mut v, 0x18, t_addr)
+    files_ft_le32(mut v, 0x1C, t_size)
+    let a = Asm.new(t_addr)
+    a.li(R_T0, 0x801F_FF80)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    let br = a.bne_later(R_T1, 0)
+    a.addiu(R_T1, 0, 1)
+    a.sw(R_T1, 0, R_T0)
+    a.word(0x4000_0000 | (R_T0 << 16) | (12 << 11))
+    a.nop()
+    a.imm(13, R_T0, R_T0, 1)
+    a.word(0x4080_0000 | (R_T0 << 16) | (12 << 11))
+    a.nop()
+    a.li(R_T0, 0xA0)
+    a.li(R_T1, 0xA0)
+    a.move_reg(9, R_T1)
+    a.jalr(R_T0)
+    let lp1 = a.here()
+    a.beq(0, 0, lp1)
+    a.land(br)
+    a.li(R_T0, 0x0018_0000)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T0)
+    a.sw(R_SP, 4, R_T0)
+    a.word(0x4000_0000 | (R_T1 << 16) | (12 << 11))
+    a.nop()
+    a.sw(R_T1, 8, R_T0)
+    let lp2 = a.here()
+    a.beq(0, 0, lp2)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() {
+        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        i += 1
+    }
+    v
+}
+
+test "bios files warm boot" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
+    let exe = files_ft_make_exe_warm(0x10000, 0x1234_5678, 0x10000, 0x800)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = files_ft_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert files_ft_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 0x801F_FE00
+    assert bios_r32(mut m, 0x1FFF80) == 1
+    assert (bios_r32(mut m, 0x180008) & 0x405) == 0
+    assert bios_r32(mut m, 0x84F0) == 0
+    assert bios_r32(mut m, 0x8540) == 0
+}
+
+@overflow(wrap)
+priv fn files_ft_cb_answer(mut a: Asm, good: u32, ctrl: u32) {
+    a.li(R_T0, ctrl)
+    a.lw(R_T1, 8, R_T0)
+    a.nop()
+    a.addiu(R_T1, R_T1, 1)
+    a.sw(R_T1, 8, R_T0)
+    a.lw(R_T1, 0, R_A0)
+    a.nop()
+    a.sw(R_T1, 0xC, R_T0)
+    a.lw(R_T1, 4, R_A0)
+    a.nop()
+    a.sw(R_T1, 0x10, R_T0)
+    a.lw(R_T1, 0x28, R_A0)
+    a.nop()
+    a.sw(R_T1, 0x14, R_T0)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    let skip = a.beq_later(R_T1, 0)
+    a.lw(R_T2, 4, R_T0)
+    a.nop()
+    a.sw(R_T2, 0x18, R_A0)
+    a.move_reg(R_V0, R_T1)
+    let done = a.beq_later(0, 0)
+    a.land(skip)
+    if good == 0 {
+        a.addiu(R_V0, 0, 0)
+    } else if good == 1 {
+        a.move_reg(R_V0, R_A2)
+    } else if good == 2 {
+        a.lw(R_V0, 0x0C, R_A0)
+        a.nop()
+    } else {
+        a.move_reg(R_V0, R_A1)
+    }
+    a.land(done)
+    a.jr(R_RA)
+}
+
+@overflow(wrap)
+priv fn files_ft_emit_cb(mut a: Asm, good: u32, ctrl: u32) -> u32 {
+    let at = a.here()
+    files_ft_cb_answer(mut a, good, ctrl)
+    at
+}
+
+@overflow(wrap)
+priv fn files_ft_emit_action(mut a: Asm, ctrl: u32) -> u32 {
+    let at = a.here()
+    a.li(R_T0, ctrl)
+    a.sw(R_A1, 0x18, R_T0)
+    a.lw(R_T2, 0x0C, R_A0)
+    a.nop()
+    a.sw(R_T2, 0x1C, R_T0)
+    a.lw(R_A3, 0x10, R_A0)
+    a.nop()
+    a.sw(R_A3, 0x20, R_T0)
+    a.addiu(R_T1, 0, 2)
+    let skip_read = a.beq_later(R_A1, R_T1)
+    a.lw(R_T1, 0x08, R_A0)
+    a.nop()
+    a.lw(R_T2, 0x0C, R_A0)
+    a.nop()
+    a.addiu(R_A3, 0, 0)
+    let lp = a.here()
+    let exit = a.beq_later(R_A3, R_T2)
+    a.addiu(R_V1, R_A3, 65)
+    a.imm(40, R_T1, R_V1, 0)
+    a.addiu(R_A3, R_A3, 1)
+    a.addiu(R_T1, R_T1, 1)
+    a.beq(0, 0, lp)
+    a.land(exit)
+    a.land(skip_read)
+    files_ft_cb_answer(mut a, 2, ctrl)
+    at
+}
+
+@overflow(wrap)
+priv fn files_ft_emit_transfer(mut a: Asm, ctrl: u32) -> u32 {
+    let at = a.here()
+    a.li(R_T0, ctrl)
+    a.sw(R_A2, 0x1C, R_T0)
+    files_ft_cb_answer(mut a, 1, ctrl)
+    at
+}
+
+@overflow(wrap)
+priv fn files_ft_emit_rename(mut a: Asm, ctrl: u32) -> u32 {
+    let at = a.here()
+    a.li(R_T0, ctrl)
+    a.addiu(R_T1, 0, 0)
+    let neq = a.bne_later(R_A2, R_A0)
+    a.addiu(R_T1, 0, 1)
+    a.land(neq)
+    a.sw(R_T1, 0x2C, R_T0)
+    files_ft_cb_answer(mut a, 0, ctrl)
+    at
+}
+
+test "bios files custom device" {
+    let m = bios_test_ours()
+    let ctrl = 0x8002_4000
+    let dev = 0x8002_5000
+    let code = 0x8002_6000
+    let strs = 0x8002_7000
+    let path = 0x8002_0000
+    let buf = 0x8002_1000
+    let k: u32 = 0
+    while k < 0x80 { bios_w32(mut m, ctrl + k * 4, 0); k += 1 }
+    let a = Asm.new(code)
+    let cb_nothing = files_ft_emit_cb(mut a, 0, ctrl)
+    let cb_open = files_ft_emit_cb(mut a, 0, ctrl)
+    let cb_action = files_ft_emit_action(mut a, ctrl)
+    let cb_transfer = files_ft_emit_transfer(mut a, ctrl)
+    let cb_close = files_ft_emit_cb(mut a, 0, ctrl)
+    let cb_ioctl = files_ft_emit_cb(mut a, 0, ctrl)
+    let cb_path = files_ft_emit_cb(mut a, 0, ctrl)
+    let cb_first = files_ft_emit_cb(mut a, 1, ctrl)
+    let cb_next = files_ft_emit_cb(mut a, 3, ctrl)
+    let cb_rename = files_ft_emit_rename(mut a, ctrl)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() {
+        bios_w32(mut m, code + i * 4, a.words[i.to_u64()])
+        i += 1
+    }
+    bios_put_text(mut m, strs, b"rzz")
+    bios_put_text(mut m, strs + 0x10, b"TEST")
+    bios_w32(mut m, dev + 0x00, strs)
+    bios_w32(mut m, dev + 0x04, 1)
+    bios_w32(mut m, dev + 0x08, 1)
+    bios_w32(mut m, dev + 0x0C, strs + 0x10)
+    bios_w32(mut m, dev + 0x10, cb_nothing)
+    bios_w32(mut m, dev + 0x14, cb_open)
+    bios_w32(mut m, dev + 0x18, cb_action)
+    bios_w32(mut m, dev + 0x1C, cb_close)
+    bios_w32(mut m, dev + 0x20, cb_ioctl)
+    bios_w32(mut m, dev + 0x24, cb_transfer)
+    bios_w32(mut m, dev + 0x28, cb_transfer)
+    bios_w32(mut m, dev + 0x2C, cb_path)
+    bios_w32(mut m, dev + 0x30, cb_path)
+    bios_w32(mut m, dev + 0x34, cb_first)
+    bios_w32(mut m, dev + 0x38, cb_next)
+    bios_w32(mut m, dev + 0x3C, cb_path)
+    bios_w32(mut m, dev + 0x40, cb_path)
+    bios_w32(mut m, dev + 0x44, cb_rename)
+    bios_w32(mut m, dev + 0x48, cb_nothing)
+    bios_w32(mut m, dev + 0x4C, cb_path)
+    assert files_ft_call(mut m, 1, 0x47, [dev], b"") == 1
+    // open
+    bios_put_text(mut m, path, b"rzz12:name")
+    let fd = files_ft_call(mut m, 1, 0x32, [path, 3], b"")
+    assert fd == 2
+    assert bios_r32(mut m, ctrl + 8) == 2
+    assert bios_r32(mut m, ctrl + 0x0C) == 3
+    assert bios_r32(mut m, ctrl + 0x10) == 0x12
+    assert bios_r32(mut m, ctrl + 0x14) == 0
+    // read
+    let got = files_ft_call(mut m, 1, 0x34, [fd, buf, 4], b"")
+    assert got == 4
+    assert bios_r8(mut m, buf) == 65
+    assert bios_r8(mut m, buf + 3) == 68
+    assert bios_r32(mut m, ctrl + 0x18) == 1
+    assert bios_r32(mut m, ctrl + 0x1C) == 4
+    assert bios_r32(mut m, ctrl + 0x20) == 0
+    // write
+    bios_put_text(mut m, buf, b"abc")
+    let put = files_ft_call(mut m, 1, 0x35, [fd, buf, 3], b"")
+    assert put == 3
+    assert bios_r32(mut m, ctrl + 0x18) == 2
+    assert files_ft_call(mut m, 1, 0x33, [fd, 0, 1], b"") == 7
+    assert files_ft_call(mut m, 1, 0x3A, [fd], b"") == 65
+    assert files_ft_call(mut m, 1, 0x3B, [122, fd], b"") == 1
+    // ioctl
+    assert files_ft_call(mut m, 1, 0x37, [fd, 5, 6], b"") == 1
+    assert files_ft_call(mut m, 1, 0x37, [fd, 0x6601, 1], b"") == 1
+    // path calls
+    bios_put_text(mut m, path, b"rzz3:pp")
+    assert files_ft_call(mut m, 1, 0x40, [path], b"") == 1
+    assert bios_r32(mut m, ctrl + 0x10) == 3
+    bios_w32(mut m, ctrl + 0, 1)
+    bios_w32(mut m, ctrl + 4, 20)
+    assert files_ft_call(mut m, 1, 0x41, [path], b"") == 0
+    assert files_ft_call(mut m, 1, 0x54, [], b"") == 20
+    // rename
+    bios_w32(mut m, ctrl + 0, 0)
+    bios_put_text(mut m, path, b"rzz1:a")
+    bios_put_text(mut m, buf, b"rzz2:b")
+    assert files_ft_call(mut m, 1, 0x44, [path, buf], b"") == 1
+    assert bios_r32(mut m, ctrl + 0x2C) == 1
+    assert bios_r32(mut m, ctrl + 0x10) == 2
+    // first/next
+    bios_put_text(mut m, path, b"rzz4:f*")
+    let entry = 0x8002_2000
+    assert files_ft_call(mut m, 1, 0x42, [path, entry], b"") == entry
+    assert bios_r32(mut m, ctrl + 0x10) == 4
+    assert files_ft_call(mut m, 1, 0x43, [entry], b"") == entry
+    // close
+    bios_w32(mut m, ctrl + 0, 0)
+    assert files_ft_call(mut m, 1, 0x36, [fd], b"") == fd
+    assert files_ft_call(mut m, 1, 0x36, [fd], b"") == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], b"") == 9
+    assert files_ft_call(mut m, 1, 0x55, [fd], b"") == 0xFFFF_FFFF
+    // failure answer
+    bios_w32(mut m, ctrl + 0, 0xFFFF_FFFF)
+    bios_w32(mut m, ctrl + 4, 11)
+    assert files_ft_call(mut m, 1, 0x32, [path, 1], b"") == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], b"") == 11
+    bios_w32(mut m, ctrl + 0, 0)
+    assert files_ft_call(mut m, 1, 0x48, [strs], b"") == 1
+    assert files_ft_call(mut m, 1, 0x48, [strs], b"") == 0
+}
+
+test "bios files ioabort and c calls" {
+    let m = bios_test_ours()
+    let home = 0x8001_8000
+    let buf = 0x8002_2000
+    let path = 0x8002_0000
+    // A53 set ioabort handler, then A(B2) longjmp to it
+    bios_w32(mut m, buf + 0x00, home)
+    bios_w32(mut m, buf + 0x04, 0x801F_0000)
+    bios_w32(mut m, buf + 0x08, 0x1111_2222)
+    bios_w32(mut m, buf + 0x0C, 0x5555_6666)
+    bios_w32(mut m, buf + 0x2C, 0x3333_4444)
+    assert files_ft_call(mut m, 0, 0x53, [buf], b"") == 0
+    let v = files_ft_call(mut m, 0, 0xB2, [7], b"")
+    assert v == 7
+    assert m.cpu.r[30] == 0x1111_2222
+    assert m.cpu.r[16] == 0x5555_6666
+    assert m.cpu.r[28] == 0x3333_4444
+    assert m.cpu.r[31] == home
+    // C19 with A(B2) replaced by a guest marker
+    let code = 0x8002_6000
+    let a = Asm.new(code)
+    a.li(R_T0, 0x0018_0000)
+    a.li(R_T1, 0x1357_9BDF)
+    a.sw(R_T1, 0, R_T0)
+    a.sw(R_A0, 4, R_T0)
+    a.addiu(R_V0, 0, 0)
+    a.jr(R_RA)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() { bios_w32(mut m, code + i * 4, a.words[i.to_u64()]); i += 1 }
+    let saved = bios_r32(mut m, 0x200 + 0xB2 * 4)
+    bios_w32(mut m, 0x200 + 0xB2 * 4, code)
+    bios_put_text(mut m, path, b"hello")
+    bios_put_text(mut m, path + 0x20, b"world")
+    let r = files_ft_call(mut m, 2, 0x19, [path, path + 0x20], b"")
+    bios_w32(mut m, 0x200 + 0xB2 * 4, saved)
+    assert r == 0
+    assert bios_r32(mut m, 0x180000) == 0x1357_9BDF
+    assert bios_r32(mut m, 0x180004) == 1
+    // C1B redirect
+    assert files_ft_call(mut m, 2, 0x1B, [1], b"") == 0
+    assert files_ft_call(mut m, 1, 0x39, [1], b"") == 1
+    assert files_ft_call(mut m, 2, 0x1B, [0], b"") == 0
+    assert files_ft_call(mut m, 1, 0x39, [1], b"") == 0
+    // C13 closes and reopens stdio
+    assert files_ft_call(mut m, 2, 0x13, [], b"") == 0
+    assert files_ft_call(mut m, 0, 0x01, [1, 0, 1], b"") == 0
+    // C12 install with console
+    assert files_ft_call(mut m, 2, 0x12, [1], b"") == 0
+    assert files_ft_call(mut m, 1, 0x39, [1], b"") == 1
+    // C1C adjust A0 table
+    let b32 = bios_r32(mut m, 0x874 + 0x32 * 4)
+    bios_w32(mut m, 0x200 + 0 * 4, 0xDEAD_BEEF)
+    assert files_ft_call(mut m, 2, 0x1C, [], b"") == 0
+    assert bios_r32(mut m, 0x200) == b32
+    // Add devices
+    assert files_ft_call(mut m, 0, 0x96, [], b"") == 1
+    assert files_ft_call(mut m, 0, 0x97, [], b"") == 1
+    assert files_ft_call(mut m, 0, 0x98, [], b"") == 1
+    assert files_ft_call(mut m, 0, 0x99, [], b"") == 1
+    // A9E auto abort flags
+    assert files_ft_call(mut m, 0, 0x9E, [0, 0], b"") == 1
+    assert files_ft_call(mut m, 0, 0x9E, [0, 1], b"") == 0
+    assert files_ft_call(mut m, 0, 0x9E, [1, 0], b"") == 1
+    assert files_ft_call(mut m, 0, 0x9E, [1, 1], b"") == 0
+    // testdevice
+    bios_put_text(mut m, path, b"cdrom")
+    assert files_ft_call(mut m, 1, 0x59, [path], b"") == 1
+    bios_put_text(mut m, path, b"bu")
+    assert files_ft_call(mut m, 1, 0x59, [path], b"") == 0
+}
+
+@overflow(wrap)
+priv fn files_ft_make_iso_nested(cnf: [u8], exe: [u8], file: [u8]) -> Vec<u8> {
+    let sectors: u64 = 40
+    let v = Vec.filled(sectors * 2048, 0u8)
+    let vd: u64 = 16 * 2048
+    v[vd] = 1
+    files_ft_put(mut v, vd + 1, b"CD001")
+    v[vd + 6] = 1
+    files_ft_le32(mut v, vd + 80, sectors.to_u32())
+    files_ft_le32(mut v, vd + 132, 22)
+    files_ft_le32(mut v, vd + 140, 18)
+    let rd: u64 = vd + 156
+    v[rd] = 34
+    files_ft_le32(mut v, rd + 2, 19)
+    files_ft_le32(mut v, rd + 10, 2048)
+    v[rd + 25] = 2
+    v[rd + 32] = 1
+    v[rd + 33] = 0
+    // path table at 18: root and DATA
+    let pt: u64 = 18 * 2048
+    v[pt] = 1
+    files_ft_le32(mut v, pt + 2, 19)
+    v[pt + 6] = 1
+    v[pt + 8] = 0
+    let p2: u64 = pt + 10
+    v[p2] = 4
+    files_ft_le32(mut v, p2 + 2, 23)
+    v[p2 + 6] = 1
+    files_ft_put(mut v, p2 + 8, b"DATA")
+    // root dir
+    let d: u64 = 19 * 2048
+    let n0 = Vec.new<u8>(); n0.push(0u8)
+    let n1 = Vec.new<u8>(); n1.push(1u8)
+    let p: u64 = d
+    p = files_ft_dir_rec(mut v, p, n0.view_of(), 19, 2048, true)
+    p = files_ft_dir_rec(mut v, p, n1.view_of(), 19, 2048, true)
+    p = files_ft_dir_rec(mut v, p, b"DATA", 23, 2048, true)
+    p = files_ft_dir_rec(mut v, p, b"SYSTEM.CNF;1", 20, cnf.len().to_u32(), false)
+    p = files_ft_dir_rec(mut v, p, b"MAIN.EXE;1", 21, exe.len().to_u32(), false)
+    // DATA dir at 23
+    let dd: u64 = 23 * 2048
+    let q: u64 = dd
+    q = files_ft_dir_rec(mut v, q, n0.view_of(), 23, 2048, true)
+    q = files_ft_dir_rec(mut v, q, n1.view_of(), 19, 2048, true)
+    q = files_ft_dir_rec(mut v, q, b"FILE.TXT;1", 24, file.len().to_u32(), false)
+    let i: u64 = 0
+    while i < cnf.len() { v[20 * 2048 + i] = cnf[i]; i += 1 }
+    i = 0
+    while i < exe.len() { v[21 * 2048 + i] = exe[i]; i += 1 }
+    i = 0
+    while i < file.len() { v[24 * 2048 + i] = file[i]; i += 1 }
+    v
+}
+
+test "bios files cd subdirectory" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let file = b"hello from DATA"
+    let image = files_ft_make_iso_nested(cnf, exe.view_of(), file)
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    let path = 0x8002_0000
+    let buf = 0x8002_1000
+    bios_put_text(mut m, path, b"cdrom:\\DATA\\FILE.TXT;1")
+    let fd = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+    assert fd >= 0
+    let n = files_ft_call(mut m, 0, 0x02, [fd, buf, 0x800], image.view_of())
+    assert n == file.len().to_u32()
+    assert bios_r8(mut m, buf) == 104
+    let _ = files_ft_call(mut m, 0, 0x04, [fd], image.view_of())
+    // cd into DATA, open relative
+    bios_put_text(mut m, path, b"cdrom:\\DATA")
+    assert files_ft_call(mut m, 1, 0x40, [path], image.view_of()) == 0
+    bios_put_text(mut m, path, b"cdrom:FILE.TXT;1")
+    let fd2 = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+    assert fd2 >= 0
+    let _ = files_ft_call(mut m, 0, 0x04, [fd2], image.view_of())
+    // list DATA
+    let entry = 0x8002_2000
+    bios_put_text(mut m, path, b"cdrom:*")
+    assert files_ft_call(mut m, 1, 0x42, [path, entry], image.view_of()) == entry
+    assert files_ft_call(mut m, 1, 0x43, [entry], image.view_of()) == entry
+    assert bios_r8(mut m, entry) == 70
+    // back to root
+    bios_put_text(mut m, path, b"cdrom:\\")
+    assert files_ft_call(mut m, 1, 0x40, [path], image.view_of()) == 0
+    bios_put_text(mut m, path, b"cdrom:FILE.TXT;1")
+    assert files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 2
+}
+
+test "bios files cd init and misc" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    assert files_ft_call(mut m, 0, 0x54, [], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x71, [], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x56, [], image.view_of()) == 0
+    assert files_ft_call(mut m, 0, 0x72, [], image.view_of()) == 0
+    assert files_ft_call(mut m, 0, 0x9E, [0, 0], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x9E, [1, 0], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x95, [], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x9E, [0, 1], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x9E, [1, 1], image.view_of()) == 1
+    let e1 = 0x8002_2000
+    let e2 = 0x8002_2004
+    bios_w8(mut m, e1, 0xAA)
+    bios_w8(mut m, e2, 0xBB)
+    assert files_ft_call(mut m, 0, 0x94, [e1, e2], image.view_of()) == 0
+    assert bios_r8(mut m, e1) == 0
+    assert bios_r8(mut m, e2) == 0
+    assert files_ft_call(mut m, 0, 0xA2, [], image.view_of()) == 0
+    assert files_ft_call(mut m, 0, 0xA3, [], image.view_of()) == 0
+    // three sectors
+    let buf = 0x8002_1000
+    assert files_ft_call(mut m, 0, 0xA5, [3, 16, buf], image.view_of()) == 3
+    assert bios_r8(mut m, buf + 1) == 67
+    // async mode 0xa0 copies 0x924 bytes
+    let msf = 0x8002_2010
+    bios_w8(mut m, msf, 0)
+    bios_w8(mut m, msf + 1, 2)
+    bios_w8(mut m, msf + 2, 0x16)
+    assert files_ft_call(mut m, 0, 0x78, [msf], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0x7E, [1, buf, 0xa0], image.view_of()) == 1
+    assert bios_r8(mut m, buf + 4) == 1
+}
+
+test "bios files exit" {
+    let m = bios_test_ours()
+    let path = 0x8002_0000
+    bios_put_text(mut m, path, b"tty00:")
+    let fd = files_ft_call(mut m, 1, 0x32, [path, 1], b"")
+    assert fd == 2
+    let code = 0x8002_6000
+    let a = Asm.new(code)
+    a.li(R_T0, 0x0018_0000)
+    a.sw(R_A0, 0, R_T0)
+    a.addiu(R_V0, 0, 0)
+    a.jr(R_RA)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() { bios_w32(mut m, code + i * 4, a.words[i.to_u64()]); i += 1 }
+    let saved = bios_r32(mut m, 0x200 + 0x3A * 4)
+    bios_w32(mut m, 0x200 + 0x3A * 4, code)
+    assert files_ft_call(mut m, 1, 0x38, [7], b"") == 0
+    bios_w32(mut m, 0x200 + 0x3A * 4, saved)
+    assert bios_r32(mut m, 0x180000) == 7
+    assert files_ft_call(mut m, 0, 0x01, [fd, 0, 1], b"") == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], b"") == 9
+    assert files_ft_call(mut m, 0, 0x01, [0, 0, 1], b"") == 0
+    assert files_ft_call(mut m, 0, 0x01, [1, 0, 1], b"") == 0
+}
+
+priv fn files_ft_tty_has(m: Machine, text: str) -> bool {
+    let t = text.len()
+    if m.tty.len() < t { return false }
+    let i: u64 = 0
+    while i + t <= m.tty.len() {
+        let ok = true
+        let j: u64 = 0
+        while j < t {
+            if m.tty[i + j] != text.byte(j) { ok = false; break }
+            j += 1
+        }
+        if ok { return true }
+        i += 1
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn files_ft_make_iso_empty_cnf(exe: [u8]) -> Vec<u8> {
+    let sectors: u64 = 40
+    let v = Vec.filled(sectors * 2048, 0u8)
+    let vd: u64 = 16 * 2048
+    v[vd] = 1
+    files_ft_put(mut v, vd + 1, b"CD001")
+    v[vd + 6] = 1
+    files_ft_le32(mut v, vd + 80, sectors.to_u32())
+    files_ft_le32(mut v, vd + 132, 10)
+    files_ft_le32(mut v, vd + 140, 18)
+    let rd: u64 = vd + 156
+    v[rd] = 34
+    files_ft_le32(mut v, rd + 2, 19)
+    files_ft_le32(mut v, rd + 10, 2048)
+    v[rd + 25] = 2
+    v[rd + 32] = 1
+    v[rd + 33] = 0
+    let pt: u64 = 18 * 2048
+    v[pt] = 1
+    files_ft_le32(mut v, pt + 2, 19)
+    v[pt + 6] = 1
+    v[pt + 8] = 0
+    let d: u64 = 19 * 2048
+    let n0 = Vec.new<u8>(); n0.push(0u8)
+    let n1 = Vec.new<u8>(); n1.push(1u8)
+    let p: u64 = d
+    p = files_ft_dir_rec(mut v, p, n0.view_of(), 19, 2048, true)
+    p = files_ft_dir_rec(mut v, p, n1.view_of(), 19, 2048, true)
+    p = files_ft_dir_rec(mut v, p, b"SYSTEM.CNF;1", 20, 0, false)
+    p = files_ft_dir_rec(mut v, p, b"PSX.EXE;1", 21, exe.len().to_u32(), false)
+    let i: u64 = 0
+    while i < exe.len() { v[21 * 2048 + i] = exe[i]; i += 1 }
+    v
+}
+
+test "bios files plain dispatch table guard" {
+    let m = bios_test_ours()
+    let fcb = 0x8002_2000
+    bios_w32(mut m, fcb, 1)
+    bios_w32(mut m, fcb + 4, 0)
+    assert files_ft_call(mut m, 1, 0x5C, [fcb, 0, 0], b"") == 0
+    assert bios_r32(mut m, fcb) == 1
+    assert bios_r32(mut m, fcb + 4) == 0
+    assert files_ft_call(mut m, 2, 0x5C, [fcb, 0, 0], b"") == 0
+    assert bios_r32(mut m, fcb) == 1
+    assert files_ft_call(mut m, 0, 0x5A, [], b"") == 0
+}
+
+test "bios files long device name" {
+    let m = bios_test_ours()
+    let ctrl = 0x8002_4000
+    let dev = 0x8002_5000
+    let code = 0x8002_6000
+    let strs = 0x8002_7000
+    let path = 0x8002_0000
+    let a = Asm.new(code)
+    let cb0 = files_ft_emit_cb(mut a, 0, ctrl)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() { bios_w32(mut m, code + i * 4, a.words[i.to_u64()]); i += 1 }
+    bios_put_text(mut m, strs, b"abcdefghijklmnopqrst")
+    bios_put_text(mut m, strs + 0x40, b"TEST")
+    bios_w32(mut m, dev + 0x00, strs)
+    bios_w32(mut m, dev + 0x04, 1)
+    bios_w32(mut m, dev + 0x08, 1)
+    bios_w32(mut m, dev + 0x0C, strs + 0x40)
+    bios_w32(mut m, dev + 0x10, cb0)
+    bios_w32(mut m, dev + 0x14, cb0)
+    bios_w32(mut m, dev + 0x18, cb0)
+    bios_w32(mut m, dev + 0x1C, cb0)
+    bios_w32(mut m, dev + 0x20, cb0)
+    bios_w32(mut m, dev + 0x24, cb0)
+    bios_w32(mut m, dev + 0x28, cb0)
+    bios_w32(mut m, dev + 0x2C, cb0)
+    bios_w32(mut m, dev + 0x30, cb0)
+    bios_w32(mut m, dev + 0x34, cb0)
+    bios_w32(mut m, dev + 0x38, cb0)
+    bios_w32(mut m, dev + 0x3C, cb0)
+    bios_w32(mut m, dev + 0x40, cb0)
+    bios_w32(mut m, dev + 0x44, cb0)
+    bios_w32(mut m, dev + 0x48, cb0)
+    bios_w32(mut m, dev + 0x4C, cb0)
+    assert files_ft_call(mut m, 1, 0x47, [dev], b"") == 1
+    bios_put_text(mut m, path, b"abcdefghijklmnopqrst:file")
+    let fd = files_ft_call(mut m, 1, 0x32, [path, 1], b"")
+    assert fd == 2
+    let _ = files_ft_call(mut m, 1, 0x36, [fd], b"")
+    assert files_ft_call(mut m, 1, 0x48, [strs], b"") == 1
+}
+
+test "bios files abort state and r31" {
+    let m = bios_test_ours()
+    let path = 0x8002_0000
+    let home = 0x8001_8000
+    let buf = 0x8002_2000
+    bios_put_text(mut m, path, b"tty00:")
+    let i: u32 = 0
+    while i < 14 {
+        let fd = files_ft_call(mut m, 1, 0x32, [path, 1], b"")
+        assert fd == i + 2
+        i += 1
+    }
+    bios_w32(mut m, buf + 0x00, home)
+    bios_w32(mut m, buf + 0x04, 0x801F_0000)
+    bios_w32(mut m, buf + 0x08, 0x801F_0000)
+    assert files_ft_call(mut m, 0, 0x53, [buf], b"") == 0
+    // OOM abort longjmps to home
+    let r = files_ft_call(mut m, 1, 0x32, [path, 1], b"")
+    assert r == 1
+    assert m.cpu.r[31] == home
+    // state is fresh: close one and open again
+    let _ = files_ft_call(mut m, 1, 0x36, [2], b"")
+    let fd = files_ft_call(mut m, 1, 0x32, [path, 1], b"")
+    assert fd == 2
+    // C19 can abort twice
+    let c1 = files_ft_call(mut m, 2, 0x19, [path, path], b"")
+    assert c1 == 1
+    let c2 = files_ft_call(mut m, 2, 0x19, [path, path], b"")
+    assert c2 == 1
+}
+
+test "bios files empty cnf fallback" {
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso_empty_cnf(exe.view_of())
+    let m = files_ft_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert files_ft_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 1
+    assert bios_r32(mut m, 0x180010) == 0x801F_FF00
+    assert files_ft_tty_has(m, "PSX.EXE")
+}
+
+test "bios files bogus lba" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    // patch path table root directory LBA to bogus
+    files_ft_le32(mut image, 18 * 2048 + 2, 0xFFFF_FFFF)
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    let path = 0x8002_0000
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;1")
+    assert files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of()) == 0xFFFF_FFFF
+    assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 2
+    // valid image, bogus file extent: LoadTest/Load fail without hanging
+    let image2 = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let sec: u64 = 19 * 2048
+    let found: u64 = 0
+    let i: u64 = 0
+    while i < 2048 {
+        let ok = true
+        let j: u64 = 0
+        while j < 10 {
+            if image2[sec + i + j] != b"MAIN.EXE;1"[j] { ok = false; break }
+            j += 1
+        }
+        if ok { found = sec + i; break }
+        i += 1
+    }
+    assert found != 0
+    let rec = found - 33
+    files_ft_le32(mut image2, rec + 2, 0xFFFF_FFFF)
+    let m2 = bios_test_ours()
+    let d2 = disc_from_size(image2.len(), image2.view_of())
+    cd_insert(mut m2.cd, move d2)
+    bios_put_text(mut m2, path, b"cdrom:MAIN.EXE;1")
+    let hdr = 0x8002_1000
+    assert files_ft_call(mut m2, 0, 0x41, [path, hdr], image2.view_of()) == 0
+    assert files_ft_call(mut m2, 0, 0x42, [path, hdr], image2.view_of()) == 0
+    assert files_ft_call(mut m2, 0, 0xA5, [1, 0x7FFF_FFFF, hdr], image2.view_of()) == 0xFFFF_FFFF
+}
+
+test "bios files bss overflow and exec restore" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x1FFF80, 0xFFFF_FFFF)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = files_ft_make_machine(image.view_of())
+    bios_w32(mut m, 0x1FFF80, 0xDEAD_BEEF)
+    bios_w32(mut m, 0x1FFF84, 0xCAFE_BABE)
+    bios_test_step(mut m)
+    assert files_ft_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x1FFF84) == 0xCAFE_BABE
+    // Exec with negative bss size clears exactly one word
+    let exe2 = files_ft_make_exe_ret(0x10000, 0x1234_5678, 0x10000, 0x800)
+    let image2 = files_ft_make_iso(cnf, exe2.view_of(), b"")
+    let m2 = bios_test_ours()
+    let d = disc_from_size(image2.len(), image2.view_of())
+    cd_insert(mut m2.cd, move d)
+    let path = 0x8002_0000
+    let hdr = 0x8002_1000
+    bios_put_text(mut m2, path, b"cdrom:MAIN.EXE;1")
+    assert files_ft_call(mut m2, 0, 0x42, [path, hdr], image2.view_of()) == 1
+    let eh = 0x8002_2000
+    let i: u32 = 0
+    while i < 24 { bios_w32(mut m2, eh + i * 4, 0); i += 1 }
+    bios_w32(mut m2, eh + 0, 0x10000)
+    bios_w32(mut m2, eh + 4, 0x1234_5678)
+    bios_w32(mut m2, eh + 0x18, 0x8002_3000)
+    bios_w32(mut m2, eh + 0x1C, 0xFFFF_FFFF)
+    bios_w32(mut m2, 0x8002_3000, 0xDEAD_BEEF)
+    bios_w32(mut m2, 0x8002_3004, 0xCAFE_BABE)
+    assert files_ft_call(mut m2, 0, 0x43, [eh, 1, 2], image2.view_of()) == 1
+    assert bios_r32(mut m2, 0x8002_3000) == 0
+    assert bios_r32(mut m2, 0x8002_3004) == 0xCAFE_BABE
+}
+
+test "bios files A6 mode bit and A94 errors" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    assert files_ft_call(mut m, 0, 0x81, [0x10], image.view_of()) == 1
+    assert files_ft_call(mut m, 0, 0xA6, [], image.view_of()) == 10
+    let st = 0x8002_2000
+    bios_w8(mut m, st, 0)
+    assert files_ft_call(mut m, 0, 0x7C, [st], image.view_of()) == 1
+    assert bios_r8(mut m, st) == 10
+    let buf = 0x8002_1000
+    assert files_ft_call(mut m, 0, 0xA5, [0, 16, buf], image.view_of()) == 0xFFFF_FFFF
+    let e1 = 0x8002_2004
+    let e2 = 0x8002_2008
+    assert files_ft_call(mut m, 0, 0x94, [e1, e2], image.view_of()) == 0
+    assert bios_r8(mut m, e1) == 10
+    assert bios_r8(mut m, e2) == 0x0C
+}
+
+test "bios files A2 handler structs persist" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    assert files_ft_call(mut m, 0, 0xA2, [], image.view_of()) == 0
+    let a92 = bios_r32(mut m, 0x200 + 0x92 * 4)
+    assert bios_r32(mut m, 0x9EC4) == a92
+    // a CD load must not overwrite the handler structs
+    let path = 0x8002_0000
+    bios_put_text(mut m, path, b"cdrom:SYSTEM.CNF;1")
+    let fd = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+    assert fd >= 0
+    assert bios_r32(mut m, 0x9EC4) == a92
+    let _ = files_ft_call(mut m, 0, 0x04, [fd], image.view_of())
+    // dequeue must not clear or rewrite the structs
+    assert files_ft_call(mut m, 0, 0xA3, [], image.view_of()) == 0
+    assert bios_r32(mut m, 0x9EC0) == 0
+    assert bios_r32(mut m, 0x9EC4) == a92
+    // direct card format only takes fcb
+    let fcb = 0x8002_3000
+    bios_w32(mut m, fcb + 4, 0x10)
+    assert files_ft_call(mut m, 0, 0x6D, [fcb], image.view_of()) == 0
+}
+
+@overflow(wrap)
+priv fn files_ft_emit_fs_read(mut a: Asm, src: u32) -> u32 {
+    let at = a.here()
+    a.li(R_T0, src)
+    a.lw(R_T1, 0x10, R_A0)
+    a.nop()
+    a.reg(33, R_T0, R_T0, R_T1)
+    a.move_reg(R_T1, R_A1)
+    a.move_reg(R_T2, R_A2)
+    a.addiu(R_A3, 0, 0)
+    let lp = a.here()
+    let exit = a.beq_later(R_A3, R_T2)
+    a.imm(36, R_T0, R_V1, 0)
+    a.nop()
+    a.imm(40, R_T1, R_V1, 0)
+    a.addiu(R_T0, R_T0, 1)
+    a.addiu(R_T1, R_T1, 1)
+    a.addiu(R_A3, R_A3, 1)
+    a.beq(0, 0, lp)
+    a.land(exit)
+    a.lw(R_T0, 0x10, R_A0)
+    a.nop()
+    a.reg(33, R_T0, R_T0, R_T2)
+    a.sw(R_T0, 0x10, R_A0)
+    a.move_reg(R_V0, R_T2)
+    a.jr(R_RA)
+    at
+}
+
+test "bios files load from custom fs device" {
+    let m = bios_test_ours()
+    let ctrl = 0x8002_4000
+    let dev = 0x8002_5000
+    let code = 0x8002_6000
+    let strs = 0x8002_7000
+    let path = 0x8002_0000
+    let hdr = 0x8002_1000
+    let src = 0x8002_A000
+    let exe = files_ft_make_exe_ret(0x10000, 0x1234_5678, 0x10000, 0x800)
+    let i: u64 = 0
+    while i < exe.len() { bios_w8(mut m, src + i.to_u32(), exe[i].to_u32()); i += 1 }
+    let a = Asm.new(code)
+    let cb0 = files_ft_emit_cb(mut a, 0, ctrl)
+    let cb_read = files_ft_emit_fs_read(mut a, src)
+    let k: u32 = 0
+    while k < a.words.len().to_u32() { bios_w32(mut m, code + k * 4, a.words[k.to_u64()]); k += 1 }
+    bios_put_text(mut m, strs, b"mem")
+    bios_put_text(mut m, strs + 0x10, b"MEM")
+    bios_w32(mut m, dev + 0x00, strs)
+    bios_w32(mut m, dev + 0x04, 0x10)
+    bios_w32(mut m, dev + 0x08, 1)
+    bios_w32(mut m, dev + 0x0C, strs + 0x10)
+    bios_w32(mut m, dev + 0x10, cb0)
+    bios_w32(mut m, dev + 0x14, cb0)
+    bios_w32(mut m, dev + 0x18, cb0)
+    bios_w32(mut m, dev + 0x1C, cb0)
+    bios_w32(mut m, dev + 0x20, cb0)
+    bios_w32(mut m, dev + 0x24, cb_read)
+    bios_w32(mut m, dev + 0x28, cb_read)
+    bios_w32(mut m, dev + 0x2C, cb0)
+    bios_w32(mut m, dev + 0x30, cb0)
+    bios_w32(mut m, dev + 0x34, cb0)
+    bios_w32(mut m, dev + 0x38, cb0)
+    bios_w32(mut m, dev + 0x3C, cb0)
+    bios_w32(mut m, dev + 0x40, cb0)
+    bios_w32(mut m, dev + 0x44, cb0)
+    bios_w32(mut m, dev + 0x48, cb0)
+    bios_w32(mut m, dev + 0x4C, cb0)
+    assert files_ft_call(mut m, 1, 0x47, [dev], b"") == 1
+    bios_put_text(mut m, path, b"mem:MAIN.EXE")
+    assert files_ft_call(mut m, 0, 0x41, [path, hdr], b"") == 1
+    assert bios_r32(mut m, hdr) == 0x10000
+    assert bios_r32(mut m, hdr + 4) == 0x1234_5678
+    assert files_ft_call(mut m, 0, 0x42, [path, hdr], b"") == 1
+    assert bios_r32(mut m, 0x10000) == exe[0x800].to_u32() | (exe[0x801].to_u32() << 8) | (exe[0x802].to_u32() << 16) | (exe[0x803].to_u32() << 24)
+}
+
+@overflow(wrap)
+priv fn files_ft_make_exe_nested(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
+    let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
+    files_ft_put(mut v, 0, b"PS-X EXE")
+    files_ft_le32(mut v, 0x10, entry)
+    files_ft_le32(mut v, 0x14, gp)
+    files_ft_le32(mut v, 0x18, t_addr)
+    files_ft_le32(mut v, 0x1C, t_size)
+    let a = Asm.new(t_addr)
+    a.li(R_T0, 0x801F_FD00)
+    let not2 = a.bne_later(R_SP, R_T0)
+    a.li(R_T0, 0xA0)
+    a.li(R_T1, 0x51)
+    a.move_reg(9, R_T1)
+    a.li(R_A0, t_addr + 0x200)
+    a.li(R_A1, 0x801F_FC00)
+    a.addiu(R_A2, 0, 0)
+    a.jalr(R_T0)
+    let l1 = a.here()
+    a.beq(0, 0, l1)
+    a.land(not2)
+    a.li(R_T0, 0x801F_FE00)
+    let not1 = a.bne_later(R_SP, R_T0)
+    a.li(R_T0, 0xA0)
+    a.li(R_T1, 0x51)
+    a.move_reg(9, R_T1)
+    a.li(R_A0, t_addr + 0x200)
+    a.li(R_A1, 0x801F_FD00)
+    a.addiu(R_A2, 0, 0)
+    a.jalr(R_T0)
+    let l2 = a.here()
+    a.beq(0, 0, l2)
+    a.land(not1)
+    a.li(R_T0, 0x0018_0000)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T0)
+    a.sw(R_SP, 4, R_T0)
+    let l3 = a.here()
+    a.beq(0, 0, l3)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() {
+        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        i += 1
+    }
+    files_ft_put(mut v, 0x800 + 0x200, b"cdrom:\\MAIN.EXE;1")
+    v
+}
+
+test "bios files nested load exec" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
+    let exe = files_ft_make_exe_nested(0x10000, 0x1234_5678, 0x10000, 0x800)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = files_ft_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert files_ft_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 0x801F_FC00
+}
+
+test "bios files boot failure hangs" {
+    let cnf = b"BOOT = cdrom:\\NOFILE.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = files_ft_make_machine(image.view_of())
+    bios_test_step(mut m)
+    let i: u32 = 0
+    while i < 4000 {
+        if m.bios_want >= 0 { files_ft_supply(mut m, image.view_of()) }
+        bios_test_step(mut m)
+        i += 1
+    }
+    assert bios_r32(mut m, 0x180000) == 0
+    assert m.cpu.pc == 0xBFC0_0008 || m.cpu.pc == 0xBFC0_000C
+}
+
+test "bios files async cd reentrant callback" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let m = bios_test_ours()
+    let d = disc_from_size(image.len(), image.view_of())
+    cd_insert(mut m.cd, move d)
+    let ctrl = 0x8002_7000
+    let code = 0x8002_6000
+    bios_w32(mut m, ctrl, 0)
+    bios_w8(mut m, ctrl + 4, 0xEE)
+    let a = Asm.new(code)
+    a.li(R_T0, ctrl)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    let first = a.beq_later(R_T1, 0)
+    a.addiu(R_V0, 0, 0)
+    a.jr(R_RA)
+    a.land(first)
+    a.addiu(R_T1, 0, 1)
+    a.sw(R_T1, 0, R_T0)
+    a.move_reg(18, R_RA)
+    a.li(R_T0, 0xA0)
+    a.li(R_T1, 0x7C)
+    a.move_reg(9, R_T1)
+    a.li(R_A0, ctrl + 4)
+    a.jalr(R_T0)
+    a.move_reg(R_RA, 18)
+    a.addiu(R_V0, 0, 0)
+    a.jr(R_RA)
+    let i: u32 = 0
+    while i < a.words.len().to_u32() { bios_w32(mut m, code + i * 4, a.words[i.to_u64()]); i += 1 }
+    let saved = bios_r32(mut m, 0x874 + 7 * 4)
+    bios_w32(mut m, 0x874 + 7 * 4, code)
+    let msf = 0x8002_2010
+    bios_w8(mut m, msf, 0)
+    bios_w8(mut m, msf + 1, 2)
+    bios_w8(mut m, msf + 2, 0x16)
+    assert files_ft_call(mut m, 0, 0x78, [msf], image.view_of()) == 1
+    bios_w32(mut m, 0x874 + 7 * 4, saved)
+    assert bios_r32(mut m, ctrl) == 1
+    assert bios_r8(mut m, ctrl + 4) == 2
+}

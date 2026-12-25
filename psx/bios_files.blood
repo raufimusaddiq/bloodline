@@ -2,14 +2,4405 @@ namespace psx
 
 // Files and devices, the disc's file system, loading and starting programs.
 
-/// Adds this module's stubs and table entries to the ROM.
-pub fn files_rom(mut a: Asm) { }
+// ---- private layout (0x8000..0x9FFF) ----
+priv const files_F_FCB: u32 = 0x8000
+priv const files_F_ABORT: u32 = 0x82C0
+priv const files_F_DCB: u32 = 0x8400
+priv const files_F_STR_TTY: u32 = 0x8800
+priv const files_F_STR_CDROM: u32 = 0x8810
+priv const files_F_STR_BU: u32 = 0x8820
+priv const files_F_STR_CONSOLE: u32 = 0x8830
+priv const files_F_STR_CDDESC: u32 = 0x8840
+priv const files_F_STR_BUDESC: u32 = 0x8850
+priv const files_F_ERRNO: u32 = 0x8860
+priv const files_F_CACHED_TTY: u32 = 0x8864
+priv const files_F_FIRST_FCB: u32 = 0x8868
+priv const files_F_DEVSTATUS: u32 = 0x886C
+priv const files_F_CDERR1: u32 = 0x8870
+priv const files_F_CDERR2: u32 = 0x8874
+priv const files_F_IRQA0: u32 = 0x8878
+priv const files_F_IRQA1: u32 = 0x887C
+priv const files_F_ASYNC_LBA: u32 = 0x8880
+priv const files_F_ASYNC_MODE: u32 = 0x8884
+priv const files_F_A5A: u32 = 0x8890
+priv const files_F_A5B: u32 = 0x8894
+priv const files_F_A5C: u32 = 0x8898
+priv const files_F_A5D: u32 = 0x889C
+priv const files_F_A5E: u32 = 0x88A0
+priv const files_F_A5F: u32 = 0x88A4
+priv const files_F_A60: u32 = 0x88A8
+priv const files_F_A62: u32 = 0x88AC
+priv const files_F_A63: u32 = 0x88B0
+priv const files_F_A64: u32 = 0x88B4
+priv const files_F_A65: u32 = 0x88B8
+priv const files_F_A66: u32 = 0x88BC
+priv const files_F_A67: u32 = 0x88C0
+priv const files_F_A68: u32 = 0x88C4
+priv const files_F_A69: u32 = 0x88C8
+priv const files_F_A6A: u32 = 0x88CC
+priv const files_F_A6B: u32 = 0x88D0
+priv const files_F_A6C: u32 = 0x88D4
+priv const files_F_A6D: u32 = 0x88D8
+priv const files_F_A6E: u32 = 0x88DC
+priv const files_F_A6F: u32 = 0x88E0
+priv const files_F_A56: u32 = 0x88E4
+priv const files_F_A43: u32 = 0x88E8
+priv const files_F_UNSUP: u32 = 0x88EC
 
-/// Sets up this module's memory at power-on.
-pub fn files_init(mut m: Machine) { }
+priv const files_F_CWD: u32 = 0x8900
+priv const files_F_PT_COUNT: u32 = 0x8980
+priv const files_F_DISC_HASH: u32 = 0x8984
+priv const files_F_ROOT: u32 = 0x8988
+priv const files_F_PT_LOC: u32 = 0x898C
+priv const files_F_PT_SIZE: u32 = 0x8990
+priv const files_F_DIR_ID: u32 = 0x8994
+priv const files_F_DIR_COUNT: u32 = 0x8998
+priv const files_F_FOUND: u32 = 0x899C
+priv const files_F_PT: u32 = 0x8A00
+priv const files_F_DIR: u32 = 0x9100
+priv const files_F_WALK: u32 = 0x94C0
+priv const files_F_FULL: u32 = 0x9500
+priv const files_F_CANON: u32 = 0x9580
+priv const files_F_PAT: u32 = 0x9600
+priv const files_F_FIRST_META: u32 = 0x9680
+priv const files_F_BOOT: u32 = 0x96C0
+priv const files_F_BINPATH: u32 = 0x97C0
+priv const files_F_BOOT_HDR: u32 = 0x9840
 
-/// Runs one of this module's traps.
-pub fn files_trap(mut m: Machine, id: u32) -> BiosStep { .Other }
+priv const files_S_OPEN: u32 = 0x9880
+priv const files_S_READ: u32 = 0x98C0
+priv const files_S_WRITE: u32 = 0x9900
+priv const files_S_FIRST: u32 = 0x9940
+priv const files_S_NEXT: u32 = 0x9980
+priv const files_S_CHDIR: u32 = 0x99C0
+priv const files_S_PATH: u32 = 0x99E0
+priv const files_S_RENAME: u32 = 0x9A20
+priv const files_S_ADDDEL: u32 = 0x9A60
+priv const files_S_EXIT: u32 = 0x9A80
+priv const files_S_CLOSE: u32 = 0x9AC0
+priv const files_S_LOADW: u32 = 0x9B00
+priv const files_S_LOAD: u32 = 0x9B40
+priv const files_S_LOADEXEC: u32 = 0x9BC0
+priv const files_S_CD: u32 = 0x9C40
+priv const files_S_CDINIT: u32 = 0x9CC0
+priv const files_S_MISC: u32 = 0x9D00
+priv const files_S_IOABORT: u32 = 0x9D40
+priv const files_F_IOABORT: u32 = 0x9D80
+priv const files_S_TEMP: u32 = 0x9DB0
+priv const files_F_LE_NAME: u32 = 0x9E00
+priv const files_S_C1B: u32 = 0x9E40
+priv const files_S_CDHAND: u32 = 0x9E80
+priv const files_S_CDEV: u32 = 0x9EC0
+priv const files_S_DEV: u32 = 0x9F00
+priv const files_S_CDREAD: u32 = 0x9F80
 
-/// Finds, loads and starts the disc's program. Runs again until it has.
-pub fn files_boot(mut m: Machine) -> BiosStep { .Done }
+priv const files_F_HANG: u32 = 0xBFC0_0008
+
+// Boot state words
+priv const files_B_PHASE: u32 = 0
+priv const files_B_EVENTS: u32 = 4
+priv const files_B_THREADS: u32 = 8
+priv const files_B_STACK: u32 = 0xC
+priv const files_B_CNF_LBA: u32 = 0x10
+priv const files_B_CNF_SIZE: u32 = 0x14
+priv const files_B_BOOT_LBA: u32 = 0x18
+priv const files_B_BOOT_SIZE: u32 = 0x1C
+priv const files_B_BODY_I: u32 = 0x20
+priv const files_B_BODY_COUNT: u32 = 0x24
+priv const files_B_WARM: u32 = 0x28
+
+// ---- small helpers ----
+
+@overflow(wrap)
+priv fn files_st_get(mut m: Machine, s: u32, i: u32) -> u32 { bios_r32(mut m, s + i * 4) }
+@overflow(wrap)
+priv fn files_st_set(mut m: Machine, s: u32, i: u32, v: u32) { bios_w32(mut m, s + i * 4, v) }
+
+@overflow(wrap)
+priv fn files_fcb(fd: u32) -> u32 {
+    if fd < 16 { files_F_FCB + fd * 0x2C } else { 0 }
+}
+
+@overflow(wrap)
+priv fn files_find_empty(mut m: Machine) -> u32 {
+    let i: u32 = 0
+    while i < 16 {
+        let at = files_F_FCB + i * 0x2C
+        if bios_r32(mut m, at) == 0 { return at }
+        i += 1
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn files_find_empty_dcb(mut m: Machine) -> u32 {
+    let i: u32 = 0
+    while i < 10 {
+        let at = files_F_DCB + i * 0x50
+        if bios_r32(mut m, at) == 0 { return at }
+        i += 1
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn files_find_dcb(mut m: Machine, name: u32) -> u32 {
+    let i: u32 = 0
+    while i < 10 {
+        let at = files_F_DCB + i * 0x50
+        let np = bios_r32(mut m, at)
+        if np != 0 && files_guest_eq(mut m, np, name) { return at }
+        i += 1
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn files_guest_len(mut m: Machine, p: u32, max: u32) -> u32 {
+    if p == 0 { return 0 }
+    let n: u32 = 0
+    while n < max {
+        if bios_r8(mut m, p + n) == 0 { break }
+        n += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn files_guest_eq(mut m: Machine, a: u32, b: u32) -> bool {
+    if a == 0 || b == 0 { return a == b }
+    let i: u32 = 0
+    while i < 128 {
+        let ca = bios_r8(mut m, a + i)
+        let cb = bios_r8(mut m, b + i)
+        if ca != cb { return false }
+        if ca == 0 { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn files_hex_digit(v: u32) -> u32 {
+    if v < 10 { 48 + v } else { 97 + v - 10 }
+}
+
+priv fn files_log_hex8(mut m: Machine, v: u32) {
+    let i: u32 = 8
+    while i > 0 {
+        i -= 1
+        bios_putc(mut m, files_hex_digit((v >> (i * 4)) & 0xF))
+    }
+}
+
+priv fn files_log_hex2(mut m: Machine, v: u32) {
+    bios_putc(mut m, files_hex_digit((v >> 4) & 0xF))
+    bios_putc(mut m, files_hex_digit(v & 0xF))
+}
+
+@overflow(wrap)
+priv fn files_log_cstr(mut m: Machine, p: u32) {
+    if p == 0 { bios_log(mut m, "<NULL>"); return }
+    let i: u32 = 0
+    while i < 512 {
+        let c = bios_r8(mut m, p + i)
+        if c == 0 { break }
+        bios_putc(mut m, c)
+        i += 1
+    }
+}
+
+priv fn files_set_psxerrno(mut m: Machine, v: u32) { bios_w32(mut m, files_F_ERRNO, v) }
+priv fn files_psxerrno(mut m: Machine) -> u32 { bios_r32(mut m, files_F_ERRNO) }
+
+priv fn files_put_guest(mut m: Machine, at: u32, v: u32) { bios_w32(mut m, at, v) }
+
+@overflow(wrap)
+priv fn files_read_guest_to_buf(mut m: Machine, p: u32, dst: u32, max: u32) -> u32 {
+    let n: u32 = 0
+    if p == 0 { bios_w8(mut m, dst, 0); return 0 }
+    while n < max {
+        let c = bios_r8(mut m, p + n)
+        bios_w8(mut m, dst + n, c)
+        if c == 0 { break }
+        n += 1
+    }
+    if n >= max { bios_w8(mut m, dst + max - 1, 0) }
+    n
+}
+
+// Split a guest path into device name, unit and the rest. Returns DCB address or 0.
+// device_id_out and rest_out are guest addresses.
+@overflow(wrap)
+priv fn files_split(mut m: Machine, path: u32, id_out: u32, rest_out: u32) -> u32 {
+    let p = path
+    while p != 0 && bios_r8(mut m, p) == ' ' { p += 1 }
+    // Copy the device name into a private scratch buffer.
+    let buf = files_S_TEMP + 0x20
+    let n: u32 = 0
+    while n < 31 {
+        let c = bios_r8(mut m, p + n)
+        if c == 0 || c == ':' { break }
+        bios_w8(mut m, buf + n, c)
+        n += 1
+    }
+    bios_w8(mut m, buf + n, 0)
+    let rest = p + n
+    let id: u32 = 0
+    if bios_r8(mut m, rest) == ':' {
+        rest += 1
+        let k = n
+        while k > 0 && files_is_hex(bios_r8(mut m, buf + k - 1)) { k -= 1 }
+        let j = k
+        while j < n {
+            let c = bios_r8(mut m, buf + j)
+            let d: u32 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 }
+            id = id * 16 + d
+            j += 1
+        }
+        bios_w8(mut m, buf + k, 0)
+    }
+    bios_w32(mut m, id_out, id)
+    bios_w32(mut m, rest_out, rest)
+    files_find_dcb(mut m, buf)
+}
+
+priv fn files_is_hex(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+priv fn files_toupper(c: u32) -> u32 {
+    if c >= 'a' && c <= 'z' { c - 32 } else { c }
+}
+
+// Builtin kind: 0 custom, 1 tty, 2 cdrom, 3 bu.
+priv fn files_kind(mut m: Machine, dcb: u32) -> u32 {
+    if dcb == 0 { return 0 }
+    let op = bios_r32(mut m, dcb + 0x14)
+    if op == bios_r32(mut m, files_F_A5C) { return 1 }
+    if op == bios_r32(mut m, files_F_A5F) { return 2 }
+    if op == bios_r32(mut m, files_F_A65) { return 3 }
+    0
+}
+
+priv fn files_dummy(mut m: Machine) -> u32 { bios_r32(mut m, files_F_A5B) }
+priv fn files_unsup(mut m: Machine) -> u32 { bios_r32(mut m, files_F_UNSUP) }
+
+@overflow(wrap)
+priv fn files_bu_path(mut m: Machine, fcb: u32, name: u32) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    v.push(98u8)
+    v.push(117u8)
+    let id = if fcb != 0 { bios_r32(mut m, fcb + 4) } else { 0 }
+    v.push(files_hex_digit((id >> 4) & 0xF).to_u8())
+    v.push(files_hex_digit(id & 0xF).to_u8())
+    v.push(58u8)
+    if name != 0 {
+        let i: u32 = 0
+        while i < 255 {
+            let c = bios_r8(mut m, name + i)
+            if c == 0 { break }
+            v.push(c.to_u8())
+            i += 1
+        }
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn files_set_dcb(mut m: Machine, at: u32, name: u32, flags: u32, bs: u32, desc: u32,
+    init: u32, open: u32, action: u32, close: u32, ioctl: u32, read: u32, write: u32,
+    erase: u32, undelete: u32, first: u32, next: u32, format: u32, chdir: u32, rename: u32,
+    deinit: u32, check: u32) {
+    bios_w32(mut m, at + 0x00, name)
+    bios_w32(mut m, at + 0x04, flags)
+    bios_w32(mut m, at + 0x08, bs)
+    bios_w32(mut m, at + 0x0C, desc)
+    bios_w32(mut m, at + 0x10, init)
+    bios_w32(mut m, at + 0x14, open)
+    bios_w32(mut m, at + 0x18, action)
+    bios_w32(mut m, at + 0x1C, close)
+    bios_w32(mut m, at + 0x20, ioctl)
+    bios_w32(mut m, at + 0x24, read)
+    bios_w32(mut m, at + 0x28, write)
+    bios_w32(mut m, at + 0x2C, erase)
+    bios_w32(mut m, at + 0x30, undelete)
+    bios_w32(mut m, at + 0x34, first)
+    bios_w32(mut m, at + 0x38, next)
+    bios_w32(mut m, at + 0x3C, format)
+    bios_w32(mut m, at + 0x40, chdir)
+    bios_w32(mut m, at + 0x44, rename)
+    bios_w32(mut m, at + 0x48, deinit)
+    bios_w32(mut m, at + 0x4C, check)
+}
+
+priv fn files_add_tty(mut m: Machine, console: u32) -> u32 {
+    let at = files_find_empty_dcb(mut m)
+    if at == 0 { return 0 }
+    let d = files_dummy(mut m)
+    files_set_dcb(mut m, at, files_F_STR_TTY, if console != 0 { 3 } else { 1 }, 1, files_F_STR_CONSOLE,
+        bios_r32(mut m, files_F_A5B), bios_r32(mut m, files_F_A5C), bios_r32(mut m, files_F_A5D), d,
+        bios_r32(mut m, files_F_A5E), d, d, d, d, d, d, d, d, d, d, d)
+    1
+}
+
+priv fn files_add_cdrom(mut m: Machine) -> u32 {
+    let at = files_find_empty_dcb(mut m)
+    if at == 0 { return 0 }
+    let d = files_dummy(mut m)
+    files_set_dcb(mut m, at, files_F_STR_CDROM, 0x14, 0x800, files_F_STR_CDDESC,
+        d, bios_r32(mut m, files_F_A5F), d, d, d, bios_r32(mut m, files_F_A60), d,
+        d, d, bios_r32(mut m, files_F_A62), bios_r32(mut m, files_F_A63), d,
+        bios_r32(mut m, files_F_A64), d, bios_r32(mut m, files_F_A56), d)
+    1
+}
+
+priv fn files_add_bu(mut m: Machine) -> u32 {
+    let at = files_find_empty_dcb(mut m)
+    if at == 0 { return 0 }
+    let d = files_dummy(mut m)
+    let u = files_unsup(mut m)
+    files_set_dcb(mut m, at, files_F_STR_BU, 0x14, 0x80, files_F_STR_BUDESC,
+        d, bios_r32(mut m, files_F_A65), d, bios_r32(mut m, files_F_A68), d,
+        bios_r32(mut m, files_F_A66), bios_r32(mut m, files_F_A67),
+        bios_r32(mut m, files_F_A6B), bios_r32(mut m, files_F_A6C),
+        bios_r32(mut m, files_F_A69), bios_r32(mut m, files_F_A6A), bios_r32(mut m, files_F_A6D),
+        u, bios_r32(mut m, files_F_A6E), d, u)
+    1
+}
+
+// ---- CD filesystem ----
+
+priv fn files_le32(raw: [u8], p: u64) -> u32 {
+    raw[p].to_u32() | (raw[p + 1].to_u32() << 8) | (raw[p + 2].to_u32() << 16) | (raw[p + 3].to_u32() << 24)
+}
+
+priv fn files_sector_off(raw: [u8]) -> u64 {
+    if raw[15] == 2 { 24 } else { 16 }
+}
+
+@overflow(wrap)
+priv fn files_cd_valid_lba(mut m: Machine, logical: u32) -> bool {
+    if !cd_loaded(m.cd) { return false }
+    let lead = cd_disc(m.cd).leadout_lba
+    if lead <= 150 { return false }
+    let p = logical.to_u64() + 150
+    p >= 150 && p < lead.to_u64()
+}
+
+priv fn files_sector_copy(mut m: Machine, lba: i32) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(2352)
+    let raw = cd_sector(m.cd, lba)
+    for b in raw { v.push(b) }
+    v
+}
+
+@overflow(wrap)
+priv fn files_dir_entry(idx: u32) -> u32 { files_F_DIR + idx * 24 }
+@overflow(wrap)
+priv fn files_pt_entry(idx: u32) -> u32 { files_F_PT + idx * 40 }
+
+// Load volume descriptor and path table. state[0]=active, state[1]=ok, state[2]=phase.
+@overflow(wrap)
+priv fn files_cd_load_path(mut m: Machine, state: u32, force: bool) -> BiosStep {
+    if files_st_get(mut m, state, 0) == 0 {
+        if !force && bios_r32(mut m, files_F_PT_COUNT) != 0 && bios_r32(mut m, files_F_DISC_HASH) != 0 {
+            files_st_set(mut m, state, 1, 1)
+            return .Done
+        }
+        bios_w32(mut m, files_F_DISC_HASH, 0)
+        bios_w32(mut m, files_F_PT_COUNT, 0)
+        bios_w32(mut m, files_F_DIR_ID, 0)
+        files_st_set(mut m, state, 0, 1)
+        files_st_set(mut m, state, 1, 0)
+        files_st_set(mut m, state, 2, 1)
+    }
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 1 {
+        if !files_cd_valid_lba(mut m, 16) {
+            files_st_set(mut m, state, 0, 0)
+            files_st_set(mut m, state, 1, 0)
+            return .Done
+        }
+        let lba: i32 = 166
+        if !bios_sector(mut m, lba) { return .Again }
+        let raw = files_sector_copy(mut m, lba)
+        let off = files_sector_off(raw)
+        if raw[off + 1] != 'C' || raw[off + 2] != 'D' || raw[off + 3] != '0' || raw[off + 4] != '0' || raw[off + 5] != '1' {
+            files_st_set(mut m, state, 0, 0)
+            files_st_set(mut m, state, 1, 0)
+            return .Done
+        }
+        bios_w32(mut m, files_F_PT_SIZE, files_le32(raw.view_of(), off + 132))
+        bios_w32(mut m, files_F_ROOT, files_le32(raw.view_of(), off + 158))
+        bios_w32(mut m, files_F_PT_LOC, files_le32(raw.view_of(), off + 140))
+        files_st_set(mut m, state, 3, files_le32(raw.view_of(), off + 80))
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let logical = bios_r32(mut m, files_F_PT_LOC)
+        if !files_cd_valid_lba(mut m, logical) {
+            files_st_set(mut m, state, 0, 0)
+            files_st_set(mut m, state, 1, 0)
+            return .Done
+        }
+        let lba = (logical.to_u64() + 150).to_i32()
+        if !bios_sector(mut m, lba) { return .Again }
+        let raw = files_sector_copy(mut m, lba)
+        let off = files_sector_off(raw)
+        let hash = files_st_get(mut m, state, 3)
+        let i: u64 = 0
+        while i < 512 {
+            let w = files_le32(raw.view_of(), off + i * 4)
+            hash = hash ^ w
+            i += 1
+        }
+        bios_w32(mut m, files_F_DISC_HASH, if hash == 0 { 1 } else { hash })
+        // parse path table
+        let p: u64 = 0
+        let id: u32 = 1
+        while p < 2048 && id <= 44 {
+            let len = raw[off + p].to_u32()
+            if len == 0 { break }
+            let e = files_pt_entry(id - 1)
+            let parent = raw[off + p + 6].to_u32() + raw[off + p + 7].to_u32()
+            bios_w32(mut m, e + 0, parent)
+            bios_w32(mut m, e + 4, files_le32(raw.view_of(), off + p + 2))
+            let nl = if len < 31 { len } else { 31 }
+            let j: u32 = 0
+            while j < nl {
+                bios_w8(mut m, e + 8 + j, raw[off + p + 8 + j.to_u64()].to_u32())
+                j += 1
+            }
+            bios_w8(mut m, e + 8 + nl, 0)
+            let step: u64 = if (len & 1) != 0 { len.to_u64() + 9 } else { len.to_u64() + 8 }
+            p += step
+            id += 1
+        }
+        bios_w32(mut m, files_F_PT_COUNT, id - 1)
+        bios_w32(mut m, files_F_DIR_ID, 0)
+        bios_w32(mut m, files_F_DIR_COUNT, 0)
+        files_st_set(mut m, state, 0, 0)
+        files_st_set(mut m, state, 1, 1)
+        return .Done
+    }
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// Parse a directory sector into the cache.
+@overflow(wrap)
+priv fn files_cd_parse_dir(mut m: Machine, lba: i32, dir_id: u32) {
+    let raw = files_sector_copy(mut m, lba)
+    let off = files_sector_off(raw)
+    let p: u64 = 0
+    let count: u32 = 0
+    while p < 2048 && count < 40 {
+        let rec = raw[off + p].to_u64()
+        if rec == 0 { break }
+        if p + rec > 2048 || rec < 33 { break }
+        let e = files_dir_entry(count)
+        bios_w32(mut m, e + 0, files_le32(raw.view_of(), off + p + 2))
+        bios_w32(mut m, e + 4, files_le32(raw.view_of(), off + p + 10))
+        let nl = raw[off + p + 32].to_u32()
+        let n2 = if nl >= 16 { 15 } else { nl }
+        let j: u32 = 0
+        while j < n2 {
+            bios_w8(mut m, e + 8 + j, raw[off + p + 33 + j.to_u64()].to_u32())
+            j += 1
+        }
+        bios_w8(mut m, e + 8 + n2, 0)
+        p += rec
+        count += 1
+    }
+    bios_w32(mut m, files_F_DIR_COUNT, count)
+    bios_w32(mut m, files_F_DIR_ID, dir_id)
+}
+
+priv fn files_pt_find(mut m: Machine, parent: u32, name: u32) -> u32 {
+    let count = bios_r32(mut m, files_F_PT_COUNT)
+    let i: u32 = 0
+    while i < count {
+        let e = files_pt_entry(i)
+        if bios_r32(mut m, e) == parent && files_guest_eq(mut m, e + 8, name) {
+            return i + 1
+        }
+        i += 1
+    }
+    0
+}
+
+// Pattern match with OpenBIOS's bugs: iterate over the entry name, then one more
+// pattern character may be 0 or '?'.
+@overflow(wrap)
+priv fn files_pattern_matches(mut m: Machine, name_at: u32, pat_at: u32) -> bool {
+    let i: u32 = 0
+    while i < 64 {
+        let c = bios_r8(mut m, name_at + i)
+        if c == 0 { break }
+        let p = bios_r8(mut m, pat_at + i)
+        if p != '?' && p != c { return false }
+        i += 1
+    }
+    let p = bios_r8(mut m, pat_at + i)
+    p == 0 || p == '?'
+}
+
+// Walk a full path (files_F_FULL) from directory 1. files_F_WALK:
+// +0 phase, +4 source, +8 start id, +12 cursor, +16 dir id, +20 depth,
+// +24 pending dir, +28 local start, +32 found id
+@overflow(wrap)
+priv fn files_cd_walk_init(mut m: Machine, source: u32, start_id: u32) {
+    bios_w32(mut m, files_F_WALK + 0, 0)
+    bios_w32(mut m, files_F_WALK + 4, source)
+    bios_w32(mut m, files_F_WALK + 8, start_id)
+}
+
+@overflow(wrap)
+priv fn files_cd_walk_step(mut m: Machine) -> BiosStep {
+    let phase = bios_r32(mut m, files_F_WALK + 0)
+    if phase == 0 {
+        let src = bios_r32(mut m, files_F_WALK + 4)
+        let n: u32 = 0
+        let first = bios_r8(mut m, src)
+        if first == '\\' {
+            while n < 127 {
+                let c = bios_r8(mut m, src + n)
+                if c == 0 { break }
+                bios_w8(mut m, files_F_FULL + n, c)
+                n += 1
+            }
+            bios_w8(mut m, files_F_FULL + n, 0)
+        } else {
+            let k: u32 = 0
+            while k < 127 {
+                let c = bios_r8(mut m, files_F_CWD + k)
+                if c == 0 { break }
+                bios_w8(mut m, files_F_FULL + n, c)
+                n += 1
+                k += 1
+            }
+            if n < 127 { bios_w8(mut m, files_F_FULL + n, '\\'); n += 1 }
+            let j: u32 = 0
+            while j < 127 && n < 127 {
+                let c = bios_r8(mut m, src + j)
+                if c == 0 { break }
+                bios_w8(mut m, files_F_FULL + n, c)
+                n += 1
+                j += 1
+            }
+            bios_w8(mut m, files_F_FULL + n, 0)
+        }
+        if n >= 127 { bios_w32(mut m, files_F_WALK + 0, 4); return .Done }
+        bios_w32(mut m, files_F_WALK + 12, 0)
+        bios_w32(mut m, files_F_WALK + 16, 1)
+        bios_w32(mut m, files_F_WALK + 20, 0)
+        bios_w32(mut m, files_F_WALK + 0, 1)
+    }
+    if bios_r32(mut m, files_F_WALK + 0) == 1 {
+        while true {
+            let cur = bios_r32(mut m, files_F_WALK + 12)
+            cur = cur + 1
+            let local = cur
+            while cur < 128 && bios_r8(mut m, files_F_FULL + cur) != 0 && bios_r8(mut m, files_F_FULL + cur) != '\\' {
+                cur += 1
+            }
+            if cur >= 128 { bios_w32(mut m, files_F_WALK + 0, 4); return .Done }
+            let isdir = bios_r8(mut m, files_F_FULL + cur) == '\\'
+            bios_w8(mut m, files_F_FULL + cur, 0)
+            bios_w32(mut m, files_F_WALK + 12, cur)
+            bios_w32(mut m, files_F_WALK + 28, local)
+            if isdir {
+                let did = bios_r32(mut m, files_F_WALK + 16)
+                let nid = files_pt_find(mut m, did, files_F_FULL + local)
+                if nid == 0 { bios_w32(mut m, files_F_WALK + 0, 4); return .Done }
+                bios_w32(mut m, files_F_WALK + 16, nid)
+                let d = bios_r32(mut m, files_F_WALK + 20) + 1
+                bios_w32(mut m, files_F_WALK + 20, d)
+                if d >= 8 { bios_w32(mut m, files_F_WALK + 0, 4); return .Done }
+            } else {
+                bios_w32(mut m, files_F_WALK + 24, bios_r32(mut m, files_F_WALK + 16))
+                bios_w32(mut m, files_F_WALK + 0, 2)
+                break
+            }
+        }
+    }
+    if bios_r32(mut m, files_F_WALK + 0) == 2 {
+        let did = bios_r32(mut m, files_F_WALK + 24)
+        if bios_r32(mut m, files_F_DIR_ID) != did {
+            if did < 1 || did > bios_r32(mut m, files_F_PT_COUNT) { bios_w32(mut m, files_F_WALK + 0, 4); return .Done }
+            let logical = bios_r32(mut m, files_pt_entry(did - 1) + 4)
+            if !files_cd_valid_lba(mut m, logical) { bios_w32(mut m, files_F_WALK + 0, 4); return .Done }
+            let lba = (logical.to_u64() + 150).to_i32()
+            if !bios_sector(mut m, lba) { return .Again }
+            files_cd_parse_dir(mut m, lba, did)
+        }
+        let count = bios_r32(mut m, files_F_DIR_COUNT)
+        let start = bios_r32(mut m, files_F_WALK + 8)
+        let pat = files_F_FULL + bios_r32(mut m, files_F_WALK + 28)
+        let i = start
+        while i < count {
+            let e = files_dir_entry(i)
+            if files_pattern_matches(mut m, e + 8, pat) {
+                bios_w32(mut m, files_F_FOUND, i)
+                bios_w32(mut m, files_F_WALK + 32, i)
+                bios_w32(mut m, files_F_WALK + 0, 3)
+                return .Done
+            }
+            i += 1
+        }
+        bios_w32(mut m, files_F_WALK + 0, 4)
+    }
+    .Done
+}
+
+// Canonicalize a guest filename (after the device colon) into files_F_CANON.
+// Returns length, or 0xFFFFFFFF when it does not fit.
+@overflow(wrap)
+priv fn files_cd_canon(mut m: Machine, src: u32) -> u32 {
+    let len = files_guest_len(mut m, src, 200)
+    let semi = false
+    let i: u32 = 0
+    while i < len {
+        if bios_r8(mut m, src + i) == ';' { semi = true }
+        i += 1
+    }
+    let total = if semi { len } else { len + 2 }
+    if total >= 128 { return 0xFFFF_FFFF }
+    i = 0
+    while i < len {
+        bios_w8(mut m, files_F_CANON + i, files_toupper(bios_r8(mut m, src + i)))
+        i += 1
+    }
+    if !semi {
+        bios_w8(mut m, files_F_CANON + len, ';')
+        bios_w8(mut m, files_F_CANON + len + 1, '1')
+    }
+    bios_w8(mut m, files_F_CANON + total, 0)
+    total
+}
+
+// ---- builtin device operations ----
+
+@overflow(wrap)
+priv fn files_tty_open(mut m: Machine, fcb: u32) -> u32 {
+    let id = bios_r32(mut m, fcb + 4)
+    if id < 2 {
+        bios_w32(mut m, fcb + 0, bios_r32(mut m, fcb + 0) | 0x1000)
+        return 0
+    }
+    bios_w32(mut m, fcb + 0x18, 6)
+    0xFFFF_FFFF
+}
+
+@overflow(wrap)
+priv fn files_tty_action(mut m: Machine, fcb: u32, action: u32) -> u32 {
+    if action == 1 {
+        return 0
+    }
+    if action == 2 {
+        let flags = bios_r32(mut m, fcb + 0)
+        if (flags & 2) != 0 {
+            let count = bios_r32(mut m, fcb + 0x0C)
+            let buf = bios_r32(mut m, fcb + 0x08)
+            let i: u32 = 0
+            while i < count {
+                bios_putc(mut m, bios_r8(mut m, buf + i))
+                i += 1
+            }
+            bios_w32(mut m, fcb + 0x0C, 0)
+            return 0
+        }
+        return 0
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn files_tty_ioctl(mut m: Machine, fcb: u32, cmd: u32, arg: u32) -> u32 {
+    if cmd == 0x6602 || cmd == 0x7401 || cmd == 0x7402 {
+        return 0
+    }
+    if cmd == 0x7403 {
+        let id = bios_r32(mut m, fcb + 4)
+        if id < 2 {
+            bios_w32(mut m, fcb + 0, bios_r32(mut m, fcb + 0) | 0x1000)
+            return 0
+        }
+        bios_w32(mut m, fcb + 0x18, 6)
+        return 0xFFFF_FFFF
+    }
+    bios_w32(mut m, fcb + 0x18, 22)
+    0xFFFF_FFFF
+}
+
+// CD open core on a raw fcb. state: 0 active, 1 result, 2 phase, 3 filename ptr, 4 fcb.
+@overflow(wrap)
+priv fn files_cd_open_run(mut m: Machine, fcb: u32, filename: u32, state: u32) -> BiosStep {
+    if files_st_get(mut m, state, 0) == 0 {
+        files_st_set(mut m, state, 0, 1)
+        files_st_set(mut m, state, 1, 0)
+        files_st_set(mut m, state, 2, 1)
+        files_st_set(mut m, state, 3, filename)
+        files_st_set(mut m, state, 4, fcb)
+    }
+    if files_st_get(mut m, state, 2) == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, false)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            bios_w32(mut m, fcb + 0x18, 16)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let len = files_cd_canon(mut m, files_st_get(mut m, state, 3))
+        if len == 0xFFFF_FFFF {
+            bios_w32(mut m, fcb + 0x18, 2)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_cd_walk_init(mut m, files_F_CANON, 0)
+        files_st_set(mut m, state, 2, 3)
+    }
+    if files_st_get(mut m, state, 2) == 3 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        if bios_r32(mut m, files_F_WALK + 0) == 3 {
+            let id = bios_r32(mut m, files_F_FOUND)
+            let e = files_dir_entry(id)
+            bios_w32(mut m, fcb + 0x20, bios_r32(mut m, e + 4))
+            bios_w32(mut m, fcb + 0x24, bios_r32(mut m, e + 0))
+            bios_w32(mut m, fcb + 0x10, 0)
+            bios_w32(mut m, fcb + 0x18, 0)
+            bios_w32(mut m, fcb + 0x04, bios_r32(mut m, files_F_DISC_HASH))
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        bios_w32(mut m, fcb + 0x18, 2)
+        files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// CD read core. state: 0 active,1 result,2 phase,3 fcb,4 dst,5 size,6 count,7 index,8 lba,9 orig
+@overflow(wrap)
+priv fn files_cd_read_run(mut m: Machine, fcb: u32, dst: u32, size: u32, state: u32) -> BiosStep {
+    if files_st_get(mut m, state, 0) == 0 {
+        files_st_set(mut m, state, 0, 1)
+        files_st_set(mut m, state, 3, fcb)
+        files_st_set(mut m, state, 4, dst)
+        files_st_set(mut m, state, 5, size)
+        let off = bios_r32(mut m, fcb + 0x10)
+        let len = bios_r32(mut m, fcb + 0x20)
+        if (size & 0x7FF) != 0 || (off & 0x7FF) != 0 || size.to_i32() < 0 || off >= len {
+            bios_w32(mut m, fcb + 0x18, 22)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        if size == 0 {
+            bios_w32(mut m, fcb + 0x18, 16)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 9, size)
+        files_st_set(mut m, state, 2, 1)
+    }
+    if files_st_get(mut m, state, 2) == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, false)
+        if r is .Again { return .Again }
+        let fcb2 = files_st_get(mut m, state, 3)
+        if files_st_get(mut m, files_S_MISC, 1) == 0 || bios_r32(mut m, files_F_DISC_HASH) != bios_r32(mut m, fcb2 + 4) {
+            bios_w32(mut m, fcb2 + 0x18, 16)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let sz = files_st_get(mut m, state, 5)
+        let off = bios_r32(mut m, fcb2 + 0x10)
+        let start = bios_r32(mut m, fcb2 + 0x24) + (off >> 11)
+        files_st_set(mut m, state, 6, sz >> 11)
+        files_st_set(mut m, state, 7, 0)
+        files_st_set(mut m, state, 8, start)
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let count = files_st_get(mut m, state, 6)
+        let idx = files_st_get(mut m, state, 7)
+        let start = files_st_get(mut m, state, 8)
+        let d = files_st_get(mut m, state, 4)
+        while idx < count {
+            let logical = start + idx
+            if !files_cd_valid_lba(mut m, logical) {
+                let fcb2 = files_st_get(mut m, state, 3)
+                bios_w32(mut m, fcb2 + 0x18, 16)
+                files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            let lba = (logical.to_u64() + 150).to_i32()
+            if !bios_sector(mut m, lba) {
+                files_st_set(mut m, state, 7, idx)
+                return .Again
+            }
+            let raw = files_sector_copy(mut m, lba)
+            let off = files_sector_off(raw)
+            let base = d + idx * 0x800
+            let w: u32 = 0
+            while w < 512 {
+                let p = off + w.to_u64() * 4
+                let v = raw[p].to_u32() | (raw[p + 1].to_u32() << 8) | (raw[p + 2].to_u32() << 16) | (raw[p + 3].to_u32() << 24)
+                bios_w32(mut m, base + w * 4, v)
+                w += 1
+            }
+            idx += 1
+            files_st_set(mut m, state, 7, idx)
+        }
+        let fcb2 = files_st_get(mut m, state, 3)
+        let orig = files_st_get(mut m, state, 9)
+        let off = bios_r32(mut m, fcb2 + 0x10)
+        let len = bios_r32(mut m, fcb2 + 0x20)
+        let bytes = orig
+        if len < off + bytes { bytes = len - off }
+        bios_w32(mut m, fcb2 + 0x10, off + bytes)
+        files_st_set(mut m, state, 1, bytes)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// Set a DirEntry at guest address from cache entry idx.
+@overflow(wrap)
+priv fn files_cd_fill_direntry(mut m: Machine, idx: u32, entry: u32) {
+    let e = files_dir_entry(idx)
+    let i: u32 = 0
+    let done = false
+    while i < 19 {
+        let c = bios_r8(mut m, e + 8 + i)
+        bios_w8(mut m, entry + i, c)
+        i += 1
+        if c == 0 { done = true; break }
+        if i >= 16 { break }
+    }
+    if !done { bios_w8(mut m, entry + i, 0) }
+    bios_w32(mut m, entry + 0x14, 0)
+    bios_w32(mut m, entry + 0x18, bios_r32(mut m, e + 4))
+    bios_w32(mut m, entry + 0x1C, 0)
+    bios_w32(mut m, entry + 0x20, bios_r32(mut m, e + 0))
+    bios_w32(mut m, entry + 0x24, 0)
+}
+
+// ---- IO abort ----
+
+@overflow(wrap)
+priv fn files_abort_append(mut m: Machine, n0: u32, text: str) -> u32 {
+    let n = n0
+    let i: u32 = 0
+    while i < text.len().to_u32() && n < 318 {
+        bios_w8(mut m, files_F_ABORT + n, text.byte(i.to_u64()).to_u32())
+        n += 1
+        i += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn files_abort_append_cstr(mut m: Machine, n0: u32, src: u32) -> u32 {
+    let n = n0
+    if src == 0 { return n }
+    let i: u32 = 0
+    while n < 318 && i < 512 {
+        let c = bios_r8(mut m, src + i)
+        if c == 0 { break }
+        bios_w8(mut m, files_F_ABORT + n, c)
+        n += 1
+        i += 1
+    }
+    n
+}
+
+priv fn files_abort_msg(mut m: Machine, msg1: u32, msg2: u32) -> BiosStep {
+    let st = files_S_WRITE
+    if files_st_get(mut m, st, 0) == 0 {
+        let n: u32 = 0
+        n = files_abort_append(mut m, n, "ioabort exit:")
+        if msg1 == 0 {
+            n = files_abort_append(mut m, n, "out of file descriptors")
+        } else {
+            n = files_abort_append_cstr(mut m, n, msg1)
+        }
+        n = files_abort_append(mut m, n, " ")
+        n = files_abort_append_cstr(mut m, n, msg2)
+        n = files_abort_append(mut m, n, "\r\n")
+        files_st_set(mut m, st, 0, 1)
+        files_st_set(mut m, st, 2, 0)
+        files_st_set(mut m, st, 3, files_fcb(1))
+        files_st_set(mut m, st, 4, files_F_ABORT)
+        files_st_set(mut m, st, 5, n)
+    }
+    files_write_run(mut m, st)
+}
+
+priv fn files_call_abort_raw(mut m: Machine, code: u32) -> BiosStep {
+    m.cpu.r[9] = 0xB2
+    bios_call(mut m, 0xA0, code, 0)
+}
+
+priv fn files_abort_oom(mut m: Machine) -> BiosStep {
+    files_abort_msg(mut m, 0, 0)
+}
+
+// ---- wrappers for B32/A00 open ----
+
+@overflow(wrap)
+priv fn files_open_run(mut m: Machine, state: u32) -> BiosStep {
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let fcb = files_st_get(mut m, state, 3)
+        let path = files_st_get(mut m, state, 4)
+        let mode = files_st_get(mut m, state, 5)
+        let id_out = files_S_TEMP + 0x10
+        let rest_out = files_S_TEMP + 0x14
+        let dcb = files_split(mut m, path, id_out, rest_out)
+        if dcb == 0 {
+            files_set_psxerrno(mut m, 19)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let id = bios_r32(mut m, id_out)
+        let filename = bios_r32(mut m, rest_out)
+        bios_w32(mut m, fcb + 0, mode)
+        bios_w32(mut m, fcb + 4, id)
+        bios_w32(mut m, fcb + 0x1C, dcb)
+        bios_w32(mut m, fcb + 0x14, bios_r32(mut m, dcb + 4))
+        files_st_set(mut m, state, 6, dcb)
+        files_st_set(mut m, state, 7, id)
+        files_st_set(mut m, state, 8, filename)
+        let kind = files_kind(mut m, dcb)
+        if kind == 1 {
+            let r = files_tty_open(mut m, fcb)
+            if r != 0 {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                bios_w32(mut m, fcb + 0, 0)
+                files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            } else {
+                bios_w32(mut m, fcb + 0x10, 0)
+                let idx = (fcb - files_F_FCB) / 0x2C
+                bios_w32(mut m, fcb + 0x28, idx)
+                files_st_set(mut m, state, 1, idx)
+            }
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        if kind == 2 {
+            files_st_set(mut m, state, 2, 1)
+            return .Again
+        }
+        if kind == 3 {
+            let v = Vec.new<u8>()
+            let plen = files_guest_len(mut m, path, 256)
+            let k: u32 = 0
+            while k < plen {
+                v.push(bios_r8(mut m, path + k).to_u8())
+                k += 1
+            }
+            let r = card_open(mut m, fcb, v.view_of(), mode)
+            if r != 0 {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                bios_w32(mut m, fcb + 0, 0)
+                files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            } else {
+                bios_w32(mut m, fcb + 0x10, 0)
+                let idx = (fcb - files_F_FCB) / 0x2C
+                bios_w32(mut m, fcb + 0x28, idx)
+                files_st_set(mut m, state, 1, idx)
+            }
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        // custom device
+        let op = bios_r32(mut m, dcb + 0x14)
+        files_st_set(mut m, state, 2, 20)
+        m.cpu.r[6] = mode
+        bios_call(mut m, op, fcb, filename)
+        return .Other
+    }
+    if phase == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, false)
+        if r is .Again { return .Again }
+        let fcb = files_st_get(mut m, state, 3)
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            bios_w32(mut m, fcb + 0x18, 16)
+            files_set_psxerrno(mut m, 16)
+            bios_w32(mut m, fcb + 0, 0)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let fcb = files_st_get(mut m, state, 3)
+        let filename = files_st_get(mut m, state, 8)
+        let r = files_cd_open_run(mut m, fcb, filename, files_S_DEV)
+        if r is .Again { return .Again }
+        let res = files_st_get(mut m, files_S_DEV, 1)
+        if res == 0xFFFF_FFFF {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+            bios_w32(mut m, fcb + 0, 0)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+        } else {
+            bios_w32(mut m, fcb + 0x10, 0)
+            let idx = (fcb - files_F_FCB) / 0x2C
+            bios_w32(mut m, fcb + 0x28, idx)
+            files_st_set(mut m, state, 1, idx)
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if phase == 20 {
+        files_st_set(mut m, state, 2, 21)
+        return .Again
+    }
+    if phase == 21 {
+        let fcb = files_st_get(mut m, state, 3)
+        let res = m.cpu.r[16]
+        if res != 0 {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+            bios_w32(mut m, fcb + 0, 0)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+        } else {
+            bios_w32(mut m, fcb + 0x10, 0)
+            let idx = (fcb - files_F_FCB) / 0x2C
+            bios_w32(mut m, fcb + 0x28, idx)
+            files_st_set(mut m, state, 1, idx)
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- read core (B34/A02 and getc) ----
+
+@overflow(wrap)
+priv fn files_read_run(mut m: Machine, state: u32) -> BiosStep {
+    if files_st_get(mut m, state, 0) == 0 {
+        files_st_set(mut m, state, 0, 1)
+        files_st_set(mut m, state, 2, 0)
+    }
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let fcb = files_st_get(mut m, state, 3)
+        if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+            files_set_psxerrno(mut m, 9)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 7, 0)
+        files_st_set(mut m, state, 2, 1)
+    }
+    if files_st_get(mut m, state, 2) == 1 {
+        // cdevscan
+        let i = files_st_get(mut m, state, 7)
+        while i < 16 {
+            let f = files_F_FCB + i * 0x2C
+            if (bios_r32(mut m, f + 0) & 0x1000) != 0 {
+                let dcb = bios_r32(mut m, f + 0x1C)
+                if dcb != 0 && files_kind(mut m, dcb) == 0 {
+                    let iop = bios_r32(mut m, dcb + 0x20)
+                    files_st_set(mut m, state, 7, i + 1)
+                    if iop != 0 {
+                        m.cpu.r[6] = 0
+                        bios_call(mut m, iop, f, 0x6602)
+                        return .Other
+                    }
+                    i += 1
+                } else {
+                    i += 1
+                    files_st_set(mut m, state, 7, i)
+                }
+            } else {
+                i += 1
+                files_st_set(mut m, state, 7, i)
+            }
+        }
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let fcb = files_st_get(mut m, state, 3)
+        let dst = files_st_get(mut m, state, 4)
+        let size = files_st_get(mut m, state, 5)
+        let dcb = bios_r32(mut m, fcb + 0x1C)
+        let kind = files_kind(mut m, dcb)
+        let dflags = bios_r32(mut m, dcb + 4)
+        if (bios_r32(mut m, fcb + 0x14) & 0x10) != 0 {
+            if kind == 2 {
+                let r = files_cd_read_run(mut m, fcb, dst, size, files_S_CDREAD)
+                if r is .Again { return .Again }
+                files_st_set(mut m, state, 6, files_st_get(mut m, files_S_CDREAD, 1))
+                files_st_set(mut m, state, 2, 9)
+                return .Again
+            }
+            if kind == 3 {
+                let ret = card_read(mut m, fcb, dst, size)
+                files_st_set(mut m, state, 6, ret)
+                files_st_set(mut m, state, 2, 9)
+                return .Again
+            }
+            let rp = bios_r32(mut m, dcb + 0x24)
+            files_st_set(mut m, state, 2, 4)
+            m.cpu.r[6] = size
+            bios_call(mut m, rp, fcb, dst)
+            return .Other
+        }
+        // non-FS
+        bios_w32(mut m, fcb + 0x08, dst)
+        bios_w32(mut m, fcb + 0x0C, size)
+        if (dflags & 4) != 0 {
+            let bs = bios_r32(mut m, dcb + 8)
+            let off = bios_r32(mut m, fcb + 0x10)
+            if bs != 0 && (off % bs) != 0 {
+                bios_log(mut m, "offset not on block boundary")
+                files_st_set(mut m, state, 6, 0xFFFF_FFFF)
+                files_st_set(mut m, state, 2, 10)
+                return .Again
+            }
+            if bs != 0 { bios_w32(mut m, fcb + 0x0C, size / bs) }
+        }
+        if kind == 1 {
+            let ret = files_tty_action(mut m, fcb, 1)
+            files_st_set(mut m, state, 6, ret)
+            files_st_set(mut m, state, 2, 9)
+            return .Again
+        }
+        let ap = bios_r32(mut m, dcb + 0x18)
+        files_st_set(mut m, state, 2, 6)
+        bios_call(mut m, ap, fcb, 1)
+        return .Other
+    }
+    if files_st_get(mut m, state, 2) == 4 {
+        files_st_set(mut m, state, 6, m.cpu.r[16])
+        files_st_set(mut m, state, 2, 9)
+        return .Again
+    }
+    if files_st_get(mut m, state, 2) == 6 {
+        files_st_set(mut m, state, 6, m.cpu.r[16])
+        files_st_set(mut m, state, 2, 9)
+        return .Again
+    }
+    if files_st_get(mut m, state, 2) == 10 {
+        files_st_set(mut m, state, 1, files_st_get(mut m, state, 6))
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if files_st_get(mut m, state, 2) == 9 {
+        let fcb = files_st_get(mut m, state, 3)
+        let ret = files_st_get(mut m, state, 6)
+        if (bios_r32(mut m, fcb + 0x14) & 0x10) == 0 {
+            if ret.to_i32() > 0 {
+                bios_w32(mut m, fcb + 0x10, bios_r32(mut m, fcb + 0x10) + ret)
+            }
+        }
+        if ret.to_i32() < 0 {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+        }
+        files_st_set(mut m, state, 1, ret)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- write core (B35/A03 and putc) ----
+
+@overflow(wrap)
+priv fn files_write_run(mut m: Machine, state: u32) -> BiosStep {
+    if files_st_get(mut m, state, 0) == 0 {
+        files_st_set(mut m, state, 0, 1)
+        files_st_set(mut m, state, 2, 0)
+    }
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let fcb = files_st_get(mut m, state, 3)
+        if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+            files_set_psxerrno(mut m, 9)
+            files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 7, 0)
+        files_st_set(mut m, state, 2, 1)
+    }
+    if files_st_get(mut m, state, 2) == 1 {
+        let i = files_st_get(mut m, state, 7)
+        while i < 16 {
+            let f = files_F_FCB + i * 0x2C
+            if (bios_r32(mut m, f + 0) & 0x1000) != 0 {
+                let dcb = bios_r32(mut m, f + 0x1C)
+                if dcb != 0 && files_kind(mut m, dcb) == 0 {
+                    let iop = bios_r32(mut m, dcb + 0x20)
+                    files_st_set(mut m, state, 7, i + 1)
+                    if iop != 0 {
+                        m.cpu.r[6] = 0
+                        bios_call(mut m, iop, f, 0x6602)
+                        return .Other
+                    }
+                    i += 1
+                } else {
+                    i += 1
+                    files_st_set(mut m, state, 7, i)
+                }
+            } else {
+                i += 1
+                files_st_set(mut m, state, 7, i)
+            }
+        }
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let fcb = files_st_get(mut m, state, 3)
+        let src = files_st_get(mut m, state, 4)
+        let size = files_st_get(mut m, state, 5)
+        let dcb = bios_r32(mut m, fcb + 0x1C)
+        let kind = files_kind(mut m, dcb)
+        let dflags = bios_r32(mut m, dcb + 4)
+        if (bios_r32(mut m, fcb + 0x14) & 0x10) != 0 {
+            if kind == 2 {
+                files_st_set(mut m, state, 6, 0)
+                files_st_set(mut m, state, 2, 9)
+                return .Again
+            }
+            if kind == 3 {
+                let ret = card_write(mut m, fcb, src, size)
+                files_st_set(mut m, state, 6, ret)
+                files_st_set(mut m, state, 2, 9)
+                return .Again
+            }
+            let wp = bios_r32(mut m, dcb + 0x28)
+            files_st_set(mut m, state, 2, 4)
+            m.cpu.r[6] = size
+            bios_call(mut m, wp, fcb, src)
+            return .Other
+        }
+        bios_w32(mut m, fcb + 0x08, src)
+        bios_w32(mut m, fcb + 0x0C, size)
+        if (dflags & 4) != 0 {
+            let bs = bios_r32(mut m, dcb + 8)
+            let off = bios_r32(mut m, fcb + 0x10)
+            if bs != 0 && (off % bs) != 0 {
+                bios_log(mut m, "offset not on block boundary")
+                files_st_set(mut m, state, 6, 0xFFFF_FFFF)
+                files_st_set(mut m, state, 2, 10)
+                return .Again
+            }
+            if bs != 0 { bios_w32(mut m, fcb + 0x0C, size / bs) }
+        }
+        if kind == 1 {
+            let ret = files_tty_action(mut m, fcb, 2)
+            files_st_set(mut m, state, 6, ret)
+            files_st_set(mut m, state, 2, 9)
+            return .Again
+        }
+        let ap = bios_r32(mut m, dcb + 0x18)
+        files_st_set(mut m, state, 2, 6)
+        bios_call(mut m, ap, fcb, 2)
+        return .Other
+    }
+    if files_st_get(mut m, state, 2) == 4 {
+        files_st_set(mut m, state, 6, m.cpu.r[16])
+        files_st_set(mut m, state, 2, 9)
+        return .Again
+    }
+    if files_st_get(mut m, state, 2) == 6 {
+        files_st_set(mut m, state, 6, m.cpu.r[16])
+        files_st_set(mut m, state, 2, 9)
+        return .Again
+    }
+    if files_st_get(mut m, state, 2) == 10 {
+        files_st_set(mut m, state, 1, files_st_get(mut m, state, 6))
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if files_st_get(mut m, state, 2) == 9 {
+        let fcb = files_st_get(mut m, state, 3)
+        let ret = files_st_get(mut m, state, 6)
+        if (bios_r32(mut m, fcb + 0x14) & 0x10) == 0 {
+            if ret.to_i32() > 0 {
+                bios_w32(mut m, fcb + 0x10, bios_r32(mut m, fcb + 0x10) + ret)
+            }
+        }
+        if ret.to_i32() < 0 {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+        }
+        files_st_set(mut m, state, 1, ret)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- firstfile / nextfile ----
+
+@overflow(wrap)
+priv fn files_first_run(mut m: Machine, state: u32) -> BiosStep {
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let fcb = files_st_get(mut m, state, 3)
+        let path = files_st_get(mut m, state, 4)
+        let entry = files_st_get(mut m, state, 5)
+        let id_out = files_S_TEMP + 0x10
+        let rest_out = files_S_TEMP + 0x14
+        let dcb = files_split(mut m, path, id_out, rest_out)
+        if dcb == 0 {
+            files_set_psxerrno(mut m, 19)
+            bios_w32(mut m, fcb + 0, 0)
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let id = bios_r32(mut m, id_out)
+        let filename = bios_r32(mut m, rest_out)
+        bios_w32(mut m, fcb + 4, id)
+        bios_w32(mut m, fcb + 0x1C, dcb)
+        bios_w32(mut m, files_F_FIRST_FCB, fcb)
+        files_st_set(mut m, state, 6, dcb)
+        files_st_set(mut m, state, 7, filename)
+        let kind = files_kind(mut m, dcb)
+        if kind == 2 {
+            files_st_set(mut m, state, 2, 1)
+        } else if kind == 3 {
+            let v = Vec.new<u8>()
+            let plen = files_guest_len(mut m, path, 256)
+            let k: u32 = 0
+            while k < plen {
+                v.push(bios_r8(mut m, path + k).to_u8())
+                k += 1
+            }
+            let r = card_first(mut m, fcb, v.view_of(), entry)
+            files_st_set(mut m, state, 1, r)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        } else if kind == 1 {
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        } else {
+            let fp = bios_r32(mut m, dcb + 0x34)
+            files_st_set(mut m, state, 2, 10)
+            m.cpu.r[6] = entry
+            bios_call(mut m, fp, fcb, filename)
+            return .Other
+        }
+    }
+    if files_st_get(mut m, state, 2) == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, true)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let filename = files_st_get(mut m, state, 7)
+        // Build pattern
+        let ptr: u32 = 0
+        let c: u32 = '*'
+        let flen = files_guest_len(mut m, filename, 256)
+        let i: u32 = 0
+        let done = false
+        if flen > 0 {
+            while i < flen {
+                c = bios_r8(mut m, filename + i)
+                i += 1
+                if c == '*' { break }
+                if ptr == 127 {
+                    bios_w8(mut m, files_F_PAT, 0)
+                    files_st_set(mut m, state, 1, 0)
+                    files_st_set(mut m, state, 0, 0)
+                    return .Done
+                }
+                bios_w8(mut m, files_F_PAT + ptr, files_toupper(c))
+                ptr += 1
+                if c == 0 { done = true; break }
+            }
+        }
+        if !done && c == '*' {
+            while ptr < 20 {
+                bios_w8(mut m, files_F_PAT + ptr, '?')
+                ptr += 1
+            }
+        }
+        bios_w8(mut m, files_F_PAT + ptr, 0)
+        bios_w32(mut m, files_F_FOUND, 0)
+        bios_w32(mut m, files_F_FIRST_META + 0, 1) // skip directory check
+        bios_w32(mut m, files_F_FIRST_META + 4, 0)
+        bios_w32(mut m, files_F_FIRST_META + 8, bios_r32(mut m, files_F_DISC_HASH))
+        files_cd_walk_init(mut m, files_F_PAT, 1)
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        let entry = files_st_get(mut m, state, 5)
+        if bios_r32(mut m, files_F_WALK + 0) == 3 {
+            let id = bios_r32(mut m, files_F_FOUND)
+            files_cd_fill_direntry(mut m, id, entry)
+            bios_w32(mut m, files_F_FIRST_META + 4, bios_r32(mut m, files_F_DIR_ID))
+            bios_w32(mut m, files_F_FIRST_META + 0, 0)
+            files_st_set(mut m, state, 1, entry)
+        } else {
+            files_st_set(mut m, state, 1, 0)
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if files_st_get(mut m, state, 2) == 10 {
+        files_st_set(mut m, state, 1, m.cpu.r[16])
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+@overflow(wrap)
+priv fn files_next_run(mut m: Machine, state: u32) -> BiosStep {
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let fcb = bios_r32(mut m, files_F_FIRST_FCB)
+        let entry = files_st_get(mut m, state, 3)
+        if fcb == 0 {
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let dcb = bios_r32(mut m, fcb + 0x1C)
+        files_st_set(mut m, state, 4, fcb)
+        files_st_set(mut m, state, 5, dcb)
+        let kind = files_kind(mut m, dcb)
+        if kind == 2 {
+            files_st_set(mut m, state, 2, 1)
+        } else if kind == 3 {
+            let r = card_next(mut m, fcb, entry)
+            files_st_set(mut m, state, 1, r)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        } else if kind == 1 {
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        } else {
+            let np = bios_r32(mut m, dcb + 0x38)
+            files_st_set(mut m, state, 2, 10)
+            bios_call(mut m, np, fcb, entry)
+            return .Other
+        }
+    }
+    if files_st_get(mut m, state, 2) == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, false)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 || bios_r32(mut m, files_F_DISC_HASH) != bios_r32(mut m, files_F_FIRST_META + 8) {
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let skip = bios_r32(mut m, files_F_FIRST_META + 0)
+        if skip != 0 {
+            bios_w32(mut m, files_F_FIRST_META + 0, 0)
+        } else if bios_r32(mut m, files_F_DIR_ID) != bios_r32(mut m, files_F_FIRST_META + 4) {
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let start = bios_r32(mut m, files_F_FOUND) + 1
+        files_cd_walk_init(mut m, files_F_PAT, start)
+        files_st_set(mut m, state, 2, 2)
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        let entry = files_st_get(mut m, state, 3)
+        if bios_r32(mut m, files_F_WALK + 0) == 3 {
+            let id = bios_r32(mut m, files_F_FOUND)
+            files_cd_fill_direntry(mut m, id, entry)
+            files_st_set(mut m, state, 1, entry)
+        } else {
+            files_st_set(mut m, state, 1, 0)
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if files_st_get(mut m, state, 2) == 10 {
+        files_st_set(mut m, state, 1, m.cpu.r[16])
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- path calls: cd, format, erase, undelete, testdevice ----
+
+// mode: 1 cd, 2 format, 3 erase, 4 undelete, 5 testdevice
+@overflow(wrap)
+priv fn files_path_run(mut m: Machine, state: u32, mode: u32) -> BiosStep {
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let fcb = files_st_get(mut m, state, 3)
+        let path = files_st_get(mut m, state, 4)
+        let id_out = files_S_TEMP + 0x10
+        let rest_out = files_S_TEMP + 0x14
+        let dcb = files_split(mut m, path, id_out, rest_out)
+        if dcb == 0 {
+            files_set_psxerrno(mut m, 19)
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let id = bios_r32(mut m, id_out)
+        let filename = bios_r32(mut m, rest_out)
+        bios_w32(mut m, fcb + 4, id)
+        bios_w32(mut m, fcb + 0x1C, dcb)
+        files_st_set(mut m, state, 6, dcb)
+        files_st_set(mut m, state, 7, filename)
+        let kind = files_kind(mut m, dcb)
+        if mode == 1 && kind == 2 {
+            // cdrom chdir
+            let n: u32 = 0
+            while n < 127 {
+                let c = bios_r8(mut m, filename + n)
+                if c == 0 { break }
+                bios_w8(mut m, files_F_CWD + n, files_toupper(c))
+                n += 1
+            }
+            bios_w8(mut m, files_F_CWD + n, 0)
+            files_st_set(mut m, state, 2, 1)
+            return .Again
+        }
+        if (mode == 2 || mode == 3 || mode == 4) && kind == 3 {
+            let v = Vec.new<u8>()
+            let plen = files_guest_len(mut m, path, 256)
+            let k: u32 = 0
+            while k < plen {
+                v.push(bios_r8(mut m, path + k).to_u8())
+                k += 1
+            }
+            bios_w32(mut m, fcb + 0x18, 16)
+            let res: u32 = if mode == 2 { card_format(mut m, v.view_of()) } else if mode == 3 { card_erase(mut m, v.view_of()) } else { card_undelete(mut m, v.view_of()) }
+            bios_w32(mut m, fcb + 0, 0)
+            if res == 0 {
+                bios_w32(mut m, fcb + 0x18, 0)
+                files_st_set(mut m, state, 1, 1)
+            } else {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                files_st_set(mut m, state, 1, 0)
+            }
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        // device function pointers
+        let fn_off: u32 = if mode == 1 { 0x40 } else if mode == 2 { 0x3C } else if mode == 3 { 0x2C } else if mode == 4 { 0x30 } else { 0x4C }
+        let fp = bios_r32(mut m, dcb + fn_off)
+        if kind == 1 || kind == 2 || (kind == 3 && mode == 5) {
+            // builtin psxdummy/unsupported
+            let res: u32 = if kind == 3 && mode == 5 { 0xFFFF_FFFF } else { 0 }
+            bios_w32(mut m, fcb + 0, 0)
+            if res == 0 {
+                files_st_set(mut m, state, 1, 1)
+            } else {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                files_st_set(mut m, state, 1, 0)
+            }
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 2, 10)
+        bios_call(mut m, fp, fcb, filename)
+        return .Other
+    }
+    if phase == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, true)
+        if r is .Again { return .Again }
+        let fcb = files_st_get(mut m, state, 3)
+        bios_w32(mut m, fcb + 0, 0)
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            files_st_set(mut m, state, 1, 1)
+        } else {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+            files_st_set(mut m, state, 1, 0)
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if phase == 10 {
+        let fcb = files_st_get(mut m, state, 3)
+        let res = m.cpu.r[16]
+        bios_w32(mut m, fcb + 0, 0)
+        if res == 0 {
+            files_st_set(mut m, state, 1, 1)
+        } else {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+            files_st_set(mut m, state, 1, 0)
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- rename ----
+
+@overflow(wrap)
+priv fn files_rename_run(mut m: Machine, state: u32) -> BiosStep {
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let fcb = files_st_get(mut m, state, 3)
+        let oldp = files_st_get(mut m, state, 4)
+        let newp = files_st_get(mut m, state, 5)
+        let id_out = files_S_TEMP + 0x10
+        let rest_out = files_S_TEMP + 0x14
+        let old_dcb = files_split(mut m, oldp, id_out, rest_out)
+        if old_dcb == 0 {
+            files_set_psxerrno(mut m, 19)
+            bios_w32(mut m, fcb + 0, 0)
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let old_id = bios_r32(mut m, id_out)
+        let old_fn = bios_r32(mut m, rest_out)
+        let new_dcb = files_split(mut m, newp, id_out, rest_out)
+        if new_dcb == 0 || old_dcb != new_dcb {
+            files_set_psxerrno(mut m, 18)
+            bios_w32(mut m, fcb + 0, 0)
+            files_st_set(mut m, state, 1, 0)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let new_id = bios_r32(mut m, id_out)
+        let new_fn = bios_r32(mut m, rest_out)
+        // OpenBIOS uses the same FCB for both; the new unit wins.
+        bios_w32(mut m, fcb + 4, old_id)
+        bios_w32(mut m, fcb + 0x1C, old_dcb)
+        bios_w32(mut m, fcb + 4, new_id)
+        bios_w32(mut m, fcb + 0x1C, new_dcb)
+        files_st_set(mut m, state, 6, old_dcb)
+        files_st_set(mut m, state, 7, old_fn)
+        files_st_set(mut m, state, 8, new_fn)
+        files_st_set(mut m, state, 9, newp)
+        let kind = files_kind(mut m, old_dcb)
+        if kind == 3 {
+            let v1 = Vec.new<u8>()
+            let l1 = files_guest_len(mut m, oldp, 256)
+            let k: u32 = 0
+            while k < l1 { v1.push(bios_r8(mut m, oldp + k).to_u8()); k += 1 }
+            let v2 = Vec.new<u8>()
+            let l2 = files_guest_len(mut m, newp, 256)
+            k = 0
+            while k < l2 { v2.push(bios_r8(mut m, newp + k).to_u8()); k += 1 }
+            bios_w32(mut m, fcb + 0x18, 16)
+            let res = card_rename(mut m, v1.view_of(), v2.view_of())
+            bios_w32(mut m, fcb + 0, 0)
+            if res == 0 {
+                bios_w32(mut m, fcb + 0x18, 0)
+                files_st_set(mut m, state, 1, 1)
+            } else {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                files_st_set(mut m, state, 1, 0)
+            }
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        if kind == 1 || kind == 2 {
+            bios_w32(mut m, fcb + 0, 0)
+            files_st_set(mut m, state, 1, 1)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let rp = bios_r32(mut m, old_dcb + 0x44)
+        files_st_set(mut m, state, 2, 10)
+        m.cpu.r[6] = fcb
+        m.cpu.r[7] = new_fn
+        bios_call(mut m, rp, fcb, old_fn)
+        return .Other
+    }
+    if phase == 10 {
+        let fcb = files_st_get(mut m, state, 3)
+        let res = m.cpu.r[16]
+        bios_w32(mut m, fcb + 0, 0)
+        if res != 0 {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+            files_st_set(mut m, state, 1, 0)
+        } else {
+            files_st_set(mut m, state, 1, 1)
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- AddDrv / DelDrv ----
+
+@overflow(wrap)
+priv fn files_adddel_run(mut m: Machine, state: u32) -> BiosStep {
+    let phase = files_st_get(mut m, state, 2)
+    if phase == 0 {
+        let arg = files_st_get(mut m, state, 3)
+        let del = files_st_get(mut m, state, 4)
+        if del == 0 {
+            let at = files_find_empty_dcb(mut m)
+            if at == 0 {
+                files_st_set(mut m, state, 1, 0)
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            let i: u32 = 0
+            while i < 20 {
+                bios_w32(mut m, at + i * 4, bios_r32(mut m, arg + i * 4))
+                i += 1
+            }
+            files_st_set(mut m, state, 5, at)
+            let initp = bios_r32(mut m, at + 0x10)
+            if initp == 0 {
+                files_st_set(mut m, state, 1, 1)
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            files_st_set(mut m, state, 2, 1)
+            bios_call(mut m, initp, 0, 0)
+            return .Other
+        } else {
+            let at = files_find_dcb(mut m, arg)
+            if at == 0 {
+                files_st_set(mut m, state, 1, 0)
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            files_st_set(mut m, state, 5, at)
+            let dep = bios_r32(mut m, at + 0x48)
+            if dep == 0 {
+                bios_w32(mut m, at, 0)
+                files_st_set(mut m, state, 1, 1)
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            files_st_set(mut m, state, 2, 1)
+            bios_call(mut m, dep, 0, 0)
+            return .Other
+        }
+    }
+    if phase == 1 {
+        let at = files_st_get(mut m, state, 5)
+        let del = files_st_get(mut m, state, 4)
+        if del != 0 { bios_w32(mut m, at, 0) }
+        files_st_set(mut m, state, 1, 1)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 1, 0)
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- setup / install devices ----
+
+@overflow(wrap)
+priv fn files_zero(mut m: Machine, at: u32, words: u32) {
+    let i: u32 = 0
+    while i < words {
+        bios_w32(mut m, at + i * 4, 0)
+        i += 1
+    }
+}
+
+priv fn files_write_ptrs(mut m: Machine) {
+    bios_w32(mut m, 0x140, files_F_FCB)
+    bios_w32(mut m, 0x144, 0x2C0)
+    bios_w32(mut m, 0x150, files_F_DCB)
+    bios_w32(mut m, 0x154, 0x320)
+}
+
+@overflow(wrap)
+// Internal close/open used by stdio setup.
+@overflow(wrap)
+priv fn files_close_fd_internal(mut m: Machine, fd: u32) -> u32 {
+    let fcb = files_fcb(fd)
+    if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+        files_set_psxerrno(mut m, 9)
+        return 0xFFFF_FFFF
+    }
+    let dcb = bios_r32(mut m, fcb + 0x1C)
+    let kind = files_kind(mut m, dcb)
+    let ret: u32 = if kind == 3 { card_close(mut m, fcb) } else { 0 }
+    bios_w32(mut m, fcb + 0, 0)
+    if ret != 0 {
+        files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+        return 0xFFFF_FFFF
+    }
+    fd
+}
+
+@overflow(wrap)
+priv fn files_open_tty_internal(mut m: Machine, mode: u32) -> u32 {
+    let fcb = files_find_empty(mut m)
+    if fcb == 0 {
+        files_abort_oom(mut m)
+        files_set_psxerrno(mut m, 24)
+        return 0xFFFF_FFFF
+    }
+    let dcb = files_find_dcb(mut m, files_F_STR_TTY)
+    if dcb == 0 {
+        files_set_psxerrno(mut m, 19)
+        return 0xFFFF_FFFF
+    }
+    let id_out = files_S_TEMP + 0x10
+    let rest_out = files_S_TEMP + 0x14
+    let path = files_F_STR_TTY
+    let _ = files_split(mut m, path, id_out, rest_out)
+    let id = bios_r32(mut m, id_out)
+    bios_w32(mut m, fcb + 0, mode)
+    bios_w32(mut m, fcb + 4, id)
+    bios_w32(mut m, fcb + 0x1C, dcb)
+    bios_w32(mut m, fcb + 0x14, bios_r32(mut m, dcb + 4))
+    let r = files_tty_open(mut m, fcb)
+    if r != 0 {
+        files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+        bios_w32(mut m, fcb + 0, 0)
+        return 0xFFFF_FFFF
+    }
+    bios_w32(mut m, fcb + 0x10, 0)
+    let idx = (fcb - files_F_FCB) / 0x2C
+    bios_w32(mut m, fcb + 0x28, idx)
+    idx
+}
+
+priv fn files_reopen_stdio(mut m: Machine) {
+    let _ = files_close_fd_internal(mut m, 0)
+    let _ = files_close_fd_internal(mut m, 1)
+    let r = files_open_tty_internal(mut m, 1)
+    if r == 0 {
+        let _ = files_open_tty_internal(mut m, 2)
+    }
+}
+
+priv fn files_remove_tty_plain(mut m: Machine) -> u32 {
+    let dcb = files_find_dcb(mut m, files_F_STR_TTY)
+    if dcb == 0 { return 0 }
+    bios_w32(mut m, dcb, 0)
+    1
+}
+
+priv fn files_install_stdio(mut m: Machine, ttyflag: u32) {
+    let _ = files_remove_tty_plain(mut m)
+    if ttyflag == 0 {
+        let _ = files_add_tty(mut m, 0)
+        files_reopen_stdio(mut m)
+    } else if ttyflag == 1 {
+        let _ = files_add_tty(mut m, 1)
+        files_reopen_stdio(mut m)
+    }
+}
+
+@overflow(wrap)
+priv fn files_reset_warm(mut m: Machine) {
+    files_zero(mut m, files_F_FCB, 0x2C0 / 4)
+    files_zero(mut m, files_F_ABORT, 0x140 / 4)
+    files_zero(mut m, files_F_DCB, 0x320 / 4)
+    files_zero(mut m, files_F_CWD, (files_F_BOOT - files_F_CWD) / 4)
+    files_zero(mut m, files_S_OPEN, (0xA000 - files_S_OPEN) / 4)
+    bios_w32(mut m, files_F_ERRNO, 0)
+    bios_w32(mut m, files_F_FIRST_FCB, 0)
+    bios_w32(mut m, files_F_DEVSTATUS, 0)
+    bios_w32(mut m, files_F_CDERR1, 0)
+    bios_w32(mut m, files_F_CDERR2, 0)
+    bios_w32(mut m, files_F_IRQA0, 1)
+    bios_w32(mut m, files_F_IRQA1, 1)
+    bios_w32(mut m, files_F_ASYNC_LBA, 150)
+    bios_w32(mut m, files_F_ASYNC_MODE, 0)
+    bios_w32(mut m, files_F_IOABORT + 0, files_F_HANG)
+    bios_w32(mut m, files_F_IOABORT + 4, 0x801F_FF00)
+    bios_w32(mut m, files_F_IOABORT + 8, 0x801F_FF00)
+    bios_w32(mut m, files_F_IOABORT + 0x2C, 0)
+}
+
+// OpenBIOS setupFileIO: zero the FCB table, install devices.
+priv fn files_setup_io(mut m: Machine, ttyflag: u32) {
+    files_write_ptrs(mut m)
+    files_zero(mut m, files_F_FCB, 0x2C0 / 4)
+    bios_w32(mut m, files_F_CACHED_TTY, ttyflag)
+    files_install_stdio(mut m, ttyflag)
+    bios_w32(mut m, files_F_FIRST_FCB, 0)
+    bios_w32(mut m, files_F_DEVSTATUS, 0)
+    let _ = files_add_cdrom(mut m)
+    let _ = files_add_bu(mut m)
+}
+
+// ---- Exec: real MIPS ----
+
+priv fn files_emit_srl(mut a: Asm, rd: u32, rt: u32, sh: u32) {
+    a.word((rt << 16) | (rd << 11) | (sh << 6) | 2)
+}
+
+priv fn files_emit_addu(mut a: Asm, rd: u32, rs: u32, rt: u32) {
+    a.word((rs << 21) | (rt << 16) | (rd << 11) | 33)
+}
+
+// A(43h) Exec(header, param1, param2)
+priv fn files_emit_exec(mut a: Asm) {
+    let at = a.here()
+    // save caller state in header
+    a.sw(R_SP, 0x28, R_A0)
+    a.sw(R_FP, 0x2C, R_A0)
+    a.sw(R_GP, 0x30, R_A0)
+    a.sw(R_RA, 0x34, R_A0)
+    a.sw(R_S0, 0x38, R_A0)
+    a.move_reg(R_S0, R_A0)
+    // clear bss
+    a.lw(R_T0, 0x1C, R_S0)
+    a.nop()
+    let skip_bss = a.beq_later(R_T0, 0)
+    a.lw(R_T1, 0x18, R_S0)
+    let bss_loop = a.here()
+    a.addiu(R_T0, R_T0, 0xFFFC)
+    a.sw(0, 0, R_T1)
+    let br_idx = a.words.len().to_u32()
+    a.word((7 << 26) | (R_T0 << 21))
+    a.addiu(R_T1, R_T1, 4)
+    let loop_idx = ((bss_loop - a.base) / 4).to_i64()
+    let off = ((loop_idx - br_idx.to_i64() - 1) & 0xFFFF).to_u32()
+    a.words[br_idx.to_u64()] = a.words[br_idx.to_u64()] | off
+    a.land(skip_bss)
+    // stack
+    a.lw(R_A3, 0x20, R_S0)
+    a.nop()
+    let skip_stack = a.beq_later(R_A3, 0)
+    a.lw(R_T1, 0x24, R_S0)
+    a.nop()
+    files_emit_addu(mut a, R_SP, R_A3, R_T1)
+    a.move_reg(R_FP, R_SP)
+    a.land(skip_stack)
+    a.lw(R_GP, 0x04, R_S0)
+    a.lw(R_T2, 0x00, R_S0)
+    a.move_reg(R_A0, R_A1)
+    a.move_reg(R_A1, R_A2)
+    a.jalr(R_T2)
+    // restore
+    a.lw(R_RA, 0x34, R_S0)
+    a.lw(R_SP, 0x28, R_S0)
+    a.lw(R_FP, 0x2C, R_S0)
+    a.lw(R_GP, 0x30, R_S0)
+    a.lw(R_S0, 0x38, R_S0)
+    a.addiu(R_V0, 0, 1)
+    a.jr(R_RA)
+    a.entry(0, 0x43, at)
+}
+
+// ---- loadExe core ----
+
+@overflow(wrap)
+priv fn files_close_run(mut m: Machine, fcb: u32, state: u32) -> BiosStep {
+    if files_st_get(mut m, state, 0) == 0 {
+        files_st_set(mut m, state, 0, 1)
+        files_st_set(mut m, state, 1, 0xFFFF_FFFF)
+        files_st_set(mut m, state, 2, 0)
+        files_st_set(mut m, state, 3, fcb)
+        files_st_set(mut m, state, 4, (fcb - files_F_FCB) / 0x2C)
+    }
+    let ph = files_st_get(mut m, state, 2)
+    if ph == 0 {
+        if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let dcb = bios_r32(mut m, fcb + 0x1C)
+        let kind = files_kind(mut m, dcb)
+        let fd = files_st_get(mut m, state, 4)
+        if kind == 3 {
+            let ret = card_close(mut m, fcb)
+            bios_w32(mut m, fcb + 0, 0)
+            if ret != 0 {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            files_st_set(mut m, state, 1, fd)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        if kind == 0 {
+            let cp = bios_r32(mut m, dcb + 0x1C)
+            if cp != 0 {
+                files_st_set(mut m, state, 2, 1)
+                bios_call(mut m, cp, fcb, 0)
+                return .Other
+            }
+        }
+        bios_w32(mut m, fcb + 0, 0)
+        files_st_set(mut m, state, 1, fd)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if ph == 1 {
+        let ret = m.cpu.r[16]
+        bios_w32(mut m, fcb + 0, 0)
+        if ret != 0 {
+            files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+        } else {
+            files_st_set(mut m, state, 1, files_st_get(mut m, state, 4))
+        }
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// state: 0 active,1 ok,2 phase,3 path,4 header,5 loadbody,6 fileLBA,7 fileSize,
+// 8 text_addr, 9 text_size, 10 body_idx, 11 body_count, 12 temp fcb
+@overflow(wrap)
+priv fn files_load_run(mut m: Machine, path: u32, header: u32, load_body: u32, state: u32) -> BiosStep {
+    if files_st_get(mut m, state, 0) == 0 {
+        files_st_set(mut m, state, 0, 1)
+        files_st_set(mut m, state, 1, 0)
+        files_st_set(mut m, state, 2, 1)
+        files_st_set(mut m, state, 3, path)
+        files_st_set(mut m, state, 4, header)
+        files_st_set(mut m, state, 5, load_body)
+    }
+    if files_st_get(mut m, state, 2) == 1 {
+        let id_out = files_S_TEMP + 0x10
+        let rest_out = files_S_TEMP + 0x14
+        let dcb = files_split(mut m, files_st_get(mut m, state, 3), id_out, rest_out)
+        if dcb == 0 {
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        if files_kind(mut m, dcb) != 2 {
+            let fcb = files_find_empty(mut m)
+            if fcb == 0 {
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            files_st_set(mut m, state, 12, fcb)
+            files_st_set(mut m, files_S_OPEN, 0, 1)
+            files_st_set(mut m, files_S_OPEN, 2, 0)
+            files_st_set(mut m, files_S_OPEN, 3, fcb)
+            files_st_set(mut m, files_S_OPEN, 4, files_st_get(mut m, state, 3))
+            files_st_set(mut m, files_S_OPEN, 5, 1)
+            files_st_set(mut m, state, 2, 6)
+        } else {
+            let filename = bios_r32(mut m, rest_out)
+            if files_cd_canon(mut m, filename) == 0xFFFF_FFFF {
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            files_st_set(mut m, state, 2, 2)
+        }
+    }
+    if files_st_get(mut m, state, 2) == 6 {
+        let r = files_open_run(mut m, files_S_OPEN)
+        if r is .Again { return .Again }
+        if r is .Other { return .Other }
+        if files_st_get(mut m, files_S_OPEN, 1) == 0xFFFF_FFFF {
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        bios_w32(mut m, files_F_PT_COUNT, 0)
+        bios_w32(mut m, files_F_DISC_HASH, 0)
+        bios_w32(mut m, files_F_DIR_ID, 0)
+        bios_w32(mut m, files_F_DIR_COUNT, 0)
+        files_st_set(mut m, files_S_READ, 0, 1)
+        files_st_set(mut m, files_S_READ, 2, 0)
+        files_st_set(mut m, files_S_READ, 3, files_st_get(mut m, state, 12))
+        files_st_set(mut m, files_S_READ, 4, files_F_PT)
+        files_st_set(mut m, files_S_READ, 5, 2048)
+        files_st_set(mut m, files_S_READ, 6, 0)
+        files_st_set(mut m, files_S_READ, 7, 0)
+        files_st_set(mut m, state, 2, 8)
+    }
+    if files_st_get(mut m, state, 2) == 8 {
+        let r = files_read_run(mut m, files_S_READ)
+        if r is .Again { return .Again }
+        if r is .Other { return .Other }
+        if files_st_get(mut m, files_S_READ, 1).to_i32() < 2048 {
+            files_st_set(mut m, state, 2, 12)
+        } else {
+            let h = files_st_get(mut m, state, 4)
+            let i: u32 = 0
+            while i < 60 {
+                bios_w8(mut m, h + i, bios_r8(mut m, files_F_PT + 16 + i))
+                i += 1
+            }
+            if files_st_get(mut m, state, 5) == 0 {
+                files_st_set(mut m, state, 2, 11)
+            } else {
+                let ta = bios_r32(mut m, h + 8)
+                let ts = bios_r32(mut m, h + 0x0C)
+                files_st_set(mut m, state, 8, ta)
+                files_st_set(mut m, state, 9, ts)
+                files_st_set(mut m, files_S_READ, 0, 1)
+                files_st_set(mut m, files_S_READ, 2, 0)
+                files_st_set(mut m, files_S_READ, 3, files_st_get(mut m, state, 12))
+                files_st_set(mut m, files_S_READ, 4, ta)
+                files_st_set(mut m, files_S_READ, 5, ts)
+                files_st_set(mut m, files_S_READ, 6, 0)
+                files_st_set(mut m, files_S_READ, 7, 0)
+                files_st_set(mut m, state, 2, 9)
+            }
+        }
+    }
+    if files_st_get(mut m, state, 2) == 9 {
+        let r = files_read_run(mut m, files_S_READ)
+        if r is .Again { return .Again }
+        if r is .Other { return .Other }
+        files_st_set(mut m, state, 2, 11)
+    }
+    if files_st_get(mut m, state, 2) == 11 {
+        let r = files_close_run(mut m, files_st_get(mut m, state, 12), files_S_CLOSE)
+        if r is .Again { return .Again }
+        if r is .Other { return .Other }
+        files_st_set(mut m, state, 1, 1)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if files_st_get(mut m, state, 2) == 12 {
+        let r = files_close_run(mut m, files_st_get(mut m, state, 12), files_S_CLOSE)
+        if r is .Again { return .Again }
+        if r is .Other { return .Other }
+        files_st_set(mut m, state, 1, 0)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    if files_st_get(mut m, state, 2) == 2 {
+        let r = files_cd_load_path(mut m, files_S_MISC, false)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_cd_walk_init(mut m, files_F_CANON, 0)
+        files_st_set(mut m, state, 2, 3)
+    }
+    if files_st_get(mut m, state, 2) == 3 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        if bios_r32(mut m, files_F_WALK + 0) != 3 {
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let e = files_dir_entry(bios_r32(mut m, files_F_FOUND))
+        let lba = bios_r32(mut m, e + 0)
+        let sz = bios_r32(mut m, e + 4)
+        files_st_set(mut m, state, 6, lba)
+        files_st_set(mut m, state, 7, sz)
+        if sz < 2048 {
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 2, 4)
+    }
+    if files_st_get(mut m, state, 2) == 4 {
+        let logical = files_st_get(mut m, state, 6)
+        if !files_cd_valid_lba(mut m, logical) {
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let lba = (logical.to_u64() + 150).to_i32()
+        if !bios_sector(mut m, lba) { return .Again }
+        let raw = files_sector_copy(mut m, lba)
+        let off = files_sector_off(raw) + 16
+        let h = files_st_get(mut m, state, 4)
+        let i: u32 = 0
+        while i < 60 {
+            bios_w8(mut m, h + i, raw[off + i.to_u64()].to_u32())
+            i += 1
+        }
+        if files_st_get(mut m, state, 5) == 0 {
+            files_st_set(mut m, state, 1, 1)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        let ta = bios_r32(mut m, h + 8)
+        let ts = bios_r32(mut m, h + 0x0C)
+        let fsz = files_st_get(mut m, state, 7)
+        files_st_set(mut m, state, 8, ta)
+        files_st_set(mut m, state, 9, ts)
+        if ts == 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
+            files_st_set(mut m, state, 1, 1)
+            files_st_set(mut m, state, 0, 0)
+            return .Done
+        }
+        files_st_set(mut m, state, 10, 0)
+        files_st_set(mut m, state, 11, ts >> 11)
+        files_st_set(mut m, state, 2, 5)
+    }
+    if files_st_get(mut m, state, 2) == 5 {
+        let idx = files_st_get(mut m, state, 10)
+        let count = files_st_get(mut m, state, 11)
+        let base_lba = files_st_get(mut m, state, 6) + 1
+        let ta = files_st_get(mut m, state, 8)
+        while idx < count {
+            let logical = base_lba + idx
+            if !files_cd_valid_lba(mut m, logical) {
+                files_st_set(mut m, state, 1, 1)
+                files_st_set(mut m, state, 0, 0)
+                return .Done
+            }
+            let lba = (logical.to_u64() + 150).to_i32()
+            if !bios_sector(mut m, lba) {
+                files_st_set(mut m, state, 10, idx)
+                return .Again
+            }
+            let raw = files_sector_copy(mut m, lba)
+            let off = files_sector_off(raw)
+            let base = ta + idx * 0x800
+            let w: u32 = 0
+            while w < 512 {
+                let p = off + w.to_u64() * 4
+                let v = raw[p].to_u32() | (raw[p + 1].to_u32() << 8) | (raw[p + 2].to_u32() << 16) | (raw[p + 3].to_u32() << 24)
+                bios_w32(mut m, base + w * 4, v)
+                w += 1
+            }
+            idx += 1
+            files_st_set(mut m, state, 10, idx)
+        }
+        files_st_set(mut m, state, 1, 1)
+        files_st_set(mut m, state, 0, 0)
+        return .Done
+    }
+    files_st_set(mut m, state, 0, 0)
+    .Done
+}
+
+// ---- SYSTEM.CNF parser ----
+
+priv fn files_isspace(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0B || c == 0x0C
+}
+
+priv fn files_hexval(c: u32) -> u32 {
+    if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 }
+}
+
+@overflow(wrap)
+priv fn files_cnf_byte(raw: [u8], off: u64, n: u32, at: u32) -> u32 {
+    if at >= n { return 0 }
+    raw[off + at.to_u64()].to_u32()
+}
+
+// findWordItem: name is str, returns value or 0xFFFFFFFF when absent.
+@overflow(wrap)
+priv fn files_cnf_word(mut m: Machine, raw: [u8], off: u64, n: u32, name: str) -> u32 {
+    let nl = name.len().to_u32()
+    let pos: u32 = 0
+    while pos < n {
+        // compare name at pos
+        let ismatch = true
+        let i: u32 = 0
+        while i < nl {
+            if files_cnf_byte(raw, off, n, pos + i) != name.byte(i.to_u64()).to_u32() { ismatch = false; break }
+            i += 1
+        }
+        if ismatch {
+            let p = pos + nl
+            let found_eq = false
+            while p < n {
+                let c = files_cnf_byte(raw, off, n, p)
+                p += 1
+                if c == '=' { found_eq = true; break }
+                if !files_isspace(c) { return 0xFFFF_FFFF }
+            }
+            if !found_eq { return 0xFFFF_FFFF }
+            let value: u32 = 0
+            let started = false
+            while true {
+                let c = files_cnf_byte(raw, off, n, p)
+                p += 1
+                if (c == '\r' || c == '\n') && !started { return 0xFFFF_FFFF }
+                if files_isspace(c) && !started { continue }
+                if !files_is_hex(c) && !started { return 0xFFFF_FFFF }
+                started = true
+                if files_is_hex(c) {
+                    value = (value << 4) | files_hexval(c)
+                } else {
+                    // log name	%08x
+
+                    let k: u32 = 0
+                    while k < nl { bios_putc(mut m, name.byte(k.to_u64()).to_u32()); k += 1 }
+                    bios_putc(mut m, 9)
+                    files_log_hex8(mut m, value)
+                    bios_putc(mut m, 10)
+                    return value
+                }
+            }
+        }
+        // skip line
+        while pos < n {
+            let c = files_cnf_byte(raw, off, n, pos)
+            pos += 1
+            if c == '\n' || c == '\r' { break }
+        }
+        if pos >= n { break }
+    }
+    0xFFFF_FFFF
+}
+
+@overflow(wrap)
+priv fn files_cnf_string(mut m: Machine, raw: [u8], off: u64, n: u32, name: str, dst: u32, max: u32) -> bool {
+    let nl = name.len().to_u32()
+    let pos: u32 = 0
+    while pos < n {
+        let ismatch = true
+        let i: u32 = 0
+        while i < nl {
+            if files_cnf_byte(raw, off, n, pos + i) != name.byte(i.to_u64()).to_u32() { ismatch = false; break }
+            i += 1
+        }
+        if ismatch {
+            let p = pos + nl
+            let found_eq = false
+            while p < n {
+                let c = files_cnf_byte(raw, off, n, p)
+                p += 1
+                if c == '=' { found_eq = true; break }
+                if !files_isspace(c) { return false }
+            }
+            if !found_eq { return false }
+            let parse_arg = false
+            let started = false
+            let bn: u32 = 0
+            while true {
+                let c = files_cnf_byte(raw, off, n, p)
+                p += 1
+                if files_isspace(c) && !started { continue }
+                started = true
+                if c == '\t' || c == ' ' { parse_arg = true; break }
+                if c == '\r' || c == '\n' || c == 0 { break }
+                if bn < max - 1 { bios_w8(mut m, dst + bn, c); bn += 1 }
+            }
+            bios_w8(mut m, dst + bn, 0)
+            // log BOOT
+            let k: u32 = 0
+            while k < nl { bios_putc(mut m, name.byte(k.to_u64()).to_u32()); k += 1 }
+            bios_log(mut m, " =\t")
+            files_log_cstr(mut m, dst)
+            bios_putc(mut m, 10)
+            // argument
+            let an: u32 = 0
+            if parse_arg {
+                while true {
+                    let c = files_cnf_byte(raw, off, n, p)
+                    p += 1
+                    if c == '\r' || c == '\n' || c == 0 { break }
+                    if an >= 0x7F { break }
+                    bios_w8(mut m, 0x180 + an, c)
+                    an += 1
+                }
+            }
+            bios_w8(mut m, 0x180 + an, 0)
+            bios_log(mut m, "argument =\t")
+            files_log_cstr(mut m, 0x180)
+            bios_putc(mut m, 10)
+            return true
+        }
+        while pos < n {
+            let c = files_cnf_byte(raw, off, n, pos)
+            pos += 1
+            if c == '\n' || c == '\r' { break }
+        }
+        if pos >= n { break }
+    }
+    false
+}
+
+// ---- boot ----
+
+@overflow(wrap)
+priv fn files_boot_log_exe(mut m: Machine, h: u32, stack: u32) {
+    bios_log(mut m, "EXEC:PC0(")
+    files_log_hex8(mut m, bios_r32(mut m, h + 0))
+    bios_log(mut m, ")  T_ADDR(")
+    files_log_hex8(mut m, bios_r32(mut m, h + 8))
+    bios_log(mut m, ")  T_SIZE(")
+    files_log_hex8(mut m, bios_r32(mut m, h + 0x0C))
+    bios_log(mut m, ")\n")
+    bios_log(mut m, "boot address  : ")
+    files_log_hex8(mut m, bios_r32(mut m, h + 0))
+    bios_putc(mut m, 32)
+    files_log_hex8(mut m, stack)
+    bios_log(mut m, "\nExecute !\n\n")
+    bios_log(mut m, "                S_ADDR(")
+    files_log_hex8(mut m, stack)
+    bios_log(mut m, ")  S_SIZE(")
+    files_log_hex8(mut m, 0)
+    bios_log(mut m, ")\n")
+}
+
+@overflow(wrap)
+priv fn files_clear_user(mut m: Machine) {
+    let i: u32 = 0
+    let words: u32 = (0x1FFF00 - 0x10000) / 4
+    while i < words {
+        bios_w32(mut m, 0x10000 + i * 4, 0)
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn files_boot_fail(mut m: Machine) -> BiosStep {
+    bios_w32(mut m, files_F_BOOT + files_B_PHASE, 0)
+    m.cpu.pc = files_F_HANG
+    m.cpu.npc = files_F_HANG + 4
+    m.cpu.in_delay = false
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+    .Done
+}
+
+// Find the boot file and load it, then start it. Restartable.
+@overflow(wrap)
+priv fn files_boot_step(mut m: Machine) -> BiosStep {
+    let phase = bios_r32(mut m, files_F_BOOT + files_B_PHASE)
+    if phase == 0 {
+        let warm = bios_r32(mut m, files_F_BOOT + files_B_WARM)
+        if warm == 0 {
+            bios_w32(mut m, files_F_BOOT + files_B_EVENTS, 16)
+            bios_w32(mut m, files_F_BOOT + files_B_THREADS, 4)
+            bios_w32(mut m, files_F_BOOT + files_B_STACK, 0x801F_FF00)
+            bios_w8(mut m, 0x180, 0)
+            files_put_str(mut m, files_F_BINPATH, "cdrom:PSX.EXE;1")
+        }
+        bios_w32(mut m, files_F_CWD, 0)
+        bios_w32(mut m, files_F_PT_COUNT, 0)
+        bios_w32(mut m, files_F_DISC_HASH, 0)
+        bios_w32(mut m, files_F_DIR_ID, 0)
+        bios_log(mut m, "
+BOOTSTRAP LOADER
+")
+        if warm != 0 {
+            bios_w32(mut m, files_F_BOOT + files_B_WARM, 0)
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 4)
+        } else {
+            let cnf = "SYSTEM.CNF;1"
+            let i: u32 = 0
+            while i < cnf.len().to_u32() {
+                bios_w8(mut m, files_F_CANON + i, cnf.byte(i.to_u64()).to_u32())
+                i += 1
+            }
+            bios_w8(mut m, files_F_CANON + i, 0)
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 10)
+        }
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 10 {
+        let r = files_cd_load_path(mut m, files_S_MISC, true)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 4)
+        } else {
+            files_cd_walk_init(mut m, files_F_CANON, 0)
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 1)
+        }
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 1 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        if bios_r32(mut m, files_F_WALK + 0) == 3 {
+            let e = files_dir_entry(bios_r32(mut m, files_F_FOUND))
+            bios_w32(mut m, files_F_BOOT + files_B_CNF_LBA, bios_r32(mut m, e + 0))
+            bios_w32(mut m, files_F_BOOT + files_B_CNF_SIZE, bios_r32(mut m, e + 4))
+            bios_log(mut m, "setup file    : cdrom:SYSTEM.CNF;1
+")
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 2)
+        } else {
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 4)
+        }
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 2 {
+        let sz = bios_r32(mut m, files_F_BOOT + files_B_CNF_SIZE)
+        if sz == 0 {
+            bios_w32(mut m, files_F_BOOT + files_B_EVENTS, 16)
+            bios_w32(mut m, files_F_BOOT + files_B_THREADS, 4)
+            bios_w32(mut m, files_F_BOOT + files_B_STACK, 0x801F_FF00)
+            files_put_str(mut m, files_F_BINPATH, "cdrom:PSX.EXE;1")
+            bios_w8(mut m, 0x180, 0)
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 4)
+        } else {
+            let logical = bios_r32(mut m, files_F_BOOT + files_B_CNF_LBA)
+            if !files_cd_valid_lba(mut m, logical) { return files_boot_fail(mut m) }
+            let lba = (logical.to_u64() + 150).to_i32()
+            if !bios_sector(mut m, lba) { return .Again }
+            let raw = files_sector_copy(mut m, lba)
+            let off = files_sector_off(raw.view_of())
+            let n = if sz > 2048 { 2048 } else { sz }
+            bios_w8(mut m, files_F_BINPATH, 0)
+            let tcb = files_cnf_word(mut m, raw.view_of(), off, n, "TCB")
+            if tcb != 0xFFFF_FFFF { bios_w32(mut m, files_F_BOOT + files_B_THREADS, tcb) }
+            let ev = files_cnf_word(mut m, raw.view_of(), off, n, "EVENT")
+            if ev != 0xFFFF_FFFF { bios_w32(mut m, files_F_BOOT + files_B_EVENTS, ev) }
+            let st = files_cnf_word(mut m, raw.view_of(), off, n, "STACK")
+            if st != 0xFFFF_FFFF { bios_w32(mut m, files_F_BOOT + files_B_STACK, st) }
+            let _ = files_cnf_string(mut m, raw.view_of(), off, n, "BOOT", files_F_BINPATH, 128)
+            bios_w32(mut m, files_F_BOOT + files_B_PHASE, 4)
+        }
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 4 {
+        bios_log(mut m, "KERNEL SETUP!
+")
+        let events = bios_r32(mut m, files_F_BOOT + files_B_EVENTS)
+        let threads = bios_r32(mut m, files_F_BOOT + files_B_THREADS)
+        kernel_init(mut m, events, threads)
+        files_write_ptrs(mut m)
+        bios_log(mut m, "boot file     : ")
+        files_log_cstr(mut m, files_F_BINPATH)
+        bios_log(mut m, "
+")
+        let id_out = files_S_TEMP + 0x10
+        let rest_out = files_S_TEMP + 0x14
+        let dcb = files_split(mut m, files_F_BINPATH, id_out, rest_out)
+        if dcb == 0 || files_kind(mut m, dcb) != 2 {
+            return files_boot_fail(mut m)
+        }
+        let filename = bios_r32(mut m, rest_out)
+        if files_cd_canon(mut m, filename) == 0xFFFF_FFFF {
+            return files_boot_fail(mut m)
+        }
+        bios_w32(mut m, files_F_BOOT + files_B_PHASE, 11)
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 11 {
+        let r = files_cd_load_path(mut m, files_S_MISC, false)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            return files_boot_fail(mut m)
+        }
+        files_cd_walk_init(mut m, files_F_CANON, 0)
+        bios_w32(mut m, files_F_BOOT + files_B_PHASE, 5)
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 5 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        if bios_r32(mut m, files_F_WALK + 0) != 3 {
+            return files_boot_fail(mut m)
+        }
+        let e = files_dir_entry(bios_r32(mut m, files_F_FOUND))
+        bios_w32(mut m, files_F_BOOT + files_B_BOOT_LBA, bios_r32(mut m, e + 0))
+        bios_w32(mut m, files_F_BOOT + files_B_BOOT_SIZE, bios_r32(mut m, e + 4))
+        if bios_r32(mut m, e + 4) < 2048 {
+            return files_boot_fail(mut m)
+        }
+        files_clear_user(mut m)
+        bios_w32(mut m, files_F_BOOT + files_B_PHASE, 6)
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 6 {
+        let logical = bios_r32(mut m, files_F_BOOT + files_B_BOOT_LBA)
+        if !files_cd_valid_lba(mut m, logical) { return files_boot_fail(mut m) }
+        let lba = (logical.to_u64() + 150).to_i32()
+        if !bios_sector(mut m, lba) { return .Again }
+        let raw = files_sector_copy(mut m, lba)
+        let off = files_sector_off(raw.view_of()) + 16
+        let i: u32 = 0
+        while i < 60 {
+            bios_w8(mut m, files_F_BOOT_HDR + i, raw[off + i.to_u64()].to_u32())
+            i += 1
+        }
+        let stack = bios_r32(mut m, files_F_BOOT + files_B_STACK)
+        bios_w32(mut m, files_F_BOOT_HDR + 0x20, stack)
+        bios_w32(mut m, files_F_BOOT_HDR + 0x24, 0)
+        let ts = bios_r32(mut m, files_F_BOOT_HDR + 0x0C)
+        let fsz = bios_r32(mut m, files_F_BOOT + files_B_BOOT_SIZE)
+        bios_w32(mut m, files_F_BOOT + files_B_BODY_I, 0)
+        if ts == 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
+            bios_w32(mut m, files_F_BOOT + files_B_BODY_COUNT, 0)
+        } else {
+            bios_w32(mut m, files_F_BOOT + files_B_BODY_COUNT, ts >> 11)
+        }
+        bios_w32(mut m, files_F_BOOT + files_B_PHASE, 7)
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 7 {
+        let idx = bios_r32(mut m, files_F_BOOT + files_B_BODY_I)
+        let count = bios_r32(mut m, files_F_BOOT + files_B_BODY_COUNT)
+        let base_lba = bios_r32(mut m, files_F_BOOT + files_B_BOOT_LBA) + 1
+        let ta = bios_r32(mut m, files_F_BOOT_HDR + 8)
+        while idx < count {
+            let logical = base_lba + idx
+            if !files_cd_valid_lba(mut m, logical) { break }
+            let lba = (logical.to_u64() + 150).to_i32()
+            if !bios_sector(mut m, lba) {
+                bios_w32(mut m, files_F_BOOT + files_B_BODY_I, idx)
+                return .Again
+            }
+            let raw = files_sector_copy(mut m, lba)
+            let off = files_sector_off(raw.view_of())
+            let base = ta + idx * 0x800
+            let w: u32 = 0
+            while w < 512 {
+                let p = off + w.to_u64() * 4
+                let v = raw[p].to_u32() | (raw[p + 1].to_u32() << 8) | (raw[p + 2].to_u32() << 16) | (raw[p + 3].to_u32() << 24)
+                bios_w32(mut m, base + w * 4, v)
+                w += 1
+            }
+            idx += 1
+            bios_w32(mut m, files_F_BOOT + files_B_BODY_I, idx)
+        }
+        let bs = bios_r32(mut m, files_F_BOOT_HDR + 0x1C)
+        if bs != 0 {
+            let ba = bios_r32(mut m, files_F_BOOT_HDR + 0x18)
+            let t0 = bs
+            let t1 = ba
+            while true {
+                t0 = t0 + 0xFFFF_FFFC
+                bios_w32(mut m, t1, 0)
+                t1 = t1 + 4
+                if t0.to_i32() <= 0 { break }
+            }
+        }
+        let stack = bios_r32(mut m, files_F_BOOT + files_B_STACK)
+        if stack == 0 { stack = 0x801F_FF00 }
+        files_boot_log_exe(mut m, files_F_BOOT_HDR, stack)
+        let entry = bios_r32(mut m, files_F_BOOT_HDR + 0)
+        m.cpu.pc = entry
+        m.cpu.npc = entry + 4
+        m.cpu.in_delay = false
+        m.cpu.load_reg = 0
+        m.cpu.new_load_reg = 0
+        m.cpu.r[4] = 1
+        m.cpu.r[5] = 0
+        m.cpu.r[28] = bios_r32(mut m, files_F_BOOT_HDR + 4)
+        m.cpu.r[29] = stack
+        m.cpu.r[30] = stack
+        m.cpu.r[31] = files_F_HANG
+        m.cpu.sr = m.cpu.sr & 0xFFFF_FBFA
+        bios_w32(mut m, files_F_BOOT + files_B_PHASE, 0)
+        return .Done
+    }
+    if bios_r32(mut m, files_F_BOOT + files_B_PHASE) == 99 {
+        return files_boot_fail(mut m)
+    }
+    .Done
+}
+
+priv fn files_put_str(mut m: Machine, at: u32, s: str) {
+    let i: u32 = 0
+    while i < s.len().to_u32() {
+        bios_w8(mut m, at + i, s.byte(i.to_u64()).to_u32())
+        i += 1
+    }
+    bios_w8(mut m, at + i, 0)
+}
+
+// ---- files_rom ----
+
+pub fn files_rom(mut a: Asm) {
+    // A table plain stubs: device functions and helpers.
+    a.func(0, 0x5A)
+    a.trap(0x5FE)
+    a.jr(R_RA)
+    a.func(0, 0x5B)
+    a.func(0, 0x5C)
+    a.func(0, 0x5D)
+    a.func(0, 0x5E)
+    a.func(0, 0x5F)
+    a.func(0, 0x60)
+    a.func(0, 0x62)
+    a.func(0, 0x63)
+    a.func(0, 0x64)
+    a.func(0, 0x65)
+    a.func(0, 0x66)
+    a.func(0, 0x67)
+    a.func(0, 0x68)
+    a.func(0, 0x69)
+    a.func(0, 0x6A)
+    a.func(0, 0x6B)
+    a.func(0, 0x6C)
+    a.func(0, 0x6D)
+    a.func(0, 0x6E)
+    a.func(0, 0x6F)
+    a.func(0, 0x53)
+    a.func(0, 0xB2)
+    a.func(0, 0xA6)
+    a.func(0, 0x94)
+    a.func(0, 0x95)
+    a.func(0, 0x9E)
+    a.func(0, 0x90)
+    a.func(0, 0x91)
+    a.func(0, 0x92)
+    a.func(0, 0x93)
+    a.func(0, 0x96)
+    a.func(0, 0x97)
+    a.func(0, 0x98)
+    a.func(0, 0x99)
+    a.func(0, 0x54)
+    a.func(0, 0x71)
+    // B table plain
+    a.func(1, 0x49)
+    a.func(1, 0x54)
+    a.func(1, 0x55)
+    // C table plain
+    a.func(2, 0x12)
+    a.func(2, 0x13)
+    a.func(2, 0x1C)
+
+    // Driver stubs for functions that call guest code or wait on sectors.
+    let slot: u32 = 0x500
+    // open A00/B32
+    let at = a.driver(slot)
+    a.entry(0, 0x00, at)
+    a.entry(1, 0x32, at)
+    slot += 1
+    // lseek A01/B33 plain
+    a.func(0, 0x01)
+    a.func(1, 0x33)
+    // read A02/B34
+    let at = a.driver(slot)
+    a.entry(0, 0x02, at)
+    a.entry(1, 0x34, at)
+    slot += 1
+    // write A03/B35
+    let at = a.driver(slot)
+    a.entry(0, 0x03, at)
+    a.entry(1, 0x35, at)
+    slot += 1
+    // close A04/B36
+    let at = a.driver(slot)
+    a.entry(0, 0x04, at)
+    a.entry(1, 0x36, at)
+    slot += 1
+    // ioctl A05/B37
+    let at = a.driver(slot)
+    a.entry(0, 0x05, at)
+    a.entry(1, 0x37, at)
+    slot += 1
+    // exit A06/B38
+    let at = a.driver(slot)
+    a.entry(0, 0x06, at)
+    a.entry(1, 0x38, at)
+    slot += 1
+    // isatty A07/B39 plain
+    a.func(0, 0x07)
+    a.func(1, 0x39)
+    // getc A08/B3A
+    let at = a.driver(slot)
+    a.entry(0, 0x08, at)
+    a.entry(1, 0x3A, at)
+    slot += 1
+    // putc A09/B3B
+    let at = a.driver(slot)
+    a.entry(0, 0x09, at)
+    a.entry(1, 0x3B, at)
+    slot += 1
+    // B40 cd
+    let at = a.driver(slot)
+    a.entry(1, 0x40, at)
+    slot += 1
+    // B41 format
+    let at = a.driver(slot)
+    a.entry(1, 0x41, at)
+    slot += 1
+    // B42 firstfile
+    let at = a.driver(slot)
+    a.entry(1, 0x42, at)
+    slot += 1
+    // B43 nextfile
+    let at = a.driver(slot)
+    a.entry(1, 0x43, at)
+    slot += 1
+    // B44 rename
+    let at = a.driver(slot)
+    a.entry(1, 0x44, at)
+    slot += 1
+    // B45 erase
+    let at = a.driver(slot)
+    a.entry(1, 0x45, at)
+    slot += 1
+    // B46 undelete
+    let at = a.driver(slot)
+    a.entry(1, 0x46, at)
+    slot += 1
+    // B47 AddDrv
+    let at = a.driver(slot)
+    a.entry(1, 0x47, at)
+    slot += 1
+    // B48 DelDrv
+    let at = a.driver(slot)
+    a.entry(1, 0x48, at)
+    slot += 1
+    // B59 testdevice
+    let at = a.driver(slot)
+    a.entry(1, 0x59, at)
+    slot += 1
+    // C19 ioabort
+    let at = a.driver(slot)
+    a.entry(2, 0x19, at)
+    slot += 1
+    // A41 LoadTest
+    let at = a.driver(slot)
+    a.entry(0, 0x41, at)
+    slot += 1
+    // A42 Load
+    let at = a.driver(slot)
+    a.entry(0, 0x42, at)
+    slot += 1
+    // A51 LoadExec
+    let at = a.driver(slot)
+    a.entry(0, 0x51, at)
+    slot += 1
+    // A54 initCDRom
+    let at = a.driver(slot)
+    a.entry(0, 0x54, at)
+    a.entry(0, 0x71, at)
+    slot += 1
+    // A78 CdAsyncSeekL
+    let at = a.driver(slot)
+    a.entry(0, 0x78, at)
+    slot += 1
+    // A7C CdAsyncGetStatus
+    let at = a.driver(slot)
+    a.entry(0, 0x7C, at)
+    slot += 1
+    // A7E CdAsyncReadSector
+    let at = a.driver(slot)
+    a.entry(0, 0x7E, at)
+    slot += 1
+    // A81 CdAsyncSetMode
+    let at = a.driver(slot)
+    a.entry(0, 0x81, at)
+    slot += 1
+    // AA4 CdGetLbn
+    let at = a.driver(slot)
+    a.entry(0, 0xA4, at)
+    slot += 1
+    // AA5 CdReadSector
+    let at = a.driver(slot)
+    a.entry(0, 0xA5, at)
+    slot += 1
+    // AA2 EnqueueCdIntr
+    let at = a.driver(slot)
+    a.entry(0, 0xA2, at)
+    slot += 1
+    // AA3 DequeueCdIntr
+    let at = a.driver(slot)
+    a.entry(0, 0xA3, at)
+    slot += 1
+    // AA0 warm boot
+    let at = a.driver(slot)
+    a.entry(0, 0xA0, at)
+    slot += 1
+    // C1B KernelRedirect
+    let at = a.driver(slot)
+    a.entry(2, 0x1B, at)
+    slot += 1
+    // A56/A72 deinitCDRom
+    let at = a.driver(slot)
+    a.entry(0, 0x56, at)
+    a.entry(0, 0x72, at)
+    slot += 1
+    // A43 Exec real MIPS
+    files_emit_exec(mut a)
+}
+
+pub fn files_init(mut m: Machine) {
+    files_zero(mut m, files_F_FCB, 0x2C0 / 4)
+    files_zero(mut m, files_F_ABORT, 0x140 / 4)
+    files_zero(mut m, files_F_DCB, 0x320 / 4)
+    files_put_str(mut m, files_F_STR_TTY, "tty")
+    files_put_str(mut m, files_F_STR_CDROM, "cdrom")
+    files_put_str(mut m, files_F_STR_BU, "bu")
+    files_put_str(mut m, files_F_STR_CONSOLE, "CONSOLE")
+    files_put_str(mut m, files_F_STR_CDDESC, "CD-ROM")
+    files_put_str(mut m, files_F_STR_BUDESC, "MEMORY CARD")
+    bios_w32(mut m, files_F_A5A, bios_r32(mut m, 0x200 + 0x5A * 4))
+    bios_w32(mut m, files_F_UNSUP, bios_r32(mut m, 0x200 + 0x5A * 4) + 12)
+    bios_w32(mut m, files_F_A5B, bios_r32(mut m, 0x200 + 0x5B * 4))
+    bios_w32(mut m, files_F_A5C, bios_r32(mut m, 0x200 + 0x5C * 4))
+    bios_w32(mut m, files_F_A5D, bios_r32(mut m, 0x200 + 0x5D * 4))
+    bios_w32(mut m, files_F_A5E, bios_r32(mut m, 0x200 + 0x5E * 4))
+    bios_w32(mut m, files_F_A5F, bios_r32(mut m, 0x200 + 0x5F * 4))
+    bios_w32(mut m, files_F_A60, bios_r32(mut m, 0x200 + 0x60 * 4))
+    bios_w32(mut m, files_F_A62, bios_r32(mut m, 0x200 + 0x62 * 4))
+    bios_w32(mut m, files_F_A63, bios_r32(mut m, 0x200 + 0x63 * 4))
+    bios_w32(mut m, files_F_A64, bios_r32(mut m, 0x200 + 0x64 * 4))
+    bios_w32(mut m, files_F_A65, bios_r32(mut m, 0x200 + 0x65 * 4))
+    bios_w32(mut m, files_F_A66, bios_r32(mut m, 0x200 + 0x66 * 4))
+    bios_w32(mut m, files_F_A67, bios_r32(mut m, 0x200 + 0x67 * 4))
+    bios_w32(mut m, files_F_A68, bios_r32(mut m, 0x200 + 0x68 * 4))
+    bios_w32(mut m, files_F_A69, bios_r32(mut m, 0x200 + 0x69 * 4))
+    bios_w32(mut m, files_F_A6A, bios_r32(mut m, 0x200 + 0x6A * 4))
+    bios_w32(mut m, files_F_A6B, bios_r32(mut m, 0x200 + 0x6B * 4))
+    bios_w32(mut m, files_F_A6C, bios_r32(mut m, 0x200 + 0x6C * 4))
+    bios_w32(mut m, files_F_A6D, bios_r32(mut m, 0x200 + 0x6D * 4))
+    bios_w32(mut m, files_F_A6E, bios_r32(mut m, 0x200 + 0x6E * 4))
+    bios_w32(mut m, files_F_A6F, bios_r32(mut m, 0x200 + 0x6F * 4))
+    bios_w32(mut m, files_F_A56, bios_r32(mut m, 0x200 + 0x56 * 4))
+    bios_w32(mut m, files_F_A43, bios_r32(mut m, 0x200 + 0x43 * 4))
+    bios_w32(mut m, files_F_ERRNO, 0)
+    bios_w32(mut m, files_F_IRQA0, 1)
+    bios_w32(mut m, files_F_IRQA1, 1)
+    bios_w32(mut m, files_F_ASYNC_LBA, 150)
+    bios_w32(mut m, files_F_ASYNC_MODE, 0)
+    bios_w32(mut m, files_F_CDERR1, 0)
+    bios_w32(mut m, files_F_CDERR2, 0)
+    // clear state blocks and caches
+    files_zero(mut m, files_F_CWD, (files_F_PT - files_F_CWD) / 4)
+    files_zero(mut m, files_F_PT, (0x9FFF - files_F_PT + 1) / 4)
+    bios_w32(mut m, files_F_IOABORT + 0, files_F_HANG)
+    bios_w32(mut m, files_F_IOABORT + 4, 0x801F_FF00)
+    bios_w32(mut m, files_F_IOABORT + 8, 0x801F_FF00)
+    bios_w32(mut m, files_F_IOABORT + 0x2C, 0)
+    bios_w32(mut m, files_F_BOOT + files_B_PHASE, 0)
+    files_setup_io(mut m, 0)
+}
+
+pub fn files_boot(mut m: Machine) -> BiosStep {
+    files_boot_step(mut m)
+}
+
+// ---- device A(5B..6F) plain handlers ----
+
+priv fn files_dev_open_cd_plain(mut m: Machine) -> BiosStep {
+    let fcb = bios_arg(mut m, 0)
+    let filename = bios_arg(mut m, 1)
+    let r = files_cd_open_run(mut m, fcb, filename, files_S_DEV)
+    if r is .Again { return .Again }
+    let res = files_st_get(mut m, files_S_DEV, 1)
+    bios_ret(mut m, res)
+}
+
+priv fn files_dev_read_cd_plain(mut m: Machine) -> BiosStep {
+    let fcb = bios_arg(mut m, 0)
+    let dst = bios_arg(mut m, 1)
+    let len = bios_arg(mut m, 2)
+    let r = files_cd_read_run(mut m, fcb, dst, len, files_S_DEV)
+    if r is .Again { return .Again }
+    let res = files_st_get(mut m, files_S_DEV, 1)
+    bios_ret(mut m, res)
+}
+
+@overflow(wrap)
+priv fn files_dev_first_cd_plain(mut m: Machine) -> BiosStep {
+    let fcb = bios_arg(mut m, 0)
+    let filename = bios_arg(mut m, 1)
+    let entry = bios_arg(mut m, 2)
+    let st = files_S_DEV
+    if files_st_get(mut m, st, 0) == 0 {
+        files_st_set(mut m, st, 0, 1)
+        files_st_set(mut m, st, 2, 1)
+        files_st_set(mut m, st, 3, fcb)
+        files_st_set(mut m, st, 4, filename)
+        files_st_set(mut m, st, 5, entry)
+    }
+    if files_st_get(mut m, st, 2) == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, true)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            files_st_set(mut m, st, 0, 0)
+            return bios_ret(mut m, 0)
+        }
+        // build pattern from filename (no canonicalization, no version)
+        let ptr: u32 = 0
+        let c: u32 = '*'
+        let flen = files_guest_len(mut m, filename, 256)
+        let i: u32 = 0
+        let done = false
+        if flen > 0 {
+            while i < flen {
+                c = bios_r8(mut m, filename + i)
+                i += 1
+                if c == '*' { break }
+                if ptr == 127 {
+                    bios_w8(mut m, files_F_PAT, 0)
+                    files_st_set(mut m, st, 0, 0)
+                    return bios_ret(mut m, 0)
+                }
+                bios_w8(mut m, files_F_PAT + ptr, files_toupper(c))
+                ptr += 1
+                if c == 0 { done = true; break }
+            }
+        }
+        if !done && c == '*' {
+            while ptr < 20 {
+                bios_w8(mut m, files_F_PAT + ptr, '?')
+                ptr += 1
+            }
+        }
+        bios_w8(mut m, files_F_PAT + ptr, 0)
+        bios_w32(mut m, files_F_FOUND, 0)
+        files_cd_walk_init(mut m, files_F_PAT, 1)
+        files_st_set(mut m, st, 2, 2)
+    }
+    if files_st_get(mut m, st, 2) == 2 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        let entry = files_st_get(mut m, st, 5)
+        if bios_r32(mut m, files_F_WALK + 0) == 3 {
+            files_cd_fill_direntry(mut m, bios_r32(mut m, files_F_FOUND), entry)
+            files_st_set(mut m, st, 0, 0)
+            return bios_ret(mut m, entry)
+        }
+        files_st_set(mut m, st, 0, 0)
+        return bios_ret(mut m, 0)
+    }
+    files_st_set(mut m, st, 0, 0)
+    bios_ret(mut m, 0)
+}
+
+@overflow(wrap)
+priv fn files_dev_next_cd_plain(mut m: Machine) -> BiosStep {
+    let fcb = bios_arg(mut m, 0)
+    let entry = bios_arg(mut m, 1)
+    let st = files_S_DEV
+    if files_st_get(mut m, st, 0) == 0 {
+        files_st_set(mut m, st, 0, 1)
+        files_st_set(mut m, st, 2, 1)
+        files_st_set(mut m, st, 3, fcb)
+        files_st_set(mut m, st, 4, entry)
+    }
+    if files_st_get(mut m, st, 2) == 1 {
+        let r = files_cd_load_path(mut m, files_S_MISC, false)
+        if r is .Again { return .Again }
+        if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            files_st_set(mut m, st, 0, 0)
+            return bios_ret(mut m, 0)
+        }
+        let start = bios_r32(mut m, files_F_FOUND) + 1
+        files_cd_walk_init(mut m, files_F_PAT, start)
+        files_st_set(mut m, st, 2, 2)
+    }
+    if files_st_get(mut m, st, 2) == 2 {
+        let r = files_cd_walk_step(mut m)
+        if r is .Again { return .Again }
+        let entry = files_st_get(mut m, st, 4)
+        if bios_r32(mut m, files_F_WALK + 0) == 3 {
+            files_cd_fill_direntry(mut m, bios_r32(mut m, files_F_FOUND), entry)
+            files_st_set(mut m, st, 0, 0)
+            return bios_ret(mut m, entry)
+        }
+        files_st_set(mut m, st, 0, 0)
+        return bios_ret(mut m, 0)
+    }
+    files_st_set(mut m, st, 0, 0)
+    bios_ret(mut m, 0)
+}
+
+priv fn files_cd_status(mut m: Machine) -> u32 {
+    let st: u32 = if cd_loaded(m.cd) { 2 } else { 0 }
+    st | (if (bios_r32(mut m, files_F_ASYNC_MODE) & 0x10) != 0 { 8 } else { 0 })
+}
+
+priv fn files_clear_trap_states(mut m: Machine) {
+    let blocks: [u32; 19] = [files_S_OPEN, files_S_READ, files_S_WRITE, files_S_FIRST,
+        files_S_NEXT, files_S_CHDIR, files_S_PATH, files_S_RENAME, files_S_ADDDEL,
+        files_S_EXIT, files_S_CLOSE, files_S_LOADW, files_S_LOAD, files_S_LOADEXEC,
+        files_S_CD, files_S_CDINIT, files_S_MISC, files_S_IOABORT, files_S_C1B]
+    for b in blocks { bios_w32(mut m, b, 0) }
+    bios_w32(mut m, files_S_CDHAND, 0)
+    bios_w32(mut m, files_S_DEV, 0)
+    bios_w32(mut m, files_S_CDREAD, 0)
+}
+
+// ---- files_trap ----
+
+pub fn files_trap(mut m: Machine, id: u32) -> BiosStep {
+    if id == 0x5FE {
+        bios_ret(mut m, 0xFFFF_FFFF)
+        return .Done
+    }
+    // Driver traps (internal ids 0x500..).
+    if id >= 0x500 && id < 0x600 {
+        let slot = id - 0x500
+        // Map slot back by order in files_rom. Keep a simple table of slots:
+        // 0 open, 1 read, 2 write, 3 close, 4 ioctl, 5 exit, 6 getc, 7 putc,
+        // 8 cd, 9 format, 10 first, 11 next, 12 rename, 13 erase, 14 undelete,
+        // 15 AddDrv, 16 DelDrv, 17 testdevice, 18 ioabort, 19 LoadTest,
+        // 20 Load, 21 LoadExec, 22 initCD, 23 seek, 24 getstatus, 25 readsec,
+        // 26 setmode, 27 getlbn, 28 CdReadSector, 29 enqueue, 30 dequeue, 31 warm
+        if slot == 0 {
+            let st = files_S_OPEN
+            if files_st_get(mut m, st, 0) == 0 {
+                let path = bios_home(mut m, 0)
+                let mode = bios_home(mut m, 1)
+                let fcb = files_find_empty(mut m)
+                files_st_set(mut m, st, 0, 1)
+                if fcb == 0 {
+                    files_st_set(mut m, st, 2, 98)
+                } else {
+                    files_st_set(mut m, st, 2, 0)
+                    files_st_set(mut m, st, 3, fcb)
+                    files_st_set(mut m, st, 4, path)
+                    files_st_set(mut m, st, 5, mode)
+                }
+            }
+            if files_st_get(mut m, st, 2) == 98 {
+                let r = files_abort_oom(mut m)
+                if r is .Other { return .Done }
+                if r is .Again { return .Again }
+                files_st_set(mut m, st, 2, 99)
+                return files_call_abort_raw(mut m, 1)
+            }
+            if files_st_get(mut m, st, 2) == 99 {
+                files_set_psxerrno(mut m, 24)
+                files_st_set(mut m, st, 0, 0)
+                return bios_finish(mut m, 0xFFFF_FFFF)
+            }
+            let r = files_open_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 1 {
+            let st = bios_local(m, 0)
+            if m.cpu.r[17] == 0 {
+                let fd = bios_home(mut m, 0)
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 3, files_fcb(fd))
+                files_st_set(mut m, st, 4, bios_home(mut m, 1))
+                files_st_set(mut m, st, 5, bios_home(mut m, 2))
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 6, 0)
+                files_st_set(mut m, st, 7, 0)
+                m.cpu.r[17] = 1
+            }
+            let r = files_read_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 2 {
+            let st = bios_local(m, 0)
+            if m.cpu.r[17] == 0 {
+                let fd = bios_home(mut m, 0)
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 3, files_fcb(fd))
+                files_st_set(mut m, st, 4, bios_home(mut m, 1))
+                files_st_set(mut m, st, 5, bios_home(mut m, 2))
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 6, 0)
+                files_st_set(mut m, st, 7, 0)
+                m.cpu.r[17] = 1
+            }
+            let r = files_write_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 3 {
+            let fd = bios_home(mut m, 0)
+            let fcb = files_fcb(fd)
+            if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+                files_set_psxerrno(mut m, 9)
+                return bios_finish(mut m, 0xFFFF_FFFF)
+            }
+            if m.cpu.r[17] == 0 {
+                let dcb = bios_r32(mut m, fcb + 0x1C)
+                let kind = files_kind(mut m, dcb)
+                if kind == 3 {
+                    let ret = card_close(mut m, fcb)
+                    bios_w32(mut m, fcb + 0, 0)
+                    if ret != 0 {
+                        files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                        return bios_finish(mut m, 0xFFFF_FFFF)
+                    }
+                    return bios_finish(mut m, fd)
+                }
+                if kind == 0 {
+                    let cp = bios_r32(mut m, dcb + 0x1C)
+                    if cp != 0 {
+                        m.cpu.r[17] = 1
+                        bios_call(mut m, cp, fcb, 0)
+                        return .Done
+                    }
+                }
+                bios_w32(mut m, fcb + 0, 0)
+                return bios_finish(mut m, fd)
+            }
+            let ret = m.cpu.r[16]
+            bios_w32(mut m, fcb + 0, 0)
+            if ret != 0 {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                return bios_finish(mut m, 0xFFFF_FFFF)
+            }
+            return bios_finish(mut m, fd)
+        }
+        if slot == 4 {
+            let fd = bios_home(mut m, 0)
+            let cmd = bios_home(mut m, 1)
+            let arg = bios_home(mut m, 2)
+            let fcb = files_fcb(fd)
+            if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+                files_set_psxerrno(mut m, 9)
+                return bios_finish(mut m, 0xFFFF_FFFF)
+            }
+            if cmd == 0x6601 {
+                let flags = bios_r32(mut m, fcb + 0)
+                if arg == 0 { bios_w32(mut m, fcb + 0, flags & 0xFFFF_FFFB) } else { bios_w32(mut m, fcb + 0, flags | 4) }
+                return bios_finish(mut m, 1)
+            }
+            let dcb = bios_r32(mut m, fcb + 0x1C)
+            let kind = files_kind(mut m, dcb)
+            if m.cpu.r[17] == 0 {
+                if kind == 1 {
+                    let r = files_tty_ioctl(mut m, fcb, cmd, arg)
+                    if r.to_i32() < 0 {
+                        files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                        return bios_finish(mut m, 0)
+                    }
+                    return bios_finish(mut m, 1)
+                }
+                if kind != 0 {
+                    return bios_finish(mut m, 1)
+                }
+                let ip = bios_r32(mut m, dcb + 0x20)
+                if ip != 0 {
+                    m.cpu.r[17] = 1
+                    m.cpu.r[6] = arg
+                    bios_call(mut m, ip, fcb, cmd)
+                    return .Done
+                }
+                return bios_finish(mut m, 1)
+            }
+            let ret = m.cpu.r[16]
+            if ret.to_i32() < 0 {
+                files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
+                return bios_finish(mut m, 0)
+            }
+            return bios_finish(mut m, 1)
+        }
+        if slot == 5 {
+            // exit: close all files, reinstall stdio, call A(3A)
+            let st = files_S_EXIT
+            if files_st_get(mut m, st, 0) == 0 {
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 1, 0)
+                files_st_set(mut m, st, 2, 0)
+            }
+            let phase = files_st_get(mut m, st, 2)
+            if phase == 0 {
+                let i = files_st_get(mut m, st, 1)
+                while i < 16 {
+                    let fcb = files_F_FCB + i * 0x2C
+                    if bios_r32(mut m, fcb + 0) != 0 {
+                        let dcb = bios_r32(mut m, fcb + 0x1C)
+                        let kind = files_kind(mut m, dcb)
+                        if kind == 0 {
+                            let cp = bios_r32(mut m, dcb + 0x1C)
+                            files_st_set(mut m, st, 1, i)
+                            files_st_set(mut m, st, 2, 1)
+                            bios_call(mut m, cp, fcb, 0)
+                            return .Done
+                        }
+                        if kind == 3 { let _ = card_close(mut m, fcb) }
+                        bios_w32(mut m, fcb + 0, 0)
+                    }
+                    i += 1
+                    files_st_set(mut m, st, 1, i)
+                }
+                files_install_stdio(mut m, bios_r32(mut m, files_F_CACHED_TTY))
+                files_st_set(mut m, st, 2, 2)
+            }
+            if files_st_get(mut m, st, 2) == 1 {
+                let i = files_st_get(mut m, st, 1)
+                let fcb = files_F_FCB + i * 0x2C
+                bios_w32(mut m, fcb + 0, 0)
+                files_st_set(mut m, st, 1, i + 1)
+                files_st_set(mut m, st, 2, 0)
+                return .Again
+            }
+            if files_st_get(mut m, st, 2) == 2 {
+                let code = bios_home(mut m, 0)
+                files_st_set(mut m, st, 2, 3)
+                m.cpu.r[9] = 0x3A
+                bios_call(mut m, 0xA0, code, 0)
+                return .Done
+            }
+            files_st_set(mut m, st, 0, 0)
+            return bios_finish(mut m, 0)
+        }
+        if slot == 6 {
+            // getc(fd)
+            let st = bios_local(m, 0)
+            if m.cpu.r[17] == 0 {
+                let fd = bios_home(mut m, 0)
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 3, files_fcb(fd))
+                files_st_set(mut m, st, 4, files_S_TEMP)
+                files_st_set(mut m, st, 5, 1)
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 6, 0)
+                files_st_set(mut m, st, 7, 0)
+                m.cpu.r[17] = 1
+            }
+            let r = files_read_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            let ret = files_st_get(mut m, st, 1)
+            if ret.to_i32() < 1 { return bios_finish(mut m, 0xFFFF_FFFF) }
+            let c = bios_r8(mut m, files_S_TEMP)
+            let v: u32 = if c >= 0x80 { 0xFFFF_FF00 | c } else { c }
+            return bios_finish(mut m, v)
+        }
+        if slot == 7 {
+            // putc(char, fd)
+            let st = bios_local(m, 0)
+            if m.cpu.r[17] == 0 {
+                let c = bios_home(mut m, 0)
+                let fd = bios_home(mut m, 1)
+                bios_w8(mut m, files_S_TEMP, c & 0xFF)
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 3, files_fcb(fd))
+                files_st_set(mut m, st, 4, files_S_TEMP)
+                files_st_set(mut m, st, 5, 1)
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 6, 0)
+                files_st_set(mut m, st, 7, 0)
+                m.cpu.r[17] = 1
+            }
+            let r = files_write_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 8 {
+            let st = files_S_CHDIR
+            if files_st_get(mut m, st, 0) == 0 {
+                let path = bios_home(mut m, 0)
+                let fcb = files_find_empty(mut m)
+                files_st_set(mut m, st, 0, 1)
+                if fcb == 0 {
+                    files_st_set(mut m, st, 2, 98)
+                } else {
+                    files_st_set(mut m, st, 2, 0)
+                    files_st_set(mut m, st, 3, fcb)
+                    files_st_set(mut m, st, 4, path)
+                }
+            }
+            if files_st_get(mut m, st, 2) == 98 {
+                let r = files_abort_oom(mut m)
+                if r is .Other { return .Done }
+                if r is .Again { return .Again }
+                files_st_set(mut m, st, 2, 99)
+                return files_call_abort_raw(mut m, 1)
+            }
+            if files_st_get(mut m, st, 2) == 99 {
+                files_set_psxerrno(mut m, 24)
+                files_st_set(mut m, st, 0, 0)
+                return bios_finish(mut m, 0)
+            }
+            let r = files_path_run(mut m, st, 1)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 9 || slot == 13 || slot == 14 || slot == 17 {
+            // format/erase/undelete/testdevice share files_S_PATH
+            let st = files_S_PATH
+            let mode: u32 = if slot == 9 { 2 } else if slot == 13 { 3 } else if slot == 14 { 4 } else { 5 }
+            if files_st_get(mut m, st, 0) == 0 {
+                let path = bios_home(mut m, 0)
+                let fcb = files_find_empty(mut m)
+                files_st_set(mut m, st, 0, 1)
+                if fcb == 0 {
+                    files_st_set(mut m, st, 2, 98)
+                } else {
+                    files_st_set(mut m, st, 2, 0)
+                    files_st_set(mut m, st, 3, fcb)
+                    files_st_set(mut m, st, 4, path)
+                }
+            }
+            if files_st_get(mut m, st, 2) == 98 {
+                let r = files_abort_oom(mut m)
+                if r is .Other { return .Done }
+                if r is .Again { return .Again }
+                files_st_set(mut m, st, 2, 99)
+                return files_call_abort_raw(mut m, 1)
+            }
+            if files_st_get(mut m, st, 2) == 99 {
+                files_set_psxerrno(mut m, 24)
+                files_st_set(mut m, st, 0, 0)
+                return bios_finish(mut m, 0)
+            }
+            let r = files_path_run(mut m, st, mode)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 10 {
+            let st = files_S_FIRST
+            if files_st_get(mut m, st, 0) == 0 {
+                let path = bios_home(mut m, 0)
+                let entry = bios_home(mut m, 1)
+                let fcb = bios_r32(mut m, files_F_FIRST_FCB)
+                if fcb == 0 { fcb = files_find_empty(mut m) }
+                files_st_set(mut m, st, 0, 1)
+                if fcb == 0 {
+                    files_st_set(mut m, st, 2, 98)
+                } else {
+                    bios_w32(mut m, files_F_FIRST_FCB, fcb)
+                    files_st_set(mut m, st, 2, 0)
+                    files_st_set(mut m, st, 3, fcb)
+                    files_st_set(mut m, st, 4, path)
+                    files_st_set(mut m, st, 5, entry)
+                }
+            }
+            if files_st_get(mut m, st, 2) == 98 {
+                let r = files_abort_oom(mut m)
+                if r is .Other { return .Done }
+                if r is .Again { return .Again }
+                files_st_set(mut m, st, 2, 99)
+                return files_call_abort_raw(mut m, 1)
+            }
+            if files_st_get(mut m, st, 2) == 99 {
+                files_set_psxerrno(mut m, 24)
+                files_st_set(mut m, st, 0, 0)
+                return bios_finish(mut m, 0)
+            }
+            let r = files_first_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 11 {
+            let st = files_S_NEXT
+            if files_st_get(mut m, st, 0) == 0 {
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 3, bios_home(mut m, 0))
+            }
+            let r = files_next_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 12 {
+            let st = files_S_RENAME
+            if files_st_get(mut m, st, 0) == 0 {
+                let oldp = bios_home(mut m, 0)
+                let newp = bios_home(mut m, 1)
+                let fcb = files_find_empty(mut m)
+                files_st_set(mut m, st, 0, 1)
+                if fcb == 0 {
+                    files_st_set(mut m, st, 2, 98)
+                } else {
+                    files_st_set(mut m, st, 2, 0)
+                    files_st_set(mut m, st, 3, fcb)
+                    files_st_set(mut m, st, 4, oldp)
+                    files_st_set(mut m, st, 5, newp)
+                }
+            }
+            if files_st_get(mut m, st, 2) == 98 {
+                let r = files_abort_oom(mut m)
+                if r is .Other { return .Done }
+                if r is .Again { return .Again }
+                files_st_set(mut m, st, 2, 99)
+                return files_call_abort_raw(mut m, 1)
+            }
+            if files_st_get(mut m, st, 2) == 99 {
+                files_set_psxerrno(mut m, 24)
+                files_st_set(mut m, st, 0, 0)
+                return bios_finish(mut m, 0)
+            }
+            let r = files_rename_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 15 || slot == 16 {
+            let st = files_S_ADDDEL
+            if files_st_get(mut m, st, 0) == 0 {
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 3, bios_home(mut m, 0))
+                files_st_set(mut m, st, 4, if slot == 16 { 1 } else { 0 })
+            }
+            let r = files_adddel_run(mut m, st)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            return bios_finish(mut m, files_st_get(mut m, st, 1))
+        }
+        if slot == 18 {
+            // C19 ioabort(txt1,txt2)
+            let st = files_S_IOABORT
+            if files_st_get(mut m, st, 0) == 0 {
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 3, bios_home(mut m, 0))
+                files_st_set(mut m, st, 4, bios_home(mut m, 1))
+            }
+            if files_st_get(mut m, st, 2) == 0 {
+                files_st_set(mut m, st, 2, 1)
+            }
+            if files_st_get(mut m, st, 2) == 1 {
+                let r = files_abort_msg(mut m, files_st_get(mut m, st, 3), files_st_get(mut m, st, 4))
+                if r is .Other { return .Done }
+                if r is .Again { return .Again }
+                files_st_set(mut m, st, 2, 2)
+            }
+            if files_st_get(mut m, st, 2) == 2 {
+                files_st_set(mut m, st, 2, 3)
+                return files_call_abort_raw(mut m, 1)
+            }
+            files_st_set(mut m, st, 0, 0)
+            return bios_finish(mut m, 0)
+        }
+        if slot == 19 || slot == 20 {
+            let st = files_S_LOADW
+            if files_st_get(mut m, st, 0) == 0 {
+                let path = bios_home(mut m, 0)
+                let hdr = bios_home(mut m, 1)
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 3, path)
+                files_st_set(mut m, st, 4, hdr)
+                files_st_set(mut m, st, 5, if slot == 20 { 1 } else { 0 })
+            }
+            let r = files_load_run(mut m, files_st_get(mut m, st, 3), files_st_get(mut m, st, 4), files_st_get(mut m, st, 5), files_S_LOAD)
+            if r is .Again { return .Again }
+            if r is .Other { return .Done }
+            let ok = files_st_get(mut m, files_S_LOAD, 1)
+            files_st_set(mut m, st, 0, 0)
+            return bios_finish(mut m, ok)
+        }
+        if slot == 21 {
+            return files_loadexec_trap(mut m)
+        }
+        if slot == 22 {
+            let ph = m.cpu.r[17]
+            if ph == 0 {
+                bios_w32(mut m, files_F_IRQA0, 1)
+                bios_w32(mut m, files_F_IRQA1, 1)
+                bios_w32(mut m, files_F_CWD, 0)
+                m.cpu.r[17] = 1
+                ph = 1
+            }
+            if ph == 1 {
+                m.cpu.r[17] = 2
+                m.cpu.r[9] = 0xA2
+                bios_call(mut m, 0xA0, 0, 0)
+                return .Done
+            }
+            if ph >= 3 && ph <= 7 {
+                let idx = ph - 3
+                bios_w32(mut m, files_S_CDINIT + (8 + idx) * 4, m.cpu.r[16])
+            }
+            if ph >= 2 && ph <= 6 {
+                let idx = ph - 2
+                let spec: u32 = if idx == 0 { 0x10 } else if idx == 1 { 0x20 } else if idx == 2 { 0x40 } else if idx == 3 { 0x80 } else { 0x8000 }
+                m.cpu.r[17] = ph + 1
+                m.cpu.r[9] = 8
+                m.cpu.r[6] = 0x2000
+                m.cpu.r[7] = 0
+                bios_call(mut m, 0xB0, 0xF000_0003, spec)
+                return .Done
+            }
+            if ph >= 7 && ph <= 11 {
+                let idx = ph - 7
+                let h = bios_r32(mut m, files_S_CDINIT + (8 + idx) * 4)
+                m.cpu.r[17] = ph + 1
+                m.cpu.r[9] = 0x0C
+                bios_call(mut m, 0xB0, h, 0)
+                return .Done
+            }
+            if ph == 12 {
+                let r = files_cd_load_path(mut m, files_S_MISC, true)
+                if r is .Again { return .Again }
+                let ok = files_st_get(mut m, files_S_MISC, 1)
+                return bios_finish(mut m, ok)
+            }
+            return bios_finish(mut m, 0)
+        }
+        if slot >= 23 && slot <= 28 {
+            return files_cd_api_trap(mut m, slot)
+        }
+        if slot == 29 || slot == 30 {
+            let ph = m.cpu.r[17]
+            if slot == 29 && ph == 0 {
+                let a90 = bios_r32(mut m, 0x200 + 0x90 * 4)
+                let a91 = bios_r32(mut m, 0x200 + 0x91 * 4)
+                let a92 = bios_r32(mut m, 0x200 + 0x92 * 4)
+                let a93 = bios_r32(mut m, 0x200 + 0x93 * 4)
+                bios_w32(mut m, files_S_CDEV + 0x00, 0)
+                bios_w32(mut m, files_S_CDEV + 0x04, a92)
+                bios_w32(mut m, files_S_CDEV + 0x08, a90)
+                bios_w32(mut m, files_S_CDEV + 0x0C, 0)
+                bios_w32(mut m, files_S_CDEV + 0x10, 0)
+                bios_w32(mut m, files_S_CDEV + 0x14, a93)
+                bios_w32(mut m, files_S_CDEV + 0x18, a91)
+                bios_w32(mut m, files_S_CDEV + 0x1C, 0)
+            }
+            if ph < 2 {
+                m.cpu.r[17] = ph + 1
+                m.cpu.r[9] = if slot == 29 { 2 } else { 3 }
+                bios_call(mut m, 0xC0, 0, files_S_CDEV + ph * 0x10)
+                return .Done
+            }
+            return bios_finish(mut m, 0)
+        }
+        if slot == 31 {
+            // A(A0) warm boot
+            if m.cpu.r[17] == 0 {
+                files_reset_warm(mut m)
+                files_setup_io(mut m, 0)
+                bios_w32(mut m, files_F_BOOT + files_B_WARM, 1)
+                bios_w32(mut m, files_F_BOOT + files_B_PHASE, 0)
+                m.cpu.r[17] = 1
+            }
+            let r = files_boot_step(mut m)
+            if r is .Again { return .Again }
+            return .Done
+        }
+        if slot == 32 {
+            let st = files_S_C1B
+            if files_st_get(mut m, st, 0) == 0 {
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 2, 0)
+                files_st_set(mut m, st, 3, bios_home(mut m, 0))
+            }
+            if files_st_get(mut m, st, 2) == 0 {
+                let dcb = files_find_dcb(mut m, files_F_STR_TTY)
+                if dcb != 0 {
+                    let dep = bios_r32(mut m, dcb + 0x48)
+                    let kind = files_kind(mut m, dcb)
+                    if kind == 0 && dep != 0 {
+                        files_st_set(mut m, st, 2, 1)
+                        files_st_set(mut m, st, 4, dcb)
+                        bios_call(mut m, dep, 0, 0)
+                        return .Done
+                    }
+                    bios_w32(mut m, dcb, 0)
+                }
+                files_st_set(mut m, st, 2, 2)
+            }
+            if files_st_get(mut m, st, 2) == 1 {
+                let dcb = files_st_get(mut m, st, 4)
+                bios_w32(mut m, dcb, 0)
+                files_st_set(mut m, st, 2, 2)
+            }
+            if files_st_get(mut m, st, 2) == 2 {
+                let tf = files_st_get(mut m, st, 3)
+                if tf == 0 { let _ = files_add_tty(mut m, 0) } else if tf == 1 { let _ = files_add_tty(mut m, 1) }
+                if tf == 0 || tf == 1 { files_reopen_stdio(mut m) }
+                files_st_set(mut m, st, 0, 0)
+                return bios_finish(mut m, 0)
+            }
+            files_st_set(mut m, st, 0, 0)
+            return bios_finish(mut m, 0)
+        }
+        if slot == 33 {
+            let step = m.cpu.r[17]
+            while step < 5 {
+                let h = bios_r32(mut m, files_S_CDINIT + (8 + step) * 4)
+                if h != 0 {
+                    m.cpu.r[17] = step + 1
+                    m.cpu.r[9] = 9
+                    bios_call(mut m, 0xB0, h, 0)
+                    return .Done
+                }
+                step += 1
+            }
+            if step == 5 {
+                m.cpu.r[17] = 6
+                m.cpu.r[9] = 0xA3
+                bios_call(mut m, 0xA0, 0, 0)
+                return .Done
+            }
+            return bios_finish(mut m, 0)
+        }
+        return .Other
+    }
+    // Plain traps
+    if id < 0x300 {
+        let table = id >> 8
+        let n = id & 0xFF
+        if table == 0 {
+        if n == 0x5A {
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if n == 0x5B {
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if n == 0x5C {
+            let fcb = bios_arg(mut m, 0)
+            bios_ret(mut m, files_tty_open(mut m, fcb))
+            return .Done
+        }
+        if n == 0x5D {
+            let fcb = bios_arg(mut m, 0)
+            let act = bios_arg(mut m, 1)
+            bios_ret(mut m, files_tty_action(mut m, fcb, act))
+            return .Done
+        }
+        if n == 0x5E {
+            let fcb = bios_arg(mut m, 0)
+            let cmd = bios_arg(mut m, 1)
+            let arg = bios_arg(mut m, 2)
+            bios_ret(mut m, files_tty_ioctl(mut m, fcb, cmd, arg))
+            return .Done
+        }
+        if n == 0x5F {
+            return files_dev_open_cd_plain(mut m)
+        }
+        if n == 0x60 {
+            return files_dev_read_cd_plain(mut m)
+        }
+        if n == 0x61 {
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if n == 0x62 {
+            return files_dev_first_cd_plain(mut m)
+        }
+        if n == 0x63 {
+            return files_dev_next_cd_plain(mut m)
+        }
+        if n == 0x64 {
+            let fcb = bios_arg(mut m, 0)
+            let name = bios_arg(mut m, 1)
+            let st = files_S_DEV
+            if files_st_get(mut m, st, 0) == 0 {
+                files_st_set(mut m, st, 0, 1)
+                files_st_set(mut m, st, 2, 1)
+                files_st_set(mut m, st, 3, fcb)
+                files_st_set(mut m, st, 4, name)
+            }
+            if files_st_get(mut m, st, 2) == 1 {
+                let n: u32 = 0
+                while n < 127 {
+                    let c = bios_r8(mut m, name + n)
+                    if c == 0 { break }
+                    bios_w8(mut m, files_F_CWD + n, files_toupper(c))
+                    n += 1
+                }
+                bios_w8(mut m, files_F_CWD + n, 0)
+                let r = files_cd_load_path(mut m, files_S_MISC, true)
+                if r is .Again { return .Again }
+                files_st_set(mut m, st, 0, 0)
+                bios_ret(mut m, files_st_get(mut m, files_S_MISC, 1))
+                return .Done
+            }
+            files_st_set(mut m, st, 0, 0)
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if n == 0x65 {
+            let fcb = bios_arg(mut m, 0)
+            let path = bios_arg(mut m, 1)
+            let mode = bios_arg(mut m, 2)
+            let v = files_bu_path(mut m, fcb, path)
+            bios_ret(mut m, card_open(mut m, fcb, v.view_of(), mode))
+            return .Done
+        }
+        if n == 0x66 {
+            let fcb = bios_arg(mut m, 0)
+            bios_ret(mut m, card_read(mut m, fcb, bios_arg(mut m, 1), bios_arg(mut m, 2)))
+            return .Done
+        }
+        if n == 0x67 {
+            let fcb = bios_arg(mut m, 0)
+            bios_ret(mut m, card_write(mut m, fcb, bios_arg(mut m, 1), bios_arg(mut m, 2)))
+            return .Done
+        }
+        if n == 0x68 {
+            bios_ret(mut m, card_close(mut m, bios_arg(mut m, 0)))
+            return .Done
+        }
+        if n == 0x69 {
+            let fcb = bios_arg(mut m, 0)
+            let path = bios_arg(mut m, 1)
+            let entry = bios_arg(mut m, 2)
+            let v = files_bu_path(mut m, fcb, path)
+            bios_ret(mut m, card_first(mut m, fcb, v.view_of(), entry))
+            return .Done
+        }
+        if n == 0x6A {
+            let fcb = bios_arg(mut m, 0)
+            bios_ret(mut m, card_next(mut m, fcb, bios_arg(mut m, 1)))
+            return .Done
+        }
+        if n == 0x6B {
+            let fcb = bios_arg(mut m, 0)
+            let path = bios_arg(mut m, 1)
+            let v = files_bu_path(mut m, fcb, path)
+            bios_ret(mut m, card_erase(mut m, v.view_of()))
+            return .Done
+        }
+        if n == 0x6C {
+            let fcb = bios_arg(mut m, 0)
+            let path = bios_arg(mut m, 1)
+            let v = files_bu_path(mut m, fcb, path)
+            bios_ret(mut m, card_undelete(mut m, v.view_of()))
+            return .Done
+        }
+        if n == 0x6D {
+            let fcb = bios_arg(mut m, 0)
+            let v = files_bu_path(mut m, fcb, 0)
+            bios_ret(mut m, card_format(mut m, v.view_of()))
+            return .Done
+        }
+        if n == 0x6E {
+            let fcb1 = bios_arg(mut m, 0)
+            let path = bios_arg(mut m, 1)
+            let to = bios_arg(mut m, 3)
+            let v1 = files_bu_path(mut m, fcb1, path)
+            let v2 = files_bu_path(mut m, fcb1, to)
+            bios_ret(mut m, card_rename(mut m, v1.view_of(), v2.view_of()))
+            return .Done
+        }
+        if n == 0x6F {
+            bios_w32(mut m, bios_arg(mut m, 0) + 0x18, 0)
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        }
+        if table == 0 && n == 0x01 {
+            let fd = bios_arg(mut m, 0)
+            let off = bios_arg(mut m, 1)
+            let whence = bios_arg(mut m, 2)
+            let fcb = files_fcb(fd)
+            if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+                files_set_psxerrno(mut m, 9)
+                bios_ret(mut m, 0xFFFF_FFFF)
+                return .Done
+            }
+            if whence == 0 {
+                bios_w32(mut m, fcb + 0x10, off)
+            } else if whence == 1 {
+                bios_w32(mut m, fcb + 0x10, bios_r32(mut m, fcb + 0x10) + off)
+            } else if whence == 2 {
+            } else {
+                bios_w32(mut m, fcb + 0x18, 22)
+                files_set_psxerrno(mut m, 22)
+                bios_ret(mut m, 0xFFFF_FFFF)
+                return .Done
+            }
+            bios_ret(mut m, bios_r32(mut m, fcb + 0x10))
+            return .Done
+        }
+        if table == 1 && n == 0x33 {
+            let fd = bios_arg(mut m, 0)
+            let off = bios_arg(mut m, 1)
+            let whence = bios_arg(mut m, 2)
+            let fcb = files_fcb(fd)
+            if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+                files_set_psxerrno(mut m, 9)
+                bios_ret(mut m, 0xFFFF_FFFF)
+                return .Done
+            }
+            if whence == 0 {
+                bios_w32(mut m, fcb + 0x10, off)
+            } else if whence == 1 {
+                bios_w32(mut m, fcb + 0x10, bios_r32(mut m, fcb + 0x10) + off)
+            } else if whence == 2 {
+            } else {
+                bios_w32(mut m, fcb + 0x18, 22)
+                files_set_psxerrno(mut m, 22)
+                bios_ret(mut m, 0xFFFF_FFFF)
+                return .Done
+            }
+            bios_ret(mut m, bios_r32(mut m, fcb + 0x10))
+            return .Done
+        }
+        if (table == 0 && n == 0x07) || (table == 1 && n == 0x39) {
+            let fd = bios_arg(mut m, 0)
+            let fcb = files_fcb(fd)
+            if fcb == 0 { bios_ret(mut m, 0); return .Done }
+            let dcb = bios_r32(mut m, fcb + 0x1C)
+            if dcb == 0 { bios_ret(mut m, 0); return .Done }
+            bios_ret(mut m, if (bios_r32(mut m, dcb + 4) & 2) != 0 { 1 } else { 0 })
+            return .Done
+        }
+        if table == 1 && n == 0x49 {
+            let i: u32 = 0
+            while i < 10 {
+                let dcb = files_F_DCB + i * 0x50
+                let np = bios_r32(mut m, dcb)
+                if np != 0 {
+                    bios_putc(mut m, 9)
+                    files_log_cstr(mut m, np)
+                    bios_putc(mut m, 58)
+                    bios_putc(mut m, 9)
+                    files_log_cstr(mut m, bios_r32(mut m, dcb + 0x0C))
+                    bios_putc(mut m, 10)
+                }
+                i += 1
+            }
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 1 && n == 0x54 {
+            bios_ret(mut m, files_psxerrno(mut m))
+            return .Done
+        }
+        if table == 1 && n == 0x55 {
+            let fd = bios_arg(mut m, 0)
+            let fcb = files_fcb(fd)
+            if fcb == 0 || bios_r32(mut m, fcb + 0) == 0 {
+                files_set_psxerrno(mut m, 9)
+                bios_ret(mut m, 0xFFFF_FFFF)
+                return .Done
+            }
+            bios_ret(mut m, bios_r32(mut m, fcb + 0x18))
+            return .Done
+        }
+        if table == 2 && n == 0x12 {
+            let ttyflag = bios_arg(mut m, 0)
+            files_setup_io(mut m, ttyflag)
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 2 && n == 0x13 {
+            files_reopen_stdio(mut m)
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 2 && n == 0x1C {
+            let i: u32 = 0
+            while i < 10 {
+                let src = bios_r32(mut m, 0x874 + (0x32 + i) * 4)
+                bios_w32(mut m, 0x200 + i * 4, src)
+                i += 1
+            }
+            i = 0
+            while i < 4 {
+                let src = bios_r32(mut m, 0x874 + (0x3C + i) * 4)
+                bios_w32(mut m, 0x200 + (0x3B + i) * 4, src)
+                i += 1
+            }
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 0 && n == 0x53 {
+            let src = bios_arg(mut m, 0)
+            let i: u32 = 0
+            while i < 12 {
+                bios_w32(mut m, files_F_IOABORT + i * 4, bios_r32(mut m, src + i * 4))
+                i += 1
+            }
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 0 && n == 0xB2 {
+            let param = bios_arg(mut m, 0)
+            let ra = bios_r32(mut m, files_F_IOABORT + 0)
+            let sp = bios_r32(mut m, files_F_IOABORT + 4)
+            let fp = bios_r32(mut m, files_F_IOABORT + 8)
+            files_clear_trap_states(mut m)
+            let i: u32 = 0
+            while i < 8 {
+                m.cpu.r[16 + i] = bios_r32(mut m, files_F_IOABORT + 12 + i * 4)
+                i += 1
+            }
+            m.cpu.r[28] = bios_r32(mut m, files_F_IOABORT + 0x2C)
+            m.cpu.r[29] = sp
+            m.cpu.r[30] = fp
+            m.cpu.r[31] = ra
+            m.cpu.r[2] = param
+            m.cpu.pc = ra
+            m.cpu.npc = ra + 4
+            m.cpu.in_delay = false
+            m.cpu.load_reg = 0
+            m.cpu.new_load_reg = 0
+            return .Done
+        }
+        if table == 0 && n == 0xA6 {
+            bios_ret(mut m, files_cd_status(mut m))
+            return .Done
+        }
+        if table == 0 && n == 0x94 {
+            let d1 = bios_arg(mut m, 0)
+            let d2 = bios_arg(mut m, 1)
+            bios_w8(mut m, d1, bios_r32(mut m, files_F_CDERR1))
+            bios_w8(mut m, d2, bios_r32(mut m, files_F_CDERR2))
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 0 && n == 0x95 {
+            bios_w32(mut m, files_F_IRQA0, 1)
+            bios_w32(mut m, files_F_IRQA1, 1)
+            bios_ret(mut m, 1)
+            return .Done
+        }
+        if table == 0 && n == 0x9E {
+            let ty = bios_arg(mut m, 0)
+            let flag = bios_arg(mut m, 1)
+            if ty == 0 {
+                let old = bios_r32(mut m, files_F_IRQA0)
+                bios_w32(mut m, files_F_IRQA0, flag)
+                bios_ret(mut m, old)
+                return .Done
+            }
+            if ty == 1 {
+                let old = bios_r32(mut m, files_F_IRQA1)
+                bios_w32(mut m, files_F_IRQA1, flag)
+                bios_ret(mut m, old)
+                return .Done
+            }
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 0 && (n == 0x90 || n == 0x91 || n == 0x92 || n == 0x93) {
+            bios_ret(mut m, 0)
+            return .Done
+        }
+        if table == 0 && (n == 0x96 || n == 0x97 || n == 0x98 || n == 0x99) {
+            let r: u32 = if n == 0x96 { files_add_cdrom(mut m) } else if n == 0x97 { files_add_bu(mut m) } else if n == 0x98 { files_add_tty(mut m, 1) } else { files_add_tty(mut m, 0) }
+            bios_ret(mut m, r)
+            return .Done
+        }
+    }
+    .Other
+}
+
+priv fn files_cd_deliver(mut m: Machine, spec: u32) -> BiosStep {
+    m.cpu.r[9] = 7
+    bios_call(mut m, 0xB0, 0xF000_0003, spec)
+}
+
+@overflow(wrap)
+priv fn files_cd_api_trap(mut m: Machine, slot: u32) -> BiosStep {
+    if slot == 23 {
+        if m.cpu.r[17] == 0 {
+            let src = bios_home(mut m, 0)
+            let mm = bios_r8(mut m, src)
+            let ss = bios_r8(mut m, src + 1)
+            let ff = bios_r8(mut m, src + 2)
+            if !cd_loaded(m.cd) || !disc_is_bcd(mm.to_u8()) || !disc_is_bcd(ss.to_u8()) || !disc_is_bcd(ff.to_u8()) {
+                return bios_finish(mut m, 0)
+            }
+            let lba = disc_lba_from_bcd(mm.to_u8(), ss.to_u8(), ff.to_u8())
+            if lba < 0 { return bios_finish(mut m, 0) }
+            bios_w32(mut m, files_F_ASYNC_LBA, lba.to_u32())
+            bios_w32(mut m, bios_local(m, 7), 1)
+            m.cpu.r[17] = 1
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 1 {
+            bios_w32(mut m, bios_local(m, 7), 2)
+            return files_cd_deliver(mut m, 0x20)
+        }
+        return bios_finish(mut m, 1)
+    }
+    if slot == 24 {
+        if m.cpu.r[17] == 0 {
+            bios_w8(mut m, bios_home(mut m, 0), files_cd_status(mut m))
+            bios_w32(mut m, bios_local(m, 7), 1)
+            m.cpu.r[17] = 1
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 1 {
+            bios_w32(mut m, bios_local(m, 7), 2)
+            return files_cd_deliver(mut m, 0x20)
+        }
+        return bios_finish(mut m, 1)
+    }
+    if slot == 26 {
+        if m.cpu.r[17] == 0 {
+            bios_w32(mut m, files_F_ASYNC_MODE, bios_home(mut m, 0) & 0xFF)
+            bios_w32(mut m, bios_local(m, 7), 1)
+            m.cpu.r[17] = 1
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 1 {
+            bios_w32(mut m, bios_local(m, 7), 2)
+            return files_cd_deliver(mut m, 0x20)
+        }
+        return bios_finish(mut m, 1)
+    }
+    if slot == 25 {
+        if m.cpu.r[17] == 0 {
+            let count = bios_home(mut m, 0)
+            let dst = bios_home(mut m, 1)
+            let mode = bios_home(mut m, 2)
+            if count == 0 || count.to_i32() < 0 || !cd_loaded(m.cd) {
+                return bios_finish(mut m, 0)
+            }
+            bios_w32(mut m, files_F_ASYNC_MODE, mode & 0xFF)
+            bios_w32(mut m, bios_local(m, 0), count)
+            bios_w32(mut m, bios_local(m, 1), dst)
+            bios_w32(mut m, bios_local(m, 2), mode)
+            bios_w32(mut m, bios_local(m, 3), 0)
+            bios_w32(mut m, bios_local(m, 7), 1)
+            m.cpu.r[17] = 1
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 1 {
+            let count = bios_r32(mut m, bios_local(m, 0))
+            let dst = bios_r32(mut m, bios_local(m, 1))
+            let mode = bios_r32(mut m, bios_local(m, 2))
+            let idx = bios_r32(mut m, bios_local(m, 3))
+            let stride: u32 = if (mode & 0x20) != 0 { if (mode & 0x10) != 0 { 0x918 } else { 0x924 } } else if (mode & 0x10) != 0 { 0x918 } else { 0x800 }
+            let lead = cd_disc(m.cd).leadout_lba
+            while idx < count {
+                let lba64 = (bios_r32(mut m, files_F_ASYNC_LBA) + idx).to_u64()
+                if lba64 < 150 || lba64 >= lead.to_u64() {
+                    bios_w32(mut m, files_F_CDERR1, files_cd_status(mut m))
+                    bios_w32(mut m, files_F_CDERR2, 0x20)
+                    return bios_finish(mut m, 0)
+                }
+                let lba = lba64.to_i32()
+                if !bios_sector(mut m, lba) {
+                    bios_w32(mut m, bios_local(m, 3), idx)
+                    return .Again
+                }
+                let raw = files_sector_copy(mut m, lba)
+                let base = dst + idx * stride
+                let i: u32 = 0
+                if (mode & 0x20) != 0 {
+                    let off: u64 = 12
+                    while i < stride {
+                        bios_w8(mut m, base + i, raw[off + i.to_u64()].to_u32())
+                        i += 1
+                    }
+                } else {
+                    let off = files_sector_off(raw.view_of())
+                    while i < 2048 {
+                        bios_w8(mut m, base + i, raw[off + i.to_u64()].to_u32())
+                        i += 1
+                    }
+                    if (mode & 0x10) != 0 {
+                        let last = raw[off + 2040].to_u32()
+                        while i < 0x918 {
+                            bios_w8(mut m, base + i, last)
+                            i += 1
+                        }
+                    }
+                }
+                idx += 1
+                bios_w32(mut m, bios_local(m, 3), idx)
+            }
+            bios_w32(mut m, files_F_ASYNC_LBA, bios_r32(mut m, files_F_ASYNC_LBA) + count)
+            bios_w32(mut m, bios_local(m, 7), 2)
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 2 {
+            bios_w32(mut m, bios_local(m, 7), 3)
+            return files_cd_deliver(mut m, 0x40)
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 3 {
+            bios_w32(mut m, bios_local(m, 7), 4)
+            return files_cd_deliver(mut m, 0x80)
+        }
+        return bios_finish(mut m, 1)
+    }
+    if slot == 27 {
+        if m.cpu.r[17] == 0 {
+            let path = bios_home(mut m, 0)
+            let fcb = files_find_empty(mut m)
+            if fcb == 0 { return bios_finish(mut m, 0xFFFF_FFFF) }
+            bios_w32(mut m, bios_local(m, 0), path)
+            bios_w32(mut m, bios_local(m, 1), fcb)
+            bios_w32(mut m, bios_local(m, 7), 1)
+            m.cpu.r[17] = 1
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 1 {
+            let path = bios_r32(mut m, bios_local(m, 0))
+            let id_out = files_S_TEMP + 0x10
+            let rest_out = files_S_TEMP + 0x14
+            let dcb = files_split(mut m, path, id_out, rest_out)
+            if dcb == 0 || files_kind(mut m, dcb) != 2 {
+                return bios_finish(mut m, 0xFFFF_FFFF)
+            }
+            let filename = bios_r32(mut m, rest_out)
+            if files_cd_canon(mut m, filename) == 0xFFFF_FFFF {
+                return bios_finish(mut m, 0xFFFF_FFFF)
+            }
+            let r = files_cd_load_path(mut m, files_S_MISC, false)
+            if r is .Again { return .Again }
+            if files_st_get(mut m, files_S_MISC, 1) == 0 {
+                return bios_finish(mut m, 0xFFFF_FFFF)
+            }
+            files_cd_walk_init(mut m, files_F_CANON, 0)
+            bios_w32(mut m, bios_local(m, 7), 2)
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 2 {
+            let r = files_cd_walk_step(mut m)
+            if r is .Again { return .Again }
+            let res: u32 = if bios_r32(mut m, files_F_WALK + 0) == 3 { bios_r32(mut m, files_dir_entry(bios_r32(mut m, files_F_FOUND)) + 0) } else { 0xFFFF_FFFF }
+            return bios_finish(mut m, res)
+        }
+        return bios_finish(mut m, 0xFFFF_FFFF)
+    }
+    if slot == 28 {
+        if m.cpu.r[17] == 0 {
+            let count = bios_home(mut m, 0)
+            let sector = bios_home(mut m, 1)
+            let buf = bios_home(mut m, 2)
+            if count == 0 || count.to_i32() < 0 || !cd_loaded(m.cd) {
+                bios_w32(mut m, files_F_CDERR1, files_cd_status(mut m))
+                bios_w32(mut m, files_F_CDERR2, 0x0C)
+                bios_w32(mut m, bios_local(m, 7), 9)
+                m.cpu.r[17] = 1
+            } else {
+                bios_w32(mut m, bios_local(m, 0), count)
+                bios_w32(mut m, bios_local(m, 1), sector)
+                bios_w32(mut m, bios_local(m, 2), buf)
+                bios_w32(mut m, bios_local(m, 3), 0)
+                bios_w32(mut m, bios_local(m, 7), 1)
+                m.cpu.r[17] = 1
+            }
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 1 {
+            let count = bios_r32(mut m, bios_local(m, 0))
+            let sector = bios_r32(mut m, bios_local(m, 1))
+            let buf = bios_r32(mut m, bios_local(m, 2))
+            let idx = bios_r32(mut m, bios_local(m, 3))
+            while idx < count {
+                let logical = sector + idx
+                if !files_cd_valid_lba(mut m, logical) {
+                    bios_w32(mut m, files_F_CDERR1, files_cd_status(mut m))
+                    bios_w32(mut m, files_F_CDERR2, 0x0C)
+                    bios_w32(mut m, bios_local(m, 7), 9)
+                    break
+                }
+                let lba = (logical.to_u64() + 150).to_i32()
+                if !bios_sector(mut m, lba) {
+                    bios_w32(mut m, bios_local(m, 3), idx)
+                    return .Again
+                }
+                let raw = files_sector_copy(mut m, lba)
+                let off = files_sector_off(raw.view_of())
+                let base = buf + idx * 0x800
+                let w: u32 = 0
+                while w < 512 {
+                    let p = off + w.to_u64() * 4
+                    let v = raw[p].to_u32() | (raw[p + 1].to_u32() << 8) | (raw[p + 2].to_u32() << 16) | (raw[p + 3].to_u32() << 24)
+                    bios_w32(mut m, base + w * 4, v)
+                    w += 1
+                }
+                idx += 1
+                bios_w32(mut m, bios_local(m, 3), idx)
+            }
+            if bios_r32(mut m, bios_local(m, 7)) == 1 {
+                bios_w32(mut m, bios_local(m, 7), 2)
+            }
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 2 {
+            return bios_finish(mut m, bios_r32(mut m, bios_local(m, 0)))
+        }
+        if bios_r32(mut m, bios_local(m, 7)) == 9 {
+            bios_w32(mut m, bios_local(m, 7), 10)
+            m.cpu.r[9] = 0xA1
+            bios_call(mut m, 0xA0, 0x44, 0x0C)
+            return .Done
+        }
+        return bios_finish(mut m, 0xFFFF_FFFF)
+    }
+    .Other
+}
+
+
+// LoadExec state lives in this driver frame's locals:
+// local 0 stackbase, 1 stackoffset, 2 savedStart, 3 savedSize, 4 phase.
+@overflow(wrap)
+priv fn files_loadexec_trap(mut m: Machine) -> BiosStep {
+    if m.cpu.r[17] == 0 {
+        let src = bios_home(mut m, 0)
+        bios_w32(mut m, bios_local(m, 0), bios_home(mut m, 1))
+        bios_w32(mut m, bios_local(m, 1), bios_home(mut m, 2))
+        let n: u32 = 0
+        let i: u32 = 0
+        let semi = false
+        while n < 62 {
+            let c = bios_r8(mut m, src + i)
+            if c == 0 || c == ':' { break }
+            bios_w8(mut m, files_F_LE_NAME + n, c)
+            if c == ';' { semi = true }
+            n += 1
+            i += 1
+        }
+        while n < 62 {
+            let c = bios_r8(mut m, src + i)
+            if c == 0 { break }
+            let u = files_toupper(c)
+            if u == ';' { semi = true }
+            bios_w8(mut m, files_F_LE_NAME + n, u)
+            n += 1
+            i += 1
+        }
+        if !semi && n + 2 < 64 {
+            bios_w8(mut m, files_F_LE_NAME + n, ';')
+            bios_w8(mut m, files_F_LE_NAME + n + 1, '1')
+            n += 2
+        }
+        bios_w8(mut m, files_F_LE_NAME + n, 0)
+        bios_w32(mut m, bios_local(m, 2), bios_r32(mut m, files_F_BOOT_HDR + 0x20))
+        bios_w32(mut m, bios_local(m, 3), bios_r32(mut m, files_F_BOOT_HDR + 0x24))
+        bios_w32(mut m, bios_local(m, 4), 1)
+        m.cpu.r[17] = 1
+        m.cpu.sr = m.cpu.sr | 0x405
+    }
+    let ph = bios_r32(mut m, bios_local(m, 4))
+    if ph == 1 {
+        let r = files_load_run(mut m, files_F_LE_NAME, files_F_BOOT_HDR, 1, files_S_LOAD)
+        if r is .Again { return .Again }
+        if r is .Other { return .Done }
+        if files_st_get(mut m, files_S_LOAD, 1) != 0 {
+            bios_w32(mut m, files_F_BOOT_HDR + 0x20, bios_r32(mut m, bios_local(m, 0)))
+            bios_w32(mut m, files_F_BOOT_HDR + 0x24, bios_r32(mut m, bios_local(m, 1)))
+            bios_w32(mut m, bios_local(m, 4), 2)
+            m.cpu.sr = m.cpu.sr | 0x405
+            m.cpu.r[9] = 0x43
+            m.cpu.r[6] = 0
+            bios_call(mut m, 0xA0, files_F_BOOT_HDR, 1)
+            return .Done
+        }
+        bios_log(mut m, "No EXE-file !\n")
+        bios_w32(mut m, bios_local(m, 4), 3)
+    }
+    if bios_r32(mut m, bios_local(m, 4)) == 2 {
+        bios_w32(mut m, bios_local(m, 4), 3)
+    }
+    if bios_r32(mut m, bios_local(m, 4)) == 3 {
+        bios_log(mut m, "Execute the boot file ")
+        files_log_cstr(mut m, files_F_BINPATH)
+        bios_log(mut m, ".\n")
+        bios_w32(mut m, bios_local(m, 4), 4)
+        m.cpu.sr = m.cpu.sr | 0x405
+    }
+    if bios_r32(mut m, bios_local(m, 4)) == 4 {
+        let r = files_load_run(mut m, files_F_BINPATH, files_F_BOOT_HDR, 1, files_S_LOAD)
+        if r is .Again { return .Again }
+        if r is .Other { return .Done }
+        if files_st_get(mut m, files_S_LOAD, 1) != 0 {
+            bios_w32(mut m, files_F_BOOT_HDR + 0x20, bios_r32(mut m, bios_local(m, 2)))
+            bios_w32(mut m, files_F_BOOT_HDR + 0x24, bios_r32(mut m, bios_local(m, 3)))
+            bios_w32(mut m, bios_local(m, 4), 5)
+            m.cpu.sr = m.cpu.sr | 0x405
+            m.cpu.r[9] = 0x43
+            m.cpu.r[6] = 0
+            bios_call(mut m, 0xA0, files_F_BOOT_HDR, 1)
+            return .Done
+        }
+        bios_log(mut m, "No boot file !\n")
+        bios_w32(mut m, bios_local(m, 4), 6)
+    }
+    if bios_r32(mut m, bios_local(m, 4)) == 5 || bios_r32(mut m, bios_local(m, 4)) == 6 {
+        m.cpu.pc = files_F_HANG
+        m.cpu.npc = files_F_HANG + 4
+        m.cpu.in_delay = false
+        m.cpu.load_reg = 0
+        m.cpu.new_load_reg = 0
+        return .Done
+    }
+    bios_finish(mut m, 0)
+}
