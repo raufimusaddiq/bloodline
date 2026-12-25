@@ -884,3 +884,21 @@ test "bios pads start stop autoack and skip flag" {
     assert pads_t_log_count(mut m, log_d) == 1
     assert pads_t_log_spec(mut m, log_d, 0) == 0x2000
 }
+
+test "bios pads honour the patches games make" {
+    let m = bios_test_ours()
+    let at = bios_r32(mut m, BIOS_TABLE_B + 0x5B * 4)
+    let _ = bios_test_call(mut m, 1, 0x12, [0x8002_0000, 0x22, 0x8002_0100, 0x22])
+    pads_t_call_at(mut m, at + 0x894, [])
+    assert pads_r(mut m, pads_PAD_STARTED) == 0
+    pads_t_call_at(mut m, at + 0x884, [])
+    assert pads_r(mut m, pads_PAD_STARTED) == 1
+    pads_w(mut m, pads_AUTOACK, 1)
+    m.irq_status = 1
+    pads_process_vblank(mut m)
+    assert m.irq_status == 0
+    for i in 0..9u32 { bios_w32(mut m, at + 0x62C + i * 4, 0) }
+    m.irq_status = 1
+    pads_process_vblank(mut m)
+    assert m.irq_status == 1
+}

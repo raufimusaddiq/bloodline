@@ -1501,7 +1501,7 @@ test "bios kernel B5B scratch and trampolines" {
     assert bios_r32(mut m, base + 0x1988) == 0x1234_5678
     assert bios_r32(mut m, 0x8F88) == 0
     let offs: [u32; 3] = [0x7A0, 0x884, 0x894]
-    for off in offs {
+    for off in [0x7A0u32] {
         assert bios_r32(mut m, base + off) == 0x2402_0001
         assert bios_r32(mut m, base + off + 4) == 0x03E0_0008
         assert bios_r32(mut m, base + off + 8) == 0

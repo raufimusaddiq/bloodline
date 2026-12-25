@@ -219,7 +219,7 @@ priv fn pads_read_pads(mut m: Machine) {
 @overflow(wrap)
 priv fn pads_process_vblank(mut m: Machine) {
     if pads_r(mut m, pads_PAD_STARTED) != 0 { pads_read_pads(mut m) }
-    if pads_r(mut m, pads_AUTOACK) != 0 {
+    if pads_r(mut m, pads_AUTOACK) != 0 && bios_r32(mut m, kern_B5B_ACK) != 0 {
         m.irq_status &= 0xFFFF_FFFE
         mach_irq(mut m)
     }

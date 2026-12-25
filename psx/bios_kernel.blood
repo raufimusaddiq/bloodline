@@ -30,6 +30,7 @@ priv const kern_IRQ_ACK: u32 = 0x7494
 priv const kern_H_SYSCALL: u32 = 0x74C0
 priv const kern_H_IRQ: u32 = 0x74D0
 priv const kern_H_TIMERS: u32 = 0x74E0
+pub const kern_B5B_ACK: u32 = 0x262C
 priv const kern_B5B_STUB: u32 = 0x2000
 
 // Code the kernel puts in RAM for the CPU to run.
@@ -335,10 +336,19 @@ priv fn kern_place_mips(mut m: Machine) {
     bios_place(mut m, b)
     let p1 = kern_return_one_asm(kern_B5B_STUB + 0x7A0)
     bios_place(mut m, p1)
-    let p2 = kern_return_one_asm(kern_B5B_STUB + 0x884)
-    bios_place(mut m, p2)
-    let p3 = kern_return_one_asm(kern_B5B_STUB + 0x894)
-    bios_place(mut m, p3)
+    // Games look these two up here: start reading the pads, and stop.
+    let started: u32 = (pads_BASE + pads_PAD_STARTED) & 0xFFFF
+    for i in 0..2u32 {
+        let p = Asm.new(kern_B5B_STUB + 0x884 + i * 0x10)
+        p.word(0x3C08_8001)
+        p.word(0x2402_0001)
+        p.word(0x03E0_0008)
+        // sw v0 or zero, in the delay slot
+        p.word((if i == 0 { 0xAD02_0000u32 } else { 0xAD00_0000u32 }) | started)
+        bios_place(mut m, p)
+    }
+    // Games erase this to stop the pads taking back the screen's interrupt.
+    bios_w32(mut m, kern_B5B_ACK, 1)
 }
 
 // ---- kernel heap ----
