@@ -61,9 +61,12 @@ priv fn bios_isqrt(v: u32) -> u32 {
 @overflow(wrap)
 priv fn bios_cordic_atan2(xin: i32, yin: i32) -> i32 {
     // returns angle in 16-bit turn units (0..65535)
+    if yin == 0 { return if xin < 0 { 0x8000 } else { 0 } }
+    if xin == 0 { return if yin < 0 { 0xC000 } else { 0x4000 } }
+    // The steps below only reach the right half; the left half is the opposite point, turned around.
+    if xin < 0 { return (bios_cordic_atan2(-xin, -yin) + 0x8000) & 0xFFFF }
     let x: i64 = xin.to_i64() << 8
     let y: i64 = yin.to_i64() << 8
-    if x == 0 && y == 0 { return 0 }
     let mut_x: i64 = x
     let mut_y: i64 = y
     let mut_z: i64 = 0
@@ -190,13 +193,14 @@ priv fn bios_ram_reset(mut m: Machine) {
 
 @overflow(wrap)
 priv fn bios_swi_reset(mut m: Machine) {
-    bios_ram_reset(mut m)
-    m.cpu.r[14] = 0
+    // Read before the clearing, which covers it.
     let flag: u8 = bus_read8(m, 0x03007FFA)
+    bios_ram_reset(mut m)
     let target: u32 = if flag == 0 { 0x08000000 } else { 0x02000000 }
     m.cpu.r[15] = target
     m.cpu.wrote_pc = true
-    m.cpu.r[0] = target
+    m.cpu.r[14] = target
+    m.bios_open = 0xE129F000
 }
 
 @overflow(wrap)
@@ -223,6 +227,8 @@ priv fn bios_swi_reg_ram_reset(mut m: Machine) {
     }
     if (flags & 64) != 0 {
         sys_sync_apu(mut m)
+        apu_write16(mut m.apu, 0x82, 0)
+        for off in 0x90..0xA0u32 { if off % 2 == 0 { apu_write16(mut m.apu, off, 0) } }
         apu_write16(mut m.apu, 0x84, 0)
         apu_write16(mut m.apu, 0x88, 0x200)
     }
@@ -237,6 +243,7 @@ priv fn bios_swi_reg_ram_reset(mut m: Machine) {
         m.io[0x100] = 0
         m.io[0x101] = 0
         m.io[0x104] = 0
+        bus_io_write16(mut m, 0x204, 0)
     }
     // Always force blank
     m.io[0] = 0x0080
@@ -602,11 +609,9 @@ priv fn bios_swi_diff(mut m: Machine, unit16: bool, vram: bool) {
 priv fn bios_swi_midikey(mut m: Machine) {
     let wa: u32 = m.cpu.r[0]
     let mk: u32 = m.cpu.r[1] & 0xFF
-    let fp_u: u32 = m.cpu.r[2] & 0xFF
-    let mut_fp: i32 = fp_u.to_i32()
-    if mut_fp >= 128 { mut_fp -= 256 }
+    let fp: i32 = (m.cpu.r[2] & 0xFF).to_i32()
     let freq: u32 = bus_read32(m, wa + 4)
-    let e: i32 = ((mk.to_i32() - 180) * 256 + mut_fp)
+    let e: i32 = ((mk.to_i32() - 180) * 256 + fp)
     // 2^(e / 3072) using repeated squaring with f64 base
     let x: f64 = e.to_f64() / 3072.0
     let i: i32 = x.to_i32()
@@ -641,16 +646,20 @@ priv fn bios_swi_midikey(mut m: Machine) {
 @overflow(wrap)
 priv fn bios_swi(mut m: Machine, num: u32) {
     let n: u32 = num & 0xFF
+    // What reading the BIOS area gives after any call.
+    m.bios_open = 0xE3A02004
     if n == 0 {
         bios_swi_reset(mut m)
     } else if n == 1 {
         bios_swi_reg_ram_reset(mut m)
-    } else if n == 2 || n == 3 {
+    } else if n == 2 || n == 3 || n == 39 {
         m.halted = true
         m.next_event = 0
     } else if n == 4 {
         bios_swi_intr_wait(mut m, m.cpu.r[0], m.cpu.r[1])
     } else if n == 5 {
+        m.cpu.r[0] = 1
+        m.cpu.r[1] = 1
         bios_swi_intr_wait(mut m, 1, 1)
     } else if n == 6 {
         let pk: u64 = bios_div_impl(m.cpu.r[0], m.cpu.r[1])
@@ -670,7 +679,6 @@ priv fn bios_swi(mut m: Machine, num: u32) {
         m.cpu.r[3] = aq.to_u32()
     } else if n == 8 {
         m.cpu.r[0] = bios_isqrt(m.cpu.r[0])
-        m.bios_open = 0xE3A02004
     } else if n == 9 {
         let t: i32 = bios_sxt16(m.cpu.r[0]).to_i32()
         let ang: i32 = bios_cordic_atan2(16384, t)
@@ -715,6 +723,9 @@ priv fn bios_swi(mut m: Machine, num: u32) {
     } else if n == 37 {
         // MultiBoot: there is no link partner.
         m.cpu.r[0] = 1
+    } else if n == 38 {
+        cpu_reset(mut m)
+        m.cpu.wrote_pc = true
     } else if n == 31 {
         bios_swi_midikey(mut m)
     } else {
