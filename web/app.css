@@ -13,7 +13,7 @@ h1,h2{font-family:var(--head);font-weight:500;letter-spacing:.14em;color:var(--w
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 button{font:inherit;color:var(--white);background:none;border:0;padding:0;cursor:pointer;-webkit-touch-callout:none}
 button:focus-visible,a:focus-visible{outline:0}
-#screen:focus-visible{outline:1px solid var(--white)}
+#screen:focus-visible{outline:1px solid var(--white);outline-offset:-1px}
 
 /* a choice: a plain word with a thin underline; the chosen one sits on the strip */
 .btn{position:relative;min-height:44px;min-width:44px;padding:0 8px;font-size:15px;letter-spacing:.08em;touch-action:manipulation}
