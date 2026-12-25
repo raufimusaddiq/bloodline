@@ -112,14 +112,15 @@ pub fn Asm.entry(mut a: Asm, table: u32, n: u32, at: u32) {
 /// may keep state in s1 (0 at first) and in eight words at `bios_local`.
 pub fn Asm.driver(mut a: Asm, id: u32) -> u32 {
     let at = a.here()
-    a.addiu(R_SP, R_SP, 0xFFB8)
+    a.addiu(R_SP, R_SP, 0xFFA8)
     a.sw(R_RA, 0x3C, R_SP)
     a.sw(R_S0, 0x38, R_SP)
     a.sw(R_S1, 0x34, R_SP)
-    a.sw(R_A0, 0x48, R_SP)
-    a.sw(R_A1, 0x4C, R_SP)
-    a.sw(R_A2, 0x50, R_SP)
-    a.sw(R_A3, 0x54, R_SP)
+    // Not in the caller's own frame, where they belong: some programs leave no room for them.
+    a.sw(R_A0, 0x40, R_SP)
+    a.sw(R_A1, 0x44, R_SP)
+    a.sw(R_A2, 0x48, R_SP)
+    a.sw(R_A3, 0x4C, R_SP)
     a.move_reg(R_S0, 0)
     a.move_reg(R_S1, 0)
     let again = a.here()
@@ -133,7 +134,7 @@ pub fn Asm.driver(mut a: Asm, id: u32) -> u32 {
     a.lw(R_RA, 0x3C, R_SP)
     a.lw(R_S0, 0x38, R_SP)
     a.lw(R_S1, 0x34, R_SP)
-    a.addiu(R_SP, R_SP, 0x48)
+    a.addiu(R_SP, R_SP, 0x58)
     a.jr(R_RA)
     at
 }
@@ -148,7 +149,7 @@ pub fn bios_arg(mut m: Machine, i: u32) -> u32 {
 
 /// Argument `i` of a `driver` function.
 @overflow(wrap)
-pub fn bios_home(mut m: Machine, i: u32) -> u32 { bios_r32(mut m, m.cpu.r[29] + 0x48 + i * 4) }
+pub fn bios_home(mut m: Machine, i: u32) -> u32 { bios_r32(mut m, m.cpu.r[29] + (if i < 4 { 0x40 } else { 0x58 }) + i * 4) }
 
 /// Address of spare word `i` (0 to 7) of a `driver` function.
 @overflow(wrap)

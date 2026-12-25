@@ -3637,7 +3637,7 @@ pub fn files_trap(mut m: Machine, id: u32) -> BiosStep {
         }
         if slot == 29 || slot == 30 {
             let ph = m.cpu.r[17]
-            if slot == 29 && ph == 0 {
+            if slot == 29 && ph == 2 {
                 let a90 = bios_r32(mut m, 0x200 + 0x90 * 4)
                 let a91 = bios_r32(mut m, 0x200 + 0x91 * 4)
                 let a92 = bios_r32(mut m, 0x200 + 0x92 * 4)
@@ -3651,10 +3651,11 @@ pub fn files_trap(mut m: Machine, id: u32) -> BiosStep {
                 bios_w32(mut m, files_S_CDEV + 0x18, a91)
                 bios_w32(mut m, files_S_CDEV + 0x1C, 0)
             }
-            if ph < 2 {
+            // Taken out first even when putting in: twice in the list would make it a ring.
+            if ph < 2 || (slot == 29 && ph < 4) {
                 m.cpu.r[17] = ph + 1
-                m.cpu.r[9] = if slot == 29 { 2 } else { 3 }
-                bios_call(mut m, 0xC0, 0, files_S_CDEV + ph * 0x10)
+                m.cpu.r[9] = if ph < 2 { 3 } else { 2 }
+                bios_call(mut m, 0xC0, 0, files_S_CDEV + (ph & 1) * 0x10)
                 return .Done
             }
             return bios_finish(mut m, 0)

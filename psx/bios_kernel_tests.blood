@@ -43,8 +43,12 @@ test "bios kernel layout and vectors" {
     assert bios_r32(mut m, 0x0EA0 + 0xB0) == 0x4200_0010
     assert bios_r32(mut m, 0x0F80) == 0x1000_FFFF
     assert bios_r32(mut m, 0x874 + 0x5B * 4) == 0x2000
-    assert bios_r32(mut m, 0x2000) == 0x2402_0001
-    assert bios_r32(mut m, 0x2004) == 0x03E0_0008
+    assert bios_r32(mut m, 0x2000) == 0x3C08_BFC0
+    assert bios_r32(mut m, 0x2008) == 0x0100_0008
+    // ChangeClearPad gives back the setting before.
+    bios_test_call(mut m, 1, 0x5B, [0])
+    assert bios_test_call(mut m, 1, 0x5B, [1]) == 0
+    assert bios_test_call(mut m, 1, 0x5B, [1]) == 1
     assert bios_r32(mut m, 0x100) == 0xA000_E004
     assert bios_r32(mut m, 0x104) == 0x20
     assert bios_r32(mut m, 0x108) == 0xA000_E1EC
@@ -1415,9 +1419,10 @@ test "bios kernel SystemError hangs and serves interrupts" {
 
 test "bios kernel all SystemError entries hang" {
     let m = bios_test_ours()
-    let cases: [(u32, u32); 18] = [
+    // Not A(53h): it sets the ioabort handler, as on the later machines.
+    let cases: [(u32, u32); 17] = [
         (0, 0x3A), (0, 0x40), (0, 0xA1), (0, 0x4F), (0, 0x50), (0, 0x52),
-        (0, 0x53), (0, 0x9A), (0, 0x9B),
+        (0, 0x9A), (0, 0x9B),
         (1, 0x1A), (1, 0x1F), (1, 0x21), (1, 0x23), (1, 0x2A), (1, 0x2B),
         (1, 0x52), (1, 0x5A), (2, 0x0B),
     ]

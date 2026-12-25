@@ -309,10 +309,15 @@ priv fn pads_stop_driver(mut m: Machine, is_card: bool) -> BiosStep {
     bios_finish(mut m, 1)
 }
 
+@overflow(wrap)
 priv fn pads_b_init2(mut m: Machine) -> BiosStep {
     if m.cpu.r[17] == 0 {
         let typ = bios_arg(mut m, 0)
         let dest = bios_arg(mut m, 1)
+        // Like retail, the two unused arguments end up in the caller's frame.
+        let caller = m.cpu.r[29] + 0x58
+        bios_w32(mut m, caller + 8, bios_arg(mut m, 2))
+        bios_w32(mut m, caller + 12, bios_arg(mut m, 3))
         if typ != 0x2000_0000 && typ != 0x2000_0001 {
             return bios_finish(mut m, 0)
         }
@@ -1962,7 +1967,6 @@ pub fn pads_rom(mut a: Asm) {
     a.func(1, 0x4F)
     a.func(1, 0x50)
     a.func(1, 0x58)
-    a.func(1, 0x5B)
     a.func(1, 0x5C)
     a.func(1, 0x5D)
     a.func(2, 0x1A)

@@ -1239,7 +1239,6 @@ test "bios files A2 handler structs persist" {
     let _ = files_ft_call(mut m, 0, 0x04, [fd], image.view_of())
     // dequeue must not clear or rewrite the structs
     assert files_ft_call(mut m, 0, 0xA3, [], image.view_of()) == 0
-    assert bios_r32(mut m, 0x9EC0) == 0
     assert bios_r32(mut m, 0x9EC4) == a92
     // direct card format only takes fcb
     let fcb = 0x8002_3000

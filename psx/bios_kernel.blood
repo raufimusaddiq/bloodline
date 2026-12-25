@@ -39,7 +39,7 @@ priv const kern_RETURN: u32 = 0x0EA0
 priv const kern_HANG: u32 = 0x0F80
 priv const kern_GETCONF: u32 = 0x0FA0
 // The handler stack lives below the 0DF80h-0DFFFh BIOS patch area; leave room
-// above sp for the argument save area the driver stubs write at sp+0..sp+0Ch.
+// above sp for the argument save area of the functions it calls, sp+0..sp+0Ch.
 priv const kern_EXC_STACK_TOP: u32 = 0xDF70
 priv const kern_DEFAULT_STACK: u32 = 0x801F_FF00
 priv const kern_HEAP_BASE: u32 = 0xA000_E000
@@ -52,6 +52,7 @@ priv const kern_SLOT_SYSCALL: u32 = 0
 priv const kern_SLOT_IRQ: u32 = 1
 priv const kern_SLOT_TVER: u32 = 2
 priv const kern_SLOT_THAND: u32 = 6
+priv const kern_SLOT_CLEARPAD: u32 = 10
 
 // Internal trap ids.
 priv const kern_T_SYSCALL: u32 = 0x400
@@ -327,7 +328,10 @@ priv fn kern_place_mips(mut m: Machine) {
     bios_place(mut m, hg)
     let gc = kern_getconf_asm()
     bios_place(mut m, gc)
-    let b = kern_return_one_asm(kern_B5B_STUB)
+    // B(5Bh) itself must be in RAM, where games patch around it; it goes on to the pads' ROM code.
+    let b = Asm.new(kern_B5B_STUB)
+    b.li(R_T0, bios_r32(mut m, BIOS_ROM + (kern_ROM_SLOT + kern_SLOT_CLEARPAD) * 4))
+    b.jr(R_T0)
     bios_place(mut m, b)
     let p1 = kern_return_one_asm(kern_B5B_STUB + 0x7A0)
     bios_place(mut m, p1)
@@ -782,7 +786,13 @@ priv fn kern_redirect_hang(mut m: Machine) -> BiosStep {
 }
 
 priv fn kern_system_error(mut m: Machine) -> BiosStep {
-    bios_log(mut m, "SystemError\n")
+    // Where and why, for whoever reads the log: the crashed program's address and exception cause.
+    let thread = kern_current_thread(mut m)
+    let at = bios_r32(mut m, thread + 0x88)
+    let cause = bios_r32(mut m, thread + 0x98)
+    let ra = bios_r32(mut m, thread + 0x84)
+    let word = bios_r32(mut m, at)
+    bios_log(mut m, "SystemError at $at cause $cause ra $ra word $word\n")
     kern_redirect_hang(mut m)
 }
 
@@ -1157,7 +1167,7 @@ priv fn kern_a_zero(n: u32) -> bool {
 
 priv fn kern_a_hang(n: u32) -> bool {
     n == 0x3A || n == 0x40 || n == 0xA1 || n == 0x4F || n == 0x50 || n == 0x52 ||
-    n == 0x53 || n == 0x9A || n == 0x9B
+    n == 0x9A || n == 0x9B
 }
 
 priv fn kern_b_hang(n: u32) -> bool {
@@ -1178,6 +1188,11 @@ pub fn kernel_trap(mut m: Machine, id: u32) -> BiosStep {
     if id < 0x100 {
         let n = id
         if n == 0x9C { return kern_set_conf(mut m) }
+        if n == 0xA1 && bios_arg(mut m, 0) == 0x44 {
+            // Retail hangs on a disc error. Going on gives the game its chance to try again.
+            bios_log(mut m, "Disc error ${bios_arg(mut m, 1)}\n")
+            return bios_ret(mut m, 0)
+        }
         if kern_a_hang(n) { return kern_system_error(mut m) }
         if kern_a_zero(n) { return bios_ret(mut m, 0) }
         return .Other
@@ -1289,5 +1304,6 @@ pub fn kernel_rom(mut a: Asm) {
     a.entry(1, 0x17, kern_RETURN)
     a.entry(2, 0x06, kern_HANDLER)
     a.entry(0, 0x9D, kern_GETCONF)
+    a.words[(kern_ROM_SLOT + kern_SLOT_CLEARPAD).to_u64()] = a.b[0x5B]
     a.entry(1, 0x5B, kern_B5B_STUB)
 }

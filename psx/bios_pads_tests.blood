@@ -305,8 +305,7 @@ test "bios pads InitPAD matches OpenBIOS" {
     assert po == pp
     assert po == 0
     assert pads_t_same_region(mut ours, mut open, 0x801F_0010, 0x10)
-    // The driver stub saves the argument home area; PAD_init2's unused
-    // arguments land at [SP+8] and [SP+C], as the doc describes.
+    // PAD_init2's unused arguments land at [SP+8] and [SP+C], as the doc describes.
     assert bios_r32(mut ours, 0x801F_0008) == 0x1111_2222
     assert bios_r32(mut ours, 0x801F_000C) == 0x3333_4444
     // Negative sizes are ignored, like safeMemZero.
