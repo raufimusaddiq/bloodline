@@ -3,11 +3,2068 @@ namespace psx
 // The C library: strings, memory, numbers, sorting, the user heap, printf and the console, and the
 // few GPU functions.
 
-/// Adds this module's stubs and table entries to the ROM.
-pub fn lib_rom(mut a: Asm) { }
+// Private memory (0x7000-0x73FF). All persistent state is in guest memory.
+priv const lib_STOK_BUF: u32 = 0x7000
+priv const lib_STOK_PTR: u32 = 0x7100
+priv const lib_SEED: u32 = 0x7104
+priv const lib_H_BASE: u32 = 0x7108
+priv const lib_H_TOP: u32 = 0x710C
+priv const lib_H_LIMIT: u32 = 0x7110
+priv const lib_H_ROVER: u32 = 0x7114
+priv const lib_H_SIZE: u32 = 0x7118
+priv const lib_GPU_STATE: u32 = 0x711C
+priv const lib_GPU_COUNT: u32 = 0x7120
+priv const lib_GPU_PHASE: u32 = 0x7124
+priv const lib_COL: u32 = 0x7128
+// qsort keeps its state and work stack on the guest stack below its driver frame.
+priv const lib_QS_RESERVE: u32 = 0x180
+priv const lib_QS_OFF_BASE: u32 = 0
+priv const lib_QS_OFF_SIZE: u32 = 4
+priv const lib_QS_OFF_CMP: u32 = 8
+priv const lib_QS_OFF_SP: u32 = 12
+priv const lib_QS_OFF_I: u32 = 16
+priv const lib_QS_OFF_J: u32 = 20
+priv const lib_QS_OFF_LO: u32 = 24
+priv const lib_QS_OFF_HI: u32 = 28
+priv const lib_QS_OFF_STAGE: u32 = 32
+priv const lib_QS_OFF_STACK: u32 = 0x40
+priv const lib_QS_MAX: u32 = 40
 
-/// Sets up this module's memory at power-on.
-pub fn lib_init(mut m: Machine) { }
+priv const lib_END_OF_BLOCKS: u32 = 0xFFFF_FFFE
+priv const lib_RAM_WINDOW: u32 = 0x0080_0000
+priv const lib_KERNEL_NAME: u32 = 0xBFC0_4000
+priv const lib_GPU_DATA: u32 = 0x1F80_1810
+priv const lib_GPU_STATUS: u32 = 0x1F80_1814
+priv const lib_DMA_MADR: u32 = 0x1F80_10A0
+priv const lib_DMA_BCR: u32 = 0x1F80_10A4
+priv const lib_DMA_CHCR: u32 = 0x1F80_10A8
+priv const lib_DMA_DPCR: u32 = 0x1F80_10F0
+priv const lib_DMA_DICR: u32 = 0x1F80_10F4
 
-/// Runs one of this module's traps.
-pub fn lib_trap(mut m: Machine, id: u32) -> BiosStep { .Other }
+pub fn lib_rom(mut a: Asm) {
+    // The kernel name returned by GetSystemInfo(2). Keep it in ROM words so it is a plain guest
+    // pointer, and at a fixed address so the trap can return it without state.
+    while a.here() < lib_KERNEL_NAME { a.word(0) }
+    a.word(0x6F6F_6C42) // "Bloo"
+    a.word(0x6E69_6C64) // "dlin"
+    a.word(0x0000_0065) // "e\0\0\0"
+
+    // setjmp / longjmp are ordinary MIPS functions so the caller's registers are restored exactly.
+    let sj = a.here()
+    a.sw(R_RA, 0, R_A0)
+    a.sw(R_SP, 4, R_A0)
+    a.sw(R_FP, 8, R_A0)
+    a.sw(16, 12, R_A0)
+    a.sw(17, 16, R_A0)
+    a.sw(18, 20, R_A0)
+    a.sw(19, 24, R_A0)
+    a.sw(20, 28, R_A0)
+    a.sw(21, 32, R_A0)
+    a.sw(22, 36, R_A0)
+    a.sw(23, 40, R_A0)
+    a.sw(R_GP, 44, R_A0)
+    a.move_reg(R_V0, 0)
+    a.jr(R_RA)
+    a.entry(0, 0x13, sj)
+
+    let lj = a.here()
+    a.lw(R_RA, 0, R_A0)
+    a.lw(R_SP, 4, R_A0)
+    a.lw(R_FP, 8, R_A0)
+    a.lw(16, 12, R_A0)
+    a.lw(17, 16, R_A0)
+    a.lw(18, 20, R_A0)
+    a.lw(19, 24, R_A0)
+    a.lw(20, 28, R_A0)
+    a.lw(21, 32, R_A0)
+    a.lw(22, 36, R_A0)
+    a.lw(23, 40, R_A0)
+    a.lw(R_GP, 44, R_A0)
+    a.move_reg(R_V0, R_A1)
+    a.jr(R_RA)
+    a.entry(0, 0x14, lj)
+
+    // Driver stubs for the functions that call a guest comparator or device ioctl.
+    let qs = a.driver(0x300)
+    a.entry(0, 0x31, qs)
+    let ls = a.driver(0x301)
+    a.entry(0, 0x35, ls)
+    let bs = a.driver(0x302)
+    a.entry(0, 0x36, bs)
+    let cs = a.driver(0x303)
+    a.entry(2, 0x16, cs)
+    let cdi = a.driver(0x304)
+    a.entry(2, 0x15, cdi)
+    let cgc = a.driver(0x305)
+    a.entry(2, 0x17, cgc)
+}
+
+pub fn lib_init(mut m: Machine) {
+    bios_w32(mut m, lib_STOK_PTR, 0)
+    bios_w32(mut m, lib_SEED, 0)
+    bios_w32(mut m, lib_H_BASE, 0)
+    bios_w32(mut m, lib_H_TOP, 0)
+    bios_w32(mut m, lib_H_LIMIT, 0)
+    bios_w32(mut m, lib_H_ROVER, 0)
+    bios_w32(mut m, lib_H_SIZE, 0)
+    bios_w32(mut m, lib_GPU_STATE, 0)
+    bios_w32(mut m, lib_COL, 0)
+}
+
+// ---- byte/string helpers ----
+
+priv fn lib_sgnbyte(b: u32) -> i32 {
+    if b >= 128 { b.to_i32() - 256 } else { b.to_i32() }
+}
+
+@overflow(wrap)
+priv fn lib_cstrlen(mut m: Machine, at: u32) -> u32 {
+    if at == 0 { return 0 }
+    let i = 0u32
+    while bios_r8(mut m, at + i) != 0 { i += 1 }
+    i
+}
+
+priv fn lib_ws(c: u32) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13
+}
+
+@overflow(wrap)
+priv fn lib_cmp_str(mut m: Machine, s1: u32, s2: u32, max: i32) -> u32 {
+    if s1 == 0 {
+        if s2 != 0 { return 0xFFFF_FFFF }
+        return 0
+    }
+    if s2 == 0 { return 1 }
+    let n = 0i32
+    while n < max {
+        let c1 = lib_sgnbyte(bios_r8(mut m, s1 + n.to_u32()))
+        let c2 = lib_sgnbyte(bios_r8(mut m, s2 + n.to_u32()))
+        if c1 != c2 { return (c1 - c2).to_u32() }
+        if c1 == 0 { return 0 }
+        n += 1
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn lib_todigit(mut m: Machine, c: u32) -> u32 {
+    let x = c & 0xFF
+    if x >= 48 && x <= 57 { return x - 48 }
+    if x >= 97 && x <= 122 { return x - 97 + 10 }
+    if x >= 65 && x <= 90 { return x - 65 + 10 }
+    9_999_999
+}
+
+priv fn lib_toupper(c: u32) -> u32 {
+    let v = c.to_i32()
+    if v >= 97 && v <= 122 { c & ~0x20 } else { c }
+}
+
+priv fn lib_tolower(c: u32) -> u32 {
+    let v = c.to_i32()
+    if v >= 65 && v <= 90 { c | 0x20 } else { c }
+}
+
+@overflow(wrap)
+pub fn lib_abs(v: u32) -> u32 {
+    if v.to_i32() >= 0 { v } else { 0u32 - v }
+}
+
+pub fn lib_strlen(mut m: Machine, s: u32) -> u32 {
+    lib_cstrlen(mut m, s)
+}
+
+@overflow(wrap)
+pub fn lib_strcpy(mut m: Machine, dst: u32, src: u32) -> u32 {
+    if dst == 0 || src == 0 { return 0 }
+    let i = 0u32
+    while true {
+        let c = bios_r8(mut m, src + i)
+        bios_w8(mut m, dst + i, c)
+        if c == 0 { break }
+        i += 1
+    }
+    dst
+}
+
+@overflow(wrap)
+pub fn lib_strncpy(mut m: Machine, dst: u32, src: u32, n_in: u32) -> u32 {
+    if dst == 0 || src == 0 { return 0 }
+    let n = n_in.to_i32()
+    let i = 0i32
+    while i < n && bios_r8(mut m, src + i.to_u32()) != 0 {
+        bios_w8(mut m, dst + i.to_u32(), bios_r8(mut m, src + i.to_u32()))
+        i += 1
+    }
+    while i < n {
+        bios_w8(mut m, dst + i.to_u32(), 0)
+        i += 1
+    }
+    dst
+}
+
+@overflow(wrap)
+pub fn lib_strcat(mut m: Machine, dst: u32, src: u32) -> u32 {
+    if dst == 0 || src == 0 { return 0 }
+    let d = dst
+    while bios_r8(mut m, d) != 0 { d += 1 }
+    let i = 0u32
+    while true {
+        let c = bios_r8(mut m, src + i)
+        bios_w8(mut m, d + i, c)
+        if c == 0 { break }
+        i += 1
+    }
+    dst
+}
+
+@overflow(wrap)
+pub fn lib_strncat(mut m: Machine, dst: u32, src: u32, n_in: u32) -> u32 {
+    if dst == 0 || src == 0 { return 0 }
+    let d = dst
+    while bios_r8(mut m, d) != 0 { d += 1 }
+    let n = n_in.to_i32()
+    let i = 0i32
+    while i < n {
+        let c = bios_r8(mut m, src + i.to_u32())
+        if c == 0 { break }
+        bios_w8(mut m, d + i.to_u32(), c)
+        i += 1
+    }
+    bios_w8(mut m, d + i.to_u32(), 0)
+    dst
+}
+
+pub fn lib_strcmp(mut m: Machine, s1: u32, s2: u32) -> u32 {
+    lib_cmp_str(mut m, s1, s2, 0x7FFF_FFFF)
+}
+
+pub fn lib_strncmp(mut m: Machine, s1: u32, s2: u32, n: u32) -> u32 {
+    lib_cmp_str(mut m, s1, s2, n.to_i32())
+}
+
+@overflow(wrap)
+pub fn lib_strchr(mut m: Machine, src: u32, c: u32) -> u32 {
+    if src == 0 { return 0 }
+    let ch = c & 0xFF
+    let i = 0u32
+    while true {
+        let b = bios_r8(mut m, src + i)
+        if b == ch { return src + i }
+        if b == 0 { return 0 }
+        i += 1
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn lib_strrchr(mut m: Machine, src: u32, c: u32) -> u32 {
+    if src == 0 { return 0 }
+    let ch = c & 0xFF
+    let last = 0u32
+    let i = 0u32
+    while true {
+        let b = bios_r8(mut m, src + i)
+        if b == ch { last = src + i }
+        if b == 0 { break }
+        i += 1
+    }
+    last
+}
+
+@overflow(wrap)
+pub fn lib_strpbrk(mut m: Machine, src: u32, accepted: u32) -> u32 {
+    if src == 0 { return 0 }
+    let s = src
+    while true {
+        let c = bios_r8(mut m, s)
+        if c == 0 { break }
+        let a = accepted
+        while true {
+            let d = bios_r8(mut m, a)
+            if d == 0 { break }
+            if c == d { return s }
+            a += 1
+        }
+        s += 1
+    }
+    if s == src { 0 } else { src }
+}
+
+@overflow(wrap)
+pub fn lib_strspn(mut m: Machine, s: u32, accepted: u32) -> u32 {
+    let p = s
+    while bios_r8(mut m, p) != 0 {
+        let c = bios_r8(mut m, p)
+        let a = accepted
+        let found = false
+        while true {
+            let d = bios_r8(mut m, a)
+            if d == 0 { break }
+            if d == c { found = true; break }
+            a += 1
+        }
+        if !found { break }
+        p += 1
+    }
+    p - s
+}
+
+@overflow(wrap)
+pub fn lib_strcspn(mut m: Machine, s: u32, rejected: u32) -> u32 {
+    let p = s
+    while bios_r8(mut m, p) != 0 {
+        let c = bios_r8(mut m, p)
+        let a = rejected
+        let hit = false
+        while true {
+            let d = bios_r8(mut m, a)
+            if d == 0 { break }
+            if d == c { hit = true; break }
+            a += 1
+        }
+        if hit { break }
+        p += 1
+    }
+    p - s
+}
+
+@overflow(wrap)
+priv fn lib_isdelim(mut m: Machine, c: u32, delim: u32) -> bool {
+    let a = delim
+    while true {
+        let d = bios_r8(mut m, a)
+        if d == 0 { return false }
+        if d == c { return true }
+        a += 1
+    }
+    false
+}
+
+@overflow(wrap)
+pub fn lib_strtok(mut m: Machine, str: u32, delim: u32) -> u32 {
+    if str != 0 {
+        let i = 0u32
+        while i < 255 {
+            let c = bios_r8(mut m, str + i)
+            if c == 0 { break }
+            bios_w8(mut m, lib_STOK_BUF + i, c)
+            i += 1
+        }
+        bios_w8(mut m, lib_STOK_BUF + i, 0)
+        bios_w32(mut m, lib_STOK_PTR, lib_STOK_BUF)
+    }
+    let s = bios_r32(mut m, lib_STOK_PTR)
+    if s == 0 || bios_r8(mut m, s) == 0 { return 0 }
+    let token = s
+    let q = s
+    while bios_r8(mut m, q) != 0 && !lib_isdelim(mut m, bios_r8(mut m, q), delim) { q += 1 }
+    if bios_r8(mut m, q) != 0 {
+        bios_w8(mut m, q, 0)
+        q += 1
+        let first = bios_r8(mut m, delim)
+        if first != 0 {
+            let all_same = true
+            let d = delim
+            while true {
+                let x = bios_r8(mut m, d)
+                if x == first { d += 1 } else { all_same = x == 0; break }
+            }
+            if all_same {
+                while bios_r8(mut m, q) != 0 && bios_r8(mut m, q) == first { q += 1 }
+                if bios_r8(mut m, q) != 0 { q += 1 }
+            }
+        }
+    }
+    bios_w32(mut m, lib_STOK_PTR, q)
+    token
+}
+
+@overflow(wrap)
+pub fn lib_strstr(mut m: Machine, hay: u32, needle: u32) -> u32 {
+    if hay == 0 || needle == 0 || bios_r8(mut m, needle) == 0 { return 0 }
+    let h = hay
+    while bios_r8(mut m, h) != 0 {
+        let a = h
+        let b = needle
+        while bios_r8(mut m, b) != 0 && bios_r8(mut m, a) == bios_r8(mut m, b) {
+            a += 1
+            b += 1
+        }
+        if bios_r8(mut m, b) == 0 { return h }
+        if a == h { h += 1 } else { h = a }
+    }
+    0
+}
+
+// ---- memory helpers (the retail bugs are kept) ----
+
+@overflow(wrap)
+pub fn lib_bcopy(mut m: Machine, src: u32, dst: u32, n_in: u32) -> u32 {
+    if src == 0 { return 0 }
+    let n = n_in.to_i32()
+    if n <= 0 { return src }
+    let i = 0i32
+    while i < n {
+        bios_w8(mut m, dst + i.to_u32(), bios_r8(mut m, src + i.to_u32()))
+        i += 1
+    }
+    src
+}
+
+@overflow(wrap)
+pub fn lib_memcpy(mut m: Machine, dst: u32, src: u32, n_in: u32) -> u32 {
+    let n = n_in.to_i32()
+    if dst == 0 || n <= 0 { return dst }
+    let i = 0i32
+    while i < n {
+        bios_w8(mut m, dst + i.to_u32(), bios_r8(mut m, src + i.to_u32()))
+        i += 1
+    }
+    dst
+}
+
+@overflow(wrap)
+pub fn lib_memset(mut m: Machine, dst: u32, c: u32, n_in: u32) -> u32 {
+    let n = n_in.to_i32()
+    if dst == 0 || n <= 0 { return 0 }
+    let i = 0i32
+    while i < n {
+        bios_w8(mut m, dst + i.to_u32(), c & 0xFF)
+        i += 1
+    }
+    dst
+}
+
+@overflow(wrap)
+pub fn lib_bzero(mut m: Machine, dst: u32, n_in: u32) -> u32 {
+    let n = n_in.to_i32()
+    if dst == 0 || n <= 0 { return 0 }
+    let i = 0i32
+    while i < n {
+        bios_w8(mut m, dst + i.to_u32(), 0)
+        i += 1
+    }
+    dst
+}
+
+@overflow(wrap)
+pub fn lib_memcmp(mut m: Machine, s1: u32, s2: u32, n_in: u32) -> u32 {
+    if s1 == 0 || s2 == 0 { return 0 }
+    let n = n_in.to_i32()
+    let i = 0i32
+    while i < n {
+        let a = bios_r8(mut m, s1 + i.to_u32())
+        let b = bios_r8(mut m, s2 + i.to_u32())
+        if a != b {
+            let a2 = bios_r8(mut m, s1 + (i + 1).to_u32())
+            let b2 = bios_r8(mut m, s2 + (i + 1).to_u32())
+            return (a2.to_i32() - b2.to_i32()).to_u32()
+        }
+        i += 1
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn lib_memmove(mut m: Machine, dst: u32, src: u32, n_in: u32) -> u32 {
+    let n = n_in.to_i32()
+    if dst == 0 || n <= 0 || dst <= src || dst >= src + n_in { return lib_memcpy(mut m, dst, src, n_in) }
+    let i = n
+    while i >= 0 {
+        bios_w8(mut m, dst + i.to_u32(), bios_r8(mut m, src + i.to_u32()))
+        i -= 1
+    }
+    dst
+}
+
+@overflow(wrap)
+pub fn lib_memchr(mut m: Machine, src: u32, c: u32, n_in: u32) -> u32 {
+    let n = n_in.to_i32()
+    if src == 0 || n <= 0 { return 0 }
+    let ch = c & 0xFF
+    let i = 0i32
+    while i < n {
+        if bios_r8(mut m, src + i.to_u32()) == ch { return src + i.to_u32() }
+        i += 1
+    }
+    0
+}
+
+// ---- random ----
+
+@overflow(wrap)
+pub fn lib_rand(mut m: Machine) -> u32 {
+    let x = bios_r32(mut m, lib_SEED)
+    let y = x * 1103515245u32 + 12345u32
+    bios_w32(mut m, lib_SEED, y)
+    (y >> 16) & 0x7FFF
+}
+
+pub fn lib_srand(mut m: Machine, seed: u32) { bios_w32(mut m, lib_SEED, seed) }
+
+// ---- number parsing ----
+
+@overflow(wrap)
+priv fn lib_num_value(mut m: Machine, src: u32, base: u32, allow_sign: bool) -> (u32, u32) {
+    let s = src
+    while lib_ws(bios_r8(mut m, s)) { s += 1 }
+    let negative = false
+    if allow_sign && bios_r8(mut m, s) == 45 {
+        negative = true
+        s += 1
+    }
+    let effective = if (base >= 2 && base <= 36) { base } else { 10 }
+    let c0 = bios_r8(mut m, s)
+    let c1 = bios_r8(mut m, s + 1)
+    let mut_eff = effective
+    if c0 == 48 && (c1 == 120 || c1 == 88) {
+        mut_eff = 16
+        s += 2
+    } else if c0 == 48 && (c1 == 98 || c1 == 66) {
+        mut_eff = 2
+        s += 2
+    } else if c0 == 111 || c0 == 79 {
+        mut_eff = 8
+        s += 1
+    }
+    let acc = 0u32
+    while true {
+        let c = bios_r8(mut m, s)
+        let d = 0u32
+        let ok = true
+        if c >= 48 && c <= 57 {
+            d = c - 48
+        } else if c >= 97 && c <= 122 {
+            d = c - 97 + 10
+        } else if c >= 65 && c <= 90 {
+            d = c - 65 + 10
+        } else {
+            ok = false
+        }
+        if !ok || d >= mut_eff { break }
+        acc = acc * mut_eff + d
+        s += 1
+    }
+    if negative { (0u32 - acc, s) } else { (acc, s) }
+}
+
+@overflow(wrap)
+priv fn lib_atoi_value(mut m: Machine, src: u32) -> u32 {
+    if src == 0 { return 0 }
+    let s = src
+    while lib_ws(bios_r8(mut m, s)) { s += 1 }
+    let negative = false
+    if bios_r8(mut m, s) == 45 {
+        negative = true
+        s += 1
+    }
+    let c0 = bios_r8(mut m, s)
+    let c1 = bios_r8(mut m, s + 1)
+    let effective = 10u32
+    if c0 == 48 && (c1 == 120 || c1 == 88) {
+        effective = 16
+        s += 2
+    } else if c0 == 48 && (c1 == 98 || c1 == 66) {
+        effective = 2
+        s += 2
+    } else if c0 == 48 {
+        effective = 8
+    }
+    let acc = 0u32
+    while true {
+        let c = bios_r8(mut m, s)
+        let d = 0u32
+        let ok = true
+        if c >= 48 && c <= 57 {
+            d = c - 48
+        } else if c >= 97 && c <= 122 {
+            d = c - 97 + 10
+        } else if c >= 65 && c <= 90 {
+            d = c - 65 + 10
+        } else {
+            ok = false
+        }
+        if !ok || d >= effective { break }
+        acc = acc * effective + d
+        s += 1
+    }
+    if negative { 0u32 - acc } else { acc }
+}
+
+pub fn lib_strtol(mut m: Machine, src: u32, endptr: u32, base: u32) -> u32 {
+    if src == 0 { return 0 }
+    let (v, p) = lib_num_value(mut m, src, base, true)
+    if endptr != 0 { bios_w32(mut m, endptr, p) }
+    v
+}
+
+pub fn lib_strtoul(mut m: Machine, src: u32, endptr: u32, base: u32) -> u32 {
+    if src == 0 { return 0 }
+    let (v, p) = lib_num_value(mut m, src, base, false)
+    if endptr != 0 { bios_w32(mut m, endptr, p) }
+    v
+}
+
+pub fn lib_atob(mut m: Machine, src: u32, dst: u32) -> u32 {
+    if src == 0 { return 0 }
+    let (v, p) = lib_num_value(mut m, src, 10, true)
+    bios_w32(mut m, dst, v)
+    p
+}
+
+// ---- user heap (same block layout and quirks as the retail kernel) ----
+
+@overflow(wrap)
+priv fn lib_next_block(m: Machine, block: u32, header: u32) -> u32 {
+    let next = block + 4 + (header & 0xFFFF_FFFC)
+    let address = next & 0x1FFF_FFFF
+    let in_memory = address < lib_RAM_WINDOW || (address >= 0x1F80_0000 && address < 0x1F80_0400)
+    if in_memory && next > block { next } else { 0 }
+}
+
+@overflow(wrap)
+pub fn lib_init_heap(mut m: Machine, base_in: u32, size: u32) {
+    let base = (base_in + 3) & 0xFFFF_FFFC
+    bios_w32(mut m, lib_H_BASE, base)
+    bios_w32(mut m, lib_H_TOP, 0)
+    bios_w32(mut m, lib_H_LIMIT, base + (size & 0xFFFF_FFFC))
+    bios_w32(mut m, lib_H_SIZE, size)
+    bios_w32(mut m, base, 0)
+}
+
+@overflow(wrap)
+pub fn lib_malloc(mut m: Machine, size_in: u32) -> u32 {
+    let size = (size_in + 3) & 0xFFFF_FFFC
+    let base = bios_r32(mut m, lib_H_BASE)
+    if base == 0 { return 0 }
+    let top = bios_r32(mut m, lib_H_TOP)
+    let empty = top == 0
+    let t = if empty {
+        let limit = bios_r32(mut m, lib_H_LIMIT)
+        if base > limit { return 0 }
+        bios_w32(mut m, base, lib_END_OF_BLOCKS)
+        base
+    } else { top }
+    let mut_top = t
+    let block0 = if empty { base } else { bios_r32(mut m, lib_H_ROVER) }
+    let mut_block = block0
+    let mut_last_free = 0u32
+    let wrapped = false
+    while true {
+        let header = bios_r32(mut m, mut_block)
+        if header == lib_END_OF_BLOCKS {
+            if !wrapped {
+                wrapped = true
+                mut_last_free = 0
+                mut_block = base
+                continue
+            }
+            let mut_added = size
+            let mut_limit = bios_r32(mut m, lib_H_LIMIT)
+            if mut_top == mut_limit && size != 0 {
+                if mut_block != mut_top { return 0 }
+                let hsize = bios_r32(mut m, lib_H_SIZE)
+                if hsize > mut_added { mut_added = hsize }
+                let nl = lib_next_block(m, mut_top, mut_added)
+                if nl == 0 { return 0 }
+                mut_limit = nl
+                bios_w32(mut m, lib_H_LIMIT, nl)
+            }
+            let words = mut_added / 4
+            let limit_now = bios_r32(mut m, lib_H_LIMIT)
+            let room_words = (limit_now - mut_top) >> 2
+            if mut_top >= limit_now || words >= room_words {
+                if empty {
+                    bios_w32(mut m, lib_H_BASE, base + 4)
+                    return 0
+                }
+                bios_w32(mut m, lib_H_ROVER, if mut_last_free != 0 { mut_last_free } else { mut_block })
+                return if mut_last_free != 0 { 0 } else { 0xFFFF_FFFF }
+            }
+            bios_w32(mut m, mut_top, mut_added | 1)
+            mut_top = mut_top + 4 + words * 4
+            bios_w32(mut m, mut_top, lib_END_OF_BLOCKS)
+            bios_w32(mut m, lib_H_TOP, mut_top)
+            if mut_last_free != 0 { mut_block = mut_last_free }
+            continue
+        }
+        let available = header & 0xFFFF_FFFE
+        if (header & 1) != 0 && available >= size {
+            if available > size {
+                bios_w32(mut m, mut_block + 4 + size, (available - size - 4) | 1)
+            }
+            bios_w32(mut m, mut_block, size)
+            bios_w32(mut m, lib_H_ROVER, mut_block)
+            return mut_block + 4
+        }
+        let next = lib_next_block(m, mut_block, header)
+        if next == 0 { return 0 }
+        if (header & 1) != 0 {
+            let nh = bios_r32(mut m, next)
+            if (nh & 1) != 0 {
+                let merged = available + 4 + (nh & 0xFFFF_FFFE)
+                if merged <= available { return 0 }
+                bios_w32(mut m, mut_block, merged | 1)
+                continue
+            }
+            mut_last_free = mut_block
+        } else {
+            mut_last_free = 0
+        }
+        mut_block = next
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn lib_free(mut m: Machine, ptr: u32) {
+    if ptr == 0 { return }
+    let h = bios_r32(mut m, ptr - 4)
+    bios_w32(mut m, ptr - 4, h | 1)
+}
+
+@overflow(wrap)
+pub fn lib_realloc(mut m: Machine, ptr: u32, size: u32) -> u32 {
+    if ptr == 0 { return lib_malloc(mut m, size) }
+    if size == 0 {
+        lib_free(mut m, ptr)
+        return 0
+    }
+    let rounded = (size + 3) & 0xFFFF_FFFC
+    let block = ptr - 4
+    let was_free = bios_r32(mut m, block) & 1
+    let mut_have = bios_r32(mut m, block) & 0xFFFF_FFFE
+    let mut_next = lib_next_block(m, block, mut_have)
+    while mut_next != 0 && mut_have < rounded {
+        let header = bios_r32(mut m, mut_next)
+        if header == lib_END_OF_BLOCKS {
+            let added = rounded - mut_have
+            let limit = bios_r32(mut m, lib_H_LIMIT)
+            let diff = (limit - mut_next).to_i32() >> 2
+            let room = (diff - 3).to_u32()
+            let end = lib_next_block(m, mut_next - 4, added)
+            if room >= added && end != 0 {
+                bios_w32(mut m, mut_next, added | 1)
+                bios_w32(mut m, end, lib_END_OF_BLOCKS)
+                mut_have = rounded
+            }
+            break
+        }
+        if (header & 1) == 0 { break }
+        mut_have = mut_have + (header & 0xFFFF_FFFE)
+        mut_next = lib_next_block(m, mut_next, header)
+    }
+    bios_w32(mut m, block, mut_have | was_free)
+    if mut_have >= rounded {
+        if mut_have > rounded {
+            bios_w32(mut m, block + 4 + rounded, (mut_have - rounded - 4) | 1)
+        }
+        bios_w32(mut m, block, rounded | was_free)
+        return ptr
+    }
+    let moved = lib_malloc(mut m, size)
+    if moved == 0 || moved == 0xFFFF_FFFF { return 0 }
+    let i = 0u32
+    while i < size {
+        bios_w8(mut m, moved + i, bios_r8(mut m, ptr + i))
+        i += 1
+    }
+    lib_free(mut m, ptr)
+    moved
+}
+
+@overflow(wrap)
+pub fn lib_calloc(mut m: Machine, n: u32, size: u32) -> u32 {
+    let bytes = n * size
+    let ptr = lib_malloc(mut m, bytes)
+    if ptr == 0 || ptr == 0xFFFF_FFFF { return 0 }
+    if bytes.to_i32() > 0 {
+        let i = 0u32
+        while i < bytes {
+            bios_w8(mut m, ptr + i, 0)
+            i += 1
+        }
+    }
+    ptr
+}
+
+// ---- qsort / lsearch / bsearch ----
+
+@overflow(wrap)
+priv fn lib_qs_swap(mut m: Machine, a: u32, b: u32, size: u32) {
+    let i = 0u32
+    while i < size {
+        let x = bios_r8(mut m, a + i)
+        let y = bios_r8(mut m, b + i)
+        bios_w8(mut m, a + i, y)
+        bios_w8(mut m, b + i, x)
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn lib_qs_push(mut m: Machine, base: u32, lo: u32, hi: u32) -> bool {
+    let sp = bios_r32(mut m, base + lib_QS_OFF_SP)
+    if sp >= lib_QS_MAX { return false }
+    let at = base + lib_QS_OFF_STACK + sp * 8
+    bios_w32(mut m, at, lo)
+    bios_w32(mut m, at + 4, hi)
+    bios_w32(mut m, base + lib_QS_OFF_SP, sp + 1)
+    true
+}
+
+@overflow(wrap)
+priv fn lib_qs_finalize(mut m: Machine, base: u32) -> bool {
+    let arr = bios_r32(mut m, base + lib_QS_OFF_BASE)
+    let size = bios_r32(mut m, base + lib_QS_OFF_SIZE)
+    let i = bios_r32(mut m, base + lib_QS_OFF_I)
+    let lo = bios_r32(mut m, base + lib_QS_OFF_LO)
+    let hi = bios_r32(mut m, base + lib_QS_OFF_HI)
+    lib_qs_swap(mut m, arr + i * size, arr + hi * size, size)
+    let left = i - lo
+    let right = hi - i
+    if left <= right {
+        if !lib_qs_push(mut m, base, i + 1, hi) { return false }
+        if !lib_qs_push(mut m, base, lo, i - 1) { return false }
+    } else {
+        if !lib_qs_push(mut m, base, lo, i - 1) { return false }
+        if !lib_qs_push(mut m, base, i + 1, hi) { return false }
+    }
+    bios_w32(mut m, base + lib_QS_OFF_STAGE, 0)
+    true
+}
+
+@overflow(wrap)
+priv fn lib_qsort_driver(mut m: Machine) -> BiosStep {
+    let orig_sp = m.cpu.r[17]
+    let fresh = orig_sp == 0
+    if fresh {
+        orig_sp = m.cpu.r[29]
+        m.cpu.r[17] = orig_sp
+    } else {
+        m.cpu.r[29] = orig_sp
+    }
+    let base = orig_sp - lib_QS_RESERVE
+    if fresh {
+        let arr = bios_home(mut m, 0)
+        let nel = bios_home(mut m, 1).to_i32()
+        let size = bios_home(mut m, 2)
+        let cmp = bios_home(mut m, 3)
+        bios_w32(mut m, base + lib_QS_OFF_BASE, arr)
+        bios_w32(mut m, base + lib_QS_OFF_SIZE, size)
+        bios_w32(mut m, base + lib_QS_OFF_CMP, cmp)
+        bios_w32(mut m, base + lib_QS_OFF_SP, 0)
+        bios_w32(mut m, base + lib_QS_OFF_STAGE, 0)
+        if !lib_qs_push(mut m, base, 0, (nel - 1).to_u32()) { return bios_finish(mut m, 1) }
+    }
+    let arr = bios_r32(mut m, base + lib_QS_OFF_BASE)
+    let size = bios_r32(mut m, base + lib_QS_OFF_SIZE)
+    let cmp = bios_r32(mut m, base + lib_QS_OFF_CMP)
+    while true {
+        let stage = bios_r32(mut m, base + lib_QS_OFF_STAGE)
+        if stage == 1 {
+            let r = m.cpu.r[16].to_i32()
+            let i = bios_r32(mut m, base + lib_QS_OFF_I)
+            if r < 0 {
+                let ni = i + 1
+                bios_w32(mut m, base + lib_QS_OFF_I, ni)
+                bios_w32(mut m, base + lib_QS_OFF_STAGE, 1)
+                let hi = bios_r32(mut m, base + lib_QS_OFF_HI)
+                m.cpu.r[29] = orig_sp - lib_QS_RESERVE - 0x10
+                return bios_call(mut m, cmp, arr + ni * size, arr + hi * size)
+            }
+            bios_w32(mut m, base + lib_QS_OFF_STAGE, 2)
+            continue
+        }
+        if stage == 2 {
+            let i = bios_r32(mut m, base + lib_QS_OFF_I)
+            let j = bios_r32(mut m, base + lib_QS_OFF_J)
+            if j.to_i32() <= i.to_i32() {
+                if !lib_qs_finalize(mut m, base) { return bios_finish(mut m, 1) }
+                continue
+            }
+            bios_w32(mut m, base + lib_QS_OFF_STAGE, 3)
+            let hi = bios_r32(mut m, base + lib_QS_OFF_HI)
+            m.cpu.r[29] = orig_sp - lib_QS_RESERVE - 0x10
+            return bios_call(mut m, cmp, arr + j * size, arr + hi * size)
+        }
+        if stage == 3 {
+            let r = m.cpu.r[16].to_i32()
+            let j = bios_r32(mut m, base + lib_QS_OFF_J)
+            let i = bios_r32(mut m, base + lib_QS_OFF_I)
+            if r > 0 {
+                let nj = j - 1
+                bios_w32(mut m, base + lib_QS_OFF_J, nj)
+                if nj.to_i32() <= i.to_i32() {
+                    if !lib_qs_finalize(mut m, base) { return bios_finish(mut m, 1) }
+                    continue
+                }
+                bios_w32(mut m, base + lib_QS_OFF_STAGE, 3)
+                let hi = bios_r32(mut m, base + lib_QS_OFF_HI)
+                m.cpu.r[29] = orig_sp - lib_QS_RESERVE - 0x10
+                return bios_call(mut m, cmp, arr + nj * size, arr + hi * size)
+            }
+            lib_qs_swap(mut m, arr + i * size, arr + j * size, size)
+            let ni = i + 1
+            let nj = j - 1
+            bios_w32(mut m, base + lib_QS_OFF_I, ni)
+            bios_w32(mut m, base + lib_QS_OFF_J, nj)
+            bios_w32(mut m, base + lib_QS_OFF_STAGE, 1)
+            let hi = bios_r32(mut m, base + lib_QS_OFF_HI)
+            m.cpu.r[29] = orig_sp - lib_QS_RESERVE - 0x10
+            return bios_call(mut m, cmp, arr + ni * size, arr + hi * size)
+        }
+        let sp = bios_r32(mut m, base + lib_QS_OFF_SP)
+        if sp == 0 { return bios_finish(mut m, 0) }
+        let at = base + lib_QS_OFF_STACK + (sp - 1) * 8
+        let lo = bios_r32(mut m, at)
+        let hi = bios_r32(mut m, at + 4)
+        bios_w32(mut m, base + lib_QS_OFF_SP, sp - 1)
+        if lo.to_i32() >= hi.to_i32() { continue }
+        bios_w32(mut m, base + lib_QS_OFF_LO, lo)
+        bios_w32(mut m, base + lib_QS_OFF_HI, hi)
+        let mid = lo + ((hi - lo) >> 1)
+        lib_qs_swap(mut m, arr + mid * size, arr + hi * size, size)
+        bios_w32(mut m, base + lib_QS_OFF_I, lo)
+        bios_w32(mut m, base + lib_QS_OFF_J, hi - 1)
+        bios_w32(mut m, base + lib_QS_OFF_STAGE, 1)
+        m.cpu.r[29] = orig_sp - lib_QS_RESERVE - 0x10
+        return bios_call(mut m, cmp, arr + lo * size, arr + hi * size)
+    }
+    bios_finish(mut m, 0)
+}
+
+@overflow(wrap)
+priv fn lib_lsearch_driver(mut m: Machine) -> BiosStep {
+    let loc = m.cpu.r[29] + 0x10
+    if m.cpu.r[17] == 0 {
+        bios_w32(mut m, loc, bios_home(mut m, 0))
+        bios_w32(mut m, loc + 4, bios_home(mut m, 1))
+        bios_w32(mut m, loc + 8, bios_home(mut m, 2))
+        bios_w32(mut m, loc + 12, bios_home(mut m, 3))
+        bios_w32(mut m, loc + 16, bios_home(mut m, 4))
+        bios_w32(mut m, loc + 20, 0)
+        m.cpu.r[17] = 1
+    }
+    let key = bios_r32(mut m, loc)
+    let size = bios_r32(mut m, loc + 12)
+    let cmp = bios_r32(mut m, loc + 16)
+    let mut_stage = bios_r32(mut m, loc + 20)
+    let mut_cur = bios_r32(mut m, loc + 4)
+    let mut_n = bios_r32(mut m, loc + 8).to_i32()
+    while true {
+        if mut_stage == 1 {
+            if m.cpu.r[16] == 0 { return bios_finish(mut m, mut_cur) }
+            mut_cur += size
+            mut_stage = 0
+            bios_w32(mut m, loc + 4, mut_cur)
+            bios_w32(mut m, loc + 20, 0)
+        }
+        if mut_n <= 0 { return bios_finish(mut m, 0) }
+        mut_n -= 1
+        bios_w32(mut m, loc + 8, mut_n.to_u32())
+        bios_w32(mut m, loc + 20, 1)
+        return bios_call(mut m, cmp, key, mut_cur)
+    }
+    bios_finish(mut m, 0)
+}
+
+@overflow(wrap)
+priv fn lib_bsearch_driver(mut m: Machine) -> BiosStep {
+    let loc = m.cpu.r[29] + 0x10
+    if m.cpu.r[17] == 0 {
+        bios_w32(mut m, loc, bios_home(mut m, 0))
+        bios_w32(mut m, loc + 4, bios_home(mut m, 1))
+        bios_w32(mut m, loc + 8, bios_home(mut m, 2))
+        bios_w32(mut m, loc + 12, bios_home(mut m, 3))
+        bios_w32(mut m, loc + 16, bios_home(mut m, 4))
+        bios_w32(mut m, loc + 20, 0)
+        m.cpu.r[17] = 1
+    }
+    let key = bios_r32(mut m, loc)
+    let mut_p = bios_r32(mut m, loc + 4)
+    let mut_n = bios_r32(mut m, loc + 8).to_i32()
+    let size = bios_r32(mut m, loc + 12)
+    let cmp = bios_r32(mut m, loc + 16)
+    let mut_stage = bios_r32(mut m, loc + 20)
+    while true {
+        if mut_stage == 1 {
+            let r = m.cpu.r[16].to_i32()
+            let half = mut_n / 2
+            if r < 0 {
+                mut_p = mut_p + (half + 1).to_u32() * size
+                mut_n -= half + 1
+            } else {
+                mut_n = half
+            }
+            bios_w32(mut m, loc + 4, mut_p)
+            bios_w32(mut m, loc + 8, mut_n.to_u32())
+            mut_stage = 0
+            bios_w32(mut m, loc + 20, 0)
+        }
+        if mut_stage == 2 {
+            if m.cpu.r[16] == 0 { return bios_finish(mut m, mut_p) }
+            return bios_finish(mut m, 0)
+        }
+        if mut_n > 0 {
+            bios_w32(mut m, loc + 20, 1)
+            return bios_call(mut m, cmp, mut_p, key)
+        }
+        bios_w32(mut m, loc + 20, 2)
+        return bios_call(mut m, cmp, mut_p, key)
+    }
+    bios_finish(mut m, 0)
+}
+
+// ---- Shift-JIS glyph offsets ----
+
+// The 37-entry new-font table from charset/sjis.c, packed as (offset << 16) | codepoint.
+// OpenBIOS links its font at the retail addresses, so its Krom2Offset uses this table; we match it.
+priv const lib_KROM: [u32; 37] = [
+    0x0000_8140u32, 0x003F_8180u32, 0x006D_81ADu32, 0x006C_81B8u32, 0x0080_81C0u32,
+    0x0074_81C8u32, 0x008F_81CFu32, 0x007B_81DAu32, 0x00A9_81E9u32, 0x008A_81F0u32,
+    0x00B8_81F8u32, 0x0092_81FCu32, 0x00BD_81FDu32, 0x0093_824Fu32, 0x0119_8259u32,
+    0x009D_8260u32, 0x013A_827Au32, 0x00B7_8281u32, 0x015B_829Bu32, 0x00D1_829Fu32,
+    0x01B2_82F2u32, 0x0124_8340u32, 0x023F_837Fu32, 0x0163_8380u32, 0x0257_8397u32,
+    0x017A_839Fu32, 0x0277_83B7u32, 0x0192_83BFu32, 0x0297_83D7u32, 0x01AA_8440u32,
+    0x0321_8461u32, 0x01CB_8470u32, 0x033F_847Fu32, 0x01DA_8480u32, 0x0352_8492u32,
+    0x01EC_849Fu32, 0x0000_889Fu32
+]
+
+@overflow(wrap)
+pub fn lib_krom_offset(c_in: u32) -> u32 {
+    let c = c_in & 0xFFFF
+    if c >= 0x889F && c <= 0x9872 {
+        let lo = c & 0xFF
+        let hi = (c >> 8) - 0x88
+        let v = hi * 188 + lo - 0x40
+        let sub = if lo >= 0x7F { 1 } else { 0 }
+        return (v - sub - 94) & 0xFFFF
+    }
+    if c < 0x8140 || c > 0x889E { return 0 }
+    let idx = 1u32
+    while idx < 37 && (lib_KROM[idx.to_u64()] & 0xFFFF) <= c { idx += 1 }
+    idx -= 1
+    let e = lib_KROM[idx.to_u64()]
+    let cp = e & 0xFFFF
+    let off = e >> 16
+    (c - cp + off) & 0xFFFF
+}
+
+@overflow(wrap)
+pub fn lib_krom_raw_add(c_in: u32) -> u32 {
+    let c = c_in & 0xFFFF
+    let base = if c >= 0x8140 && c <= 0x84BE {
+        0xBFC6_6000u32
+    } else if c >= 0x889F && c <= 0x9872 {
+        0xBFC6_9D68u32
+    } else {
+        return 0xFFFF_FFFF
+    }
+    base + lib_krom_offset(c) * 0x1E
+}
+
+// ---- console ----
+
+priv fn lib_putc_raw(mut m: Machine, c: u32) { bios_putc(mut m, c & 0xFF) }
+
+@overflow(wrap)
+pub fn lib_putchar(mut m: Machine, c_in: u32) {
+    let c = c_in & 0xFF
+    if c == 9 {
+        while true {
+            lib_putc_raw(mut m, 32)
+            let col = bios_r32(mut m, lib_COL) + 1
+            bios_w32(mut m, lib_COL, col)
+            if (col & 7) == 0 { break }
+        }
+    } else if c == 10 {
+        lib_putc_raw(mut m, 13)
+        bios_w32(mut m, lib_COL, 0)
+        lib_putc_raw(mut m, 10)
+    } else {
+        if c >= 32 && c <= 126 {
+            bios_w32(mut m, lib_COL, bios_r32(mut m, lib_COL) + 1)
+        }
+        lib_putc_raw(mut m, c)
+    }
+}
+
+// Direct calls through the A(3C)/B(3D) vector were already recorded by the CPU hook; adjust that
+// byte rather than emitting it twice.
+@overflow(wrap)
+priv fn lib_putchar_direct(mut m: Machine, c_in: u32) {
+    let c = c_in & 0xFF
+    let len = m.tty.len()
+    if len == 0 { lib_putchar(mut m, c); return }
+    if c == 9 {
+        let col = bios_r32(mut m, lib_COL)
+        let n = 8 - (col & 7)
+        let sl = m.tty.slice_mut(len - 1, len)
+        sl[0] = 32
+        let k = 1u32
+        while k < n {
+            lib_putc_raw(mut m, 32)
+            k += 1
+        }
+        bios_w32(mut m, lib_COL, col + n)
+    } else if c == 10 {
+        let sl = m.tty.slice_mut(len - 1, len)
+        sl[0] = 13
+        lib_putc_raw(mut m, 10)
+        bios_w32(mut m, lib_COL, 0)
+    } else {
+        if c >= 32 && c <= 126 {
+            bios_w32(mut m, lib_COL, bios_r32(mut m, lib_COL) + 1)
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn lib_puts(mut m: Machine, src: u32) {
+    if src == 0 {
+        let s = "<NULL>"
+        for i in 0..s.len() { lib_putchar(mut m, s.byte(i).to_u32()) }
+        return
+    }
+    let i = 0u32
+    while true {
+        let c = bios_r8(mut m, src + i)
+        if c == 0 { break }
+        lib_putchar(mut m, c)
+        i += 1
+    }
+}
+
+@overflow(wrap)
+pub fn lib_gets(mut m: Machine, dst: u32) -> u32 {
+    let ptr = dst
+    let end = dst + 125
+    while true {
+        let cv = lib_getchar()
+        if cv == 0xFFFF_FFFF {
+            bios_w8(mut m, ptr, 0)
+            return dst
+        }
+        let mut_c = cv & 0x7F
+        if mut_c == 8 || mut_c == 0x7F {
+            if ptr > dst {
+                ptr -= 1
+                lib_putchar(mut m, 8)
+                lib_putchar(mut m, 32)
+                lib_putchar(mut m, 8)
+                continue
+            }
+        }
+        if mut_c == 9 { mut_c = 32 }
+        if mut_c == 10 || mut_c == 13 {
+            lib_putchar(mut m, 10)
+            bios_w8(mut m, ptr, 0)
+            return dst
+        }
+        if mut_c == 0x16 {
+            let nv = lib_getchar()
+            if nv == 0xFFFF_FFFF {
+                bios_w8(mut m, ptr, 0)
+                return dst
+            }
+            let ch = nv & 0x7F
+            if ptr < end {
+                bios_w8(mut m, ptr, ch)
+                ptr += 1
+                lib_putchar(mut m, ch)
+            } else {
+                lib_putchar(mut m, 7)
+            }
+            continue
+        }
+        if mut_c < 32 || mut_c == 0x7F || ptr >= end {
+            lib_putchar(mut m, 7)
+        } else {
+            bios_w8(mut m, ptr, mut_c)
+            ptr += 1
+            lib_putchar(mut m, mut_c)
+        }
+    }
+    dst
+}
+
+pub fn lib_getchar() -> u32 { 0xFFFF_FFFF }
+
+// ---- circular buffer / cdev ----
+
+@overflow(wrap)
+pub fn lib_circputc(mut m: Machine, c: u32, circ: u32) {
+    let start = bios_r32(mut m, circ + 4)
+    let end = bios_r32(mut m, circ + 8)
+    let buf = circ + 12
+    let next = if start + 1 >= buf + 256 { buf } else { start + 1 }
+    if next == end { return }
+    bios_w8(mut m, start, c & 0xFF)
+    bios_w32(mut m, circ + 4, next)
+}
+
+@overflow(wrap)
+priv fn lib_circgetc_driver(mut m: Machine) -> BiosStep {
+    if m.cpu.r[17] == 0 {
+        let circ = bios_home(mut m, 0)
+        let start = bios_r32(mut m, circ + 4)
+        let end = bios_r32(mut m, circ + 8)
+        if start == end {
+            lib_emit_str(mut m, "ioabort exit:_circgetc \n")
+            m.cpu.r[17] = 1
+            m.cpu.r[9] = 0xB2
+            return bios_call(mut m, 0xA0, 1, 0)
+        }
+        let c = bios_r8(mut m, end)
+        let buf = circ + 12
+        let ne = if end + 1 >= buf + 256 { buf } else { end + 1 }
+        bios_w32(mut m, circ + 8, ne)
+        return bios_finish(mut m, c)
+    }
+    bios_finish(mut m, 0)
+}
+
+@overflow(wrap)
+priv fn lib_cdevinput_driver(mut m: Machine) -> BiosStep {
+    if m.cpu.r[17] == 0 {
+        let circ = bios_home(mut m, 0)
+        let c = bios_home(mut m, 1) & 0xFF
+        let ch = if c >= 128 { c.to_i32() - 256 } else { c.to_i32() }
+        let flags = bios_r32(mut m, circ)
+        if ch != 0 && (flags & 1) == 0 {
+            if ch == 3 && (flags & 4) != 0 {
+                m.cpu.r[17] = 1
+                m.cpu.r[9] = 0xB2
+                return bios_call(mut m, 0xA0, 1, 0)
+            }
+            let low = ch & 0x7F
+            if low == 0x13 {
+                bios_w32(mut m, circ, flags | 2)
+                return bios_finish(mut m, 0)
+            }
+            if low == 0x11 {
+                bios_w32(mut m, circ, flags & 0xFFFF_FFFD)
+                return bios_finish(mut m, 0)
+            }
+        }
+        if (bios_r32(mut m, circ) & 2) != 0 { return bios_finish(mut m, 0) }
+        lib_circputc(mut m, ch.to_u32() & 0xFF, circ)
+        return bios_finish(mut m, 0)
+    }
+    bios_finish(mut m, 0)
+}
+
+// ---- GPU helpers ----
+
+priv fn lib_gpu_abort(mut m: Machine) {
+    bios_w32(mut m, lib_DMA_CHCR, 0x401)
+    bios_w32(mut m, lib_GPU_STATUS, 0x0400_0000)
+    bios_w32(mut m, lib_GPU_STATUS, 0x0200_0000)
+    bios_w32(mut m, lib_GPU_STATUS, 0x0100_0000)
+}
+
+priv fn lib_emit_hex8(mut m: Machine, v: u32) {
+    let digits = "0123456789abcdef"
+    let sh = 28i32
+    while sh >= 0 {
+        let d = ((v >> sh.to_u32()) & 0xF).to_u64()
+        lib_putchar(mut m, digits.byte(d).to_u32())
+        sh -= 4
+    }
+}
+
+priv fn lib_emit_str(mut m: Machine, s: str) {
+    for i in 0..s.len() { lib_putchar(mut m, s.byte(i).to_u32()) }
+}
+
+priv fn lib_gpu_timeout_msg(mut m: Machine, kind: u32) {
+    if kind == 1 { lib_emit_str(mut m, "GPU_sync(FG) timeout: gp1=") }
+    else if kind == 2 { lib_emit_str(mut m, "GPU_sync(BG) timeout: gp1=") }
+    else if kind == 3 { lib_emit_str(mut m, "GPU_dw timeout: gp1=") }
+    lib_emit_hex8(mut m, bios_r32(mut m, lib_GPU_STATUS))
+    lib_putchar(mut m, 10)
+    lib_gpu_abort(mut m)
+}
+
+// Returns 0 ready, 1 again, 2 timeout (-1).
+@overflow(wrap)
+priv fn lib_gpu_wait_sync(mut m: Machine, tag: u32, initial: u32) -> u32 {
+    let st = bios_r32(mut m, lib_GPU_STATE)
+    if st != tag {
+        bios_w32(mut m, lib_GPU_STATE, tag)
+        bios_w32(mut m, lib_GPU_COUNT, initial)
+    }
+    let status = bios_r32(mut m, lib_GPU_STATUS)
+    if (status & 0x6000_0000) == 0 {
+        if (status & 0x1000_0000) != 0 {
+            bios_w32(mut m, lib_GPU_STATE, 0)
+            return 0
+        }
+        let count = bios_r32(mut m, lib_GPU_COUNT)
+        if count == 0 {
+            lib_gpu_timeout_msg(mut m, 1)
+            bios_w32(mut m, lib_GPU_STATE, 0)
+            return 2
+        }
+        bios_w32(mut m, lib_GPU_COUNT, count - 1)
+        return 1
+    }
+    let chcr = bios_r32(mut m, lib_DMA_CHCR)
+    if (chcr & 0x0100_0000) != 0 {
+        let count = bios_r32(mut m, lib_GPU_COUNT)
+        if count == 0 {
+            lib_gpu_timeout_msg(mut m, 2)
+            bios_w32(mut m, lib_GPU_STATE, 0)
+            return 2
+        }
+        bios_w32(mut m, lib_GPU_COUNT, count - 1)
+        return 1
+    }
+    if (status & 0x0400_0000) == 0 { return 1 }
+    bios_w32(mut m, lib_GPU_STATUS, 0x0400_0000)
+    bios_w32(mut m, lib_GPU_STATE, 0)
+    0
+}
+
+@overflow(wrap)
+pub fn lib_gpu_dw(mut m: Machine) -> BiosStep {
+    let x = bios_arg(mut m, 0)
+    let y = bios_arg(mut m, 1)
+    let w = bios_arg(mut m, 2)
+    let h = bios_arg(mut m, 3)
+    let src = bios_arg(mut m, 4)
+    let st = bios_r32(mut m, lib_GPU_STATE)
+    if st != 5 {
+        bios_w32(mut m, lib_GPU_STATE, 5)
+        bios_w32(mut m, lib_GPU_COUNT, 0x0010_0000)
+    }
+    let status = bios_r32(mut m, lib_GPU_STATUS)
+    if (status & 0x0400_0000) == 0 {
+        let count = bios_r32(mut m, lib_GPU_COUNT)
+        if count == 0 {
+            lib_gpu_timeout_msg(mut m, 3)
+            bios_w32(mut m, lib_GPU_STATE, 0)
+        } else {
+            bios_w32(mut m, lib_GPU_COUNT, count - 1)
+            return .Again
+        }
+    } else {
+        bios_w32(mut m, lib_GPU_STATE, 0)
+    }
+    bios_w32(mut m, lib_GPU_DATA, 0xA000_0000)
+    bios_w32(mut m, lib_GPU_DATA, (y << 16) | (x & 0xFFFF))
+    bios_w32(mut m, lib_GPU_DATA, (h << 16) | (w & 0xFFFF))
+    let amount = (w * h) / 2
+    let p = src
+    let i = 0u32
+    while i < amount {
+        bios_w32(mut m, lib_GPU_DATA, bios_r32(mut m, p))
+        p += 4
+        i += 1
+    }
+    let sp = m.cpu.r[29]
+    bios_w32(mut m, sp + 4, y)
+    bios_w32(mut m, sp + 8, w)
+    bios_w32(mut m, sp + 12, h)
+    bios_w32(mut m, sp + 16, p)
+    bios_cost(mut m, amount * 4)
+    bios_ret(mut m, p)
+}
+
+@overflow(wrap)
+pub fn lib_gpu_send_dma(mut m: Machine) -> BiosStep {
+    let r = lib_gpu_wait_sync(mut m, 1, 0x1000_0000)
+    if r == 1 { return .Again }
+    let x = bios_arg(mut m, 0)
+    let y = bios_arg(mut m, 1)
+    let w = bios_arg(mut m, 2)
+    let h = bios_arg(mut m, 3)
+    let src = bios_arg(mut m, 4)
+    bios_w32(mut m, lib_GPU_DATA, 0xA000_0000)
+    bios_w32(mut m, lib_GPU_DATA, (y << 16) | (x & 0xFFFF))
+    bios_w32(mut m, lib_GPU_DATA, (h << 16) | (w & 0xFFFF))
+    bios_w32(mut m, lib_GPU_STATUS, 0x0400_0002)
+    let dpcr = bios_r32(mut m, lib_DMA_DPCR)
+    bios_w32(mut m, lib_DMA_DPCR, dpcr | 0x800)
+    bios_w32(mut m, lib_DMA_MADR, src)
+    bios_w32(mut m, lib_DMA_BCR, ((((w * h) / 2) >> 4) << 16) | 0x10)
+    bios_w32(mut m, lib_DMA_CHCR, 0x0100_0201)
+    let sp = m.cpu.r[29]
+    bios_w32(mut m, sp + 4, y)
+    bios_w32(mut m, sp + 8, w)
+    bios_w32(mut m, sp + 12, h)
+    bios_ret(mut m, 0x1F80_1810)
+}
+
+pub fn lib_gpu_send_gp1(mut m: Machine) -> BiosStep {
+    bios_w32(mut m, lib_GPU_STATUS, bios_arg(mut m, 0))
+    .Done
+}
+
+pub fn lib_gpu_cw(mut m: Machine) -> BiosStep {
+    let r = lib_gpu_wait_sync(mut m, 2, 0x1000_0000)
+    if r == 1 { return .Again }
+    bios_w32(mut m, lib_GPU_DATA, bios_arg(mut m, 0))
+    bios_ret(mut m, if r == 2 { 0xFFFF_FFFF } else { 0 })
+}
+
+@overflow(wrap)
+pub fn lib_gpu_cwp(mut m: Machine) -> BiosStep {
+    let r = lib_gpu_wait_sync(mut m, 3, 0x1000_0000)
+    if r == 1 { return .Again }
+    let src = bios_arg(mut m, 0)
+    let count = bios_arg(mut m, 1).to_i32()
+    let p = src
+    let i = 0i32
+    while i < count {
+        bios_w32(mut m, lib_GPU_DATA, bios_r32(mut m, p))
+        p += 4
+        i += 1
+    }
+    bios_cost(mut m, count.to_u32() * 4)
+    bios_ret(mut m, 0)
+}
+
+pub fn lib_gpu_linked(mut m: Machine) -> BiosStep {
+    let src = bios_arg(mut m, 0)
+    let st = bios_r32(mut m, lib_GPU_STATE)
+    if st != 4 {
+        lib_emit_str(mut m, "0x01(")
+        lib_emit_hex8(mut m, src)
+        lib_emit_str(mut m, ")\n")
+        bios_w32(mut m, lib_GPU_STATE, 4)
+        bios_w32(mut m, lib_GPU_COUNT, 0x1000_0000)
+    }
+    let r = lib_gpu_wait_sync(mut m, 4, 0x1000_0000)
+    if r == 1 { return .Again }
+    bios_w32(mut m, lib_GPU_STATUS, 0x0400_0002)
+    bios_w32(mut m, lib_DMA_DICR, 0)
+    let dpcr = bios_r32(mut m, lib_DMA_DPCR)
+    bios_w32(mut m, lib_DMA_DPCR, dpcr | 0x800)
+    bios_w32(mut m, lib_DMA_MADR, src)
+    bios_w32(mut m, lib_DMA_BCR, 0)
+    lib_emit_str(mut m, "0x02")
+    lib_putchar(mut m, 10)
+    bios_w32(mut m, lib_DMA_CHCR, 0x0100_0401)
+    lib_emit_str(mut m, "0x03")
+    lib_putchar(mut m, 10)
+    bios_w32(mut m, lib_GPU_STATE, 0)
+    .Done
+}
+
+pub fn lib_gpu_abort_dma(mut m: Machine) -> BiosStep {
+    lib_gpu_abort(mut m)
+    bios_ret(mut m, 0x1F80_1814)
+}
+
+pub fn lib_gpu_status(mut m: Machine) -> BiosStep {
+    bios_ret(mut m, bios_r32(mut m, lib_GPU_STATUS))
+}
+
+pub fn lib_gpu_sync(mut m: Machine) -> BiosStep {
+    let r = lib_gpu_wait_sync(mut m, 6, 0x1000_0000)
+    if r == 1 { return .Again }
+    bios_ret(mut m, if r == 2 { 0xFFFF_FFFF } else { 0 })
+}
+
+// ---- system calls ----
+
+pub fn lib_setmem(mut m: Machine, mb: u32) -> BiosStep {
+    let reg = bios_r32(mut m, 0x1F80_1060)
+    let value = reg & 0xFFFF_F8FF
+    if mb == 2 {
+        bios_w32(mut m, 0x1F80_1060, value)
+    } else if mb == 4 {
+        bios_w32(mut m, 0x1F80_1060, value | 0x400)
+    } else if mb == 8 {
+        bios_w32(mut m, 0x1F80_1060, value | 0x300)
+    } else if mb == 16 {
+        bios_w32(mut m, 0x1F80_1060, value | 0x700)
+    } else {
+        lib_emit_str(mut m, "Effective memory must be 2/4/8/16 MBytes")
+        lib_putchar(mut m, 10)
+        return .Done
+    }
+    bios_w32(mut m, 0x60, mb)
+    lib_emit_str(mut m, "Change effective memory : ")
+    lib_emit_dec(mut m, mb)
+    lib_emit_str(mut m, " MBytes")
+    lib_putchar(mut m, 10)
+    .Done
+}
+
+priv fn lib_emit_dec(mut m: Machine, v_in: u32) {
+    if v_in == 0 { lib_putchar(mut m, 48); return }
+    let v = v_in
+    let buf: [u8; 12] = [0u8; 12]
+    let n = 0u32
+    while v > 0 {
+        buf[n.to_u64()] = (v % 10 + 48).to_u8()
+        v /= 10
+        n += 1
+    }
+    while n > 0 {
+        n -= 1
+        lib_putchar(mut m, buf[n.to_u64()].to_u32())
+    }
+}
+
+@overflow(wrap)
+pub fn lib_sysinfo(mut m: Machine, index: u32) -> u32 {
+    // Our kernel identity: BCD date and the name in ROM words, with the rest matching OpenBIOS.
+    if index == 0 { return 0x1995_1204 }
+    if index == 1 { return 3 }
+    if index == 2 { return lib_KERNEL_NAME }
+    if index == 5 { return bios_r32(mut m, 0x60) << 10 }
+    if index == 7 { return 1024 }
+    if index == 9 { return 512 }
+    if index == 12 || index == 13 || index == 14 { return 1 }
+    0
+}
+
+pub fn lib_flushcache(mut m: Machine) {
+    for i in 0..256 { m.icache_tags[i] = 0 }
+    bios_cost(mut m, 1000)
+}
+
+
+// ---- printf ----
+
+priv const lib_X_RADIX: u32 = 0
+priv const lib_X_FIXED: u32 = 1
+priv const lib_X_SIZE: u32 = 2
+priv const lib_X_STRING: u32 = 3
+priv const lib_X_PERCENT: u32 = 4
+priv const lib_X_CHAR: u32 = 5
+priv const lib_X_ERROR: u32 = 6
+priv const lib_X_CHARLIT: u32 = 7
+priv const lib_X_SEEIT: u32 = 8
+priv const lib_X_MEMSTRING: u32 = 9
+priv const lib_X_ORDINAL: u32 = 10
+
+@derive(Copy)
+priv struct lib_FmtInfo {
+    xtype: u32
+    base: u32
+    signed: bool
+    pre0: u8
+    pre1: u8
+    cset: u8
+}
+
+priv fn lib_finfo(c: u8) -> lib_FmtInfo {
+    if c == 100 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 10, signed: true, pre0: 0, pre1: 0, cset: 0 } } // d
+    if c == 105 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 10, signed: true, pre0: 0, pre1: 0, cset: 0 } } // i
+    if c == 68 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 10, signed: true, pre0: 0, pre1: 0, cset: 0 } } // D
+    if c == 115 { return lib_FmtInfo { xtype: lib_X_STRING, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 } } // s
+    if c == 83 { return lib_FmtInfo { xtype: lib_X_SEEIT, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 } } // S
+    if c == 122 { return lib_FmtInfo { xtype: lib_X_MEMSTRING, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 } } // z
+    if c == 99 { return lib_FmtInfo { xtype: lib_X_CHAR, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 } } // c
+    if c == 111 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 8, signed: false, pre0: 48, pre1: 0, cset: 0 } } // o
+    if c == 79 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 8, signed: false, pre0: 48, pre1: 0, cset: 0 } } // O
+    if c == 117 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 10, signed: false, pre0: 0, pre1: 0, cset: 0 } } // u
+    if c == 85 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 10, signed: false, pre0: 0, pre1: 0, cset: 0 } } // U
+    if c == 120 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 16, signed: false, pre0: 120, pre1: 48, cset: 1 } } // x
+    if c == 88 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 16, signed: false, pre0: 88, pre1: 48, cset: 2 } } // X
+    if c == 114 { return lib_FmtInfo { xtype: lib_X_ORDINAL, base: 10, signed: false, pre0: 0, pre1: 0, cset: 0 } } // r
+    if c == 102 { return lib_FmtInfo { xtype: lib_X_FIXED, base: 4096, signed: true, pre0: 0, pre1: 0, cset: 0 } } // f
+    if c == 101 { return lib_FmtInfo { xtype: lib_X_FIXED, base: 4096, signed: false, pre0: 0, pre1: 0, cset: 0 } } // e
+    if c == 97 { return lib_FmtInfo { xtype: lib_X_FIXED, base: 1024, signed: true, pre0: 0, pre1: 0, cset: 0 } } // a
+    if c == 110 { return lib_FmtInfo { xtype: lib_X_SIZE, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 } } // n
+    if c == 37 { return lib_FmtInfo { xtype: lib_X_PERCENT, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 } } // %
+    if c == 98 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 2, signed: false, pre0: 98, pre1: 48, cset: 0 } } // b
+    if c == 112 { return lib_FmtInfo { xtype: lib_X_RADIX, base: 16, signed: false, pre0: 120, pre1: 48, cset: 1 } } // p
+    if c == 39 { return lib_FmtInfo { xtype: lib_X_CHARLIT, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 } } // '
+    lib_FmtInfo { xtype: lib_X_ERROR, base: 0, signed: false, pre0: 0, pre1: 0, cset: 0 }
+}
+
+priv fn lib_digit_char(cset: u8, d: u32) -> u8 {
+    if d < 10 { return (48 + d).to_u8() }
+    if cset == 2 { return (65 + d - 10).to_u8() }
+    (97 + d - 10).to_u8()
+}
+
+@overflow(wrap)
+priv fn lib_printf(mut m: Machine) -> BiosStep {
+    let p = bios_arg(mut m, 0)
+    let argi = 0u32
+    let count = 0i32
+    let errorflag = false
+    let buf: [u8; 100] = [0u8; 100]
+    let carry_kind = 0u32
+    let carry_pos = 0u32
+    let carry_ptr = 0u32
+    let carry_len = 0i32
+    while bios_r8(mut m, p) != 0 {
+        let c0 = bios_r8(mut m, p)
+        if c0 != 37 {
+            let lstart = p
+            while bios_r8(mut m, p) != 0 && bios_r8(mut m, p) != 37 {
+                lib_putchar(mut m, bios_r8(mut m, p))
+                count += 1
+                p += 1
+            }
+            carry_kind = 1
+            carry_ptr = lstart
+            continue
+        }
+        p += 1
+        let mut_c = bios_r8(mut m, p)
+        if mut_c == 0 {
+            errorflag = true
+            lib_putchar(mut m, 37)
+            count += 1
+            break
+        }
+        let flag_lj = false
+        let flag_plus = false
+        let flag_blank = false
+        let flag_alt = false
+        let flag_zero = false
+        let flag_center = false
+        let more = true
+        while more {
+            let reset = false
+            if mut_c == 45 { flag_lj = true; reset = true }
+            else if mut_c == 43 { flag_plus = true; reset = true }
+            else if mut_c == 32 { flag_blank = true; reset = true }
+            else if mut_c == 35 { flag_alt = true; reset = true }
+            else if mut_c == 48 { flag_zero = true; reset = true }
+            else if mut_c == 61 { flag_center = true; reset = true }
+            if reset {
+                p += 1
+                mut_c = bios_r8(mut m, p)
+                if mut_c == 0 { more = false }
+            } else {
+                more = false
+            }
+        }
+        if flag_center { flag_lj = false }
+        let mut_width = 0i32
+        if mut_c == 42 {
+            let v = bios_arg(mut m, 1 + argi)
+            argi += 1
+            mut_width = v.to_i32()
+            if mut_width < 0 { flag_lj = true; mut_width = -mut_width }
+            p += 1
+            mut_c = bios_r8(mut m, p)
+        } else {
+            while mut_c >= 48 && mut_c <= 57 {
+                mut_width = mut_width * 10 + (mut_c - 48).to_i32()
+                p += 1
+                mut_c = bios_r8(mut m, p)
+            }
+        }
+        if mut_width > 90 { mut_width = 90 }
+        let mut_precision = -1i32
+        if mut_c == 46 {
+            mut_precision = 0
+            p += 1
+            mut_c = bios_r8(mut m, p)
+            if mut_c == 42 {
+                let v = bios_arg(mut m, 1 + argi)
+                argi += 1
+                mut_precision = v.to_i32()
+                if mut_precision < 0 { mut_precision = -mut_precision }
+                p += 1
+                mut_c = bios_r8(mut m, p)
+            } else {
+                while mut_c >= 48 && mut_c <= 57 {
+                    mut_precision = mut_precision * 10 + (mut_c - 48).to_i32()
+                    p += 1
+                    mut_c = bios_r8(mut m, p)
+                }
+            }
+            if mut_precision > 60 { mut_precision = 60 }
+        }
+        let mut_scale = -1i32
+        if mut_c == 47 {
+            mut_scale = 0
+            p += 1
+            mut_c = bios_r8(mut m, p)
+            while mut_c >= 48 && mut_c <= 57 {
+                mut_scale = mut_scale * 10 + (mut_c - 48).to_i32()
+                p += 1
+                mut_c = bios_r8(mut m, p)
+            }
+        }
+        let flag_half = false
+        while mut_c == 104 || mut_c == 108 || mut_c == 76 {
+            if mut_c == 104 { flag_half = true }
+            else if mut_c == 108 { flag_half = false }
+            p += 1
+            mut_c = bios_r8(mut m, p)
+        }
+        let info = lib_finfo(mut_c.to_u8())
+        let xtype = info.xtype
+        if mut_c == 68 || mut_c == 85 || mut_c == 79 || mut_c == 112 { flag_half = false }
+        if mut_c == 112 {
+            flag_alt = true
+            mut_width = 8
+        }
+        let advance = true
+        if xtype == lib_X_RADIX || xtype == lib_X_FIXED || xtype == lib_X_ORDINAL {
+            let mut_longvalue = bios_arg(mut m, 1 + argi)
+            argi += 1
+            if flag_half {
+                mut_longvalue = (((mut_longvalue & 0xFFFF) << 16).to_i32() >> 16).to_u32()
+            }
+            let mut_mindigits = if xtype == lib_X_FIXED { 0i32 } else { mut_precision }
+            let no_digits = xtype == lib_X_RADIX && mut_longvalue == 0 && mut_precision == 0 && !(flag_alt && info.base == 8)
+            if mut_longvalue == 0 && info.base == 8 { flag_alt = false }
+            let prefix = 0u8
+            if info.signed {
+                if mut_longvalue.to_i32() < 0 {
+                    mut_longvalue = 0u32 - mut_longvalue
+                    prefix = 45
+                } else if flag_plus {
+                    prefix = 43
+                } else if flag_blank {
+                    prefix = 32
+                } else {
+                    prefix = 0
+                }
+            }
+            if no_digits {
+                flag_alt = false
+            } else if flag_zero && !flag_lj && (mut_precision < 0 || xtype == lib_X_FIXED) {
+                let mut_md = mut_width - (if prefix != 0 { 1 } else { 0 })
+                if flag_alt && info.pre0 != 0 && info.base != 8 && mut_c != 112 { mut_md -= 2 }
+                mut_mindigits = mut_md
+            }
+            let pos = 100u32
+            if xtype == lib_X_ORDINAL {
+                let a = mut_longvalue % 10
+                let b = mut_longvalue % 100
+                if a == 0 || a > 3 || (b > 10 && b < 14) {
+                    buf[98] = 116
+                    buf[99] = 104
+                } else if a == 1 {
+                    buf[98] = 115
+                    buf[99] = 116
+                } else if a == 2 {
+                    buf[98] = 110
+                    buf[99] = 100
+                } else {
+                    buf[98] = 114
+                    buf[99] = 100
+                }
+                pos -= 2
+            }
+            if xtype == lib_X_FIXED {
+                let scl = if mut_scale <= 0 { info.base } else { mut_scale.to_u32() }
+                let mut_integer = mut_longvalue / scl
+                let mut_fractional = mut_longvalue - mut_integer * scl
+                let prec = if mut_precision < 0 { 6 } else { mut_precision }
+                pos -= prec.to_u32()
+                let mut_end = pos
+                let mut_idx = prec
+                while mut_idx > 0 {
+                    mut_fractional = mut_fractional * 10
+                    let copy = mut_fractional / scl
+                    mut_fractional = mut_fractional - copy * scl
+                    buf[mut_end.to_u64()] = lib_digit_char(0, copy % 10)
+                    mut_end += 1
+                    mut_idx -= 1
+                }
+                if prec > 0 || flag_alt {
+                    pos -= 1
+                    buf[pos.to_u64()] = 46
+                }
+                while true {
+                    pos -= 1
+                    buf[pos.to_u64()] = lib_digit_char(0, mut_integer % 10)
+                    mut_integer /= 10
+                    if mut_integer == 0 { break }
+                }
+            } else {
+                let mut_lv = mut_longvalue
+                if !no_digits {
+                    while true {
+                        pos -= 1
+                        buf[pos.to_u64()] = lib_digit_char(info.cset, mut_lv % info.base)
+                        mut_lv /= info.base
+                        if mut_lv == 0 { break }
+                    }
+                }
+            }
+            let len = (100 - pos).to_i32()
+            let mut_pad = mut_mindigits - len
+            while mut_pad > 0 {
+                pos -= 1
+                buf[pos.to_u64()] = 48
+                mut_pad -= 1
+            }
+            if prefix != 0 {
+                pos -= 1
+                buf[pos.to_u64()] = prefix
+            }
+            if flag_alt && info.pre0 != 0 {
+                let first: u8 = if pos < 100 { buf[pos.to_u64()] } else { 0 }
+                if first != info.pre0 {
+                    pos -= 1
+                    buf[pos.to_u64()] = info.pre0
+                    if info.pre1 != 0 {
+                        pos -= 1
+                        buf[pos.to_u64()] = info.pre1
+                    }
+                }
+            }
+            carry_kind = 0
+            carry_pos = pos
+            carry_len = (100 - pos).to_i32()
+        } else if xtype == lib_X_SIZE {
+            let ptr = bios_arg(mut m, 1 + argi)
+            argi += 1
+            if flag_half {
+                bios_w16(mut m, ptr, count.to_u32())
+            } else {
+                bios_w32(mut m, ptr, count.to_u32())
+            }
+            mut_width = 0
+            carry_len = 0
+        } else if xtype == lib_X_PERCENT {
+            buf[0] = 37
+            carry_kind = 0
+            carry_pos = 0
+            carry_len = 1
+        } else if xtype == lib_X_CHAR || xtype == lib_X_CHARLIT {
+            let ch = 0u32
+            if xtype == lib_X_CHAR {
+                let v = bios_arg(mut m, 1 + argi)
+                argi += 1
+                ch = v & 0xFF
+            } else {
+                p += 1
+                ch = bios_r8(mut m, p) & 0xFF
+            }
+            buf[0] = ch.to_u8()
+            if mut_precision >= 0 {
+                let k = 1u32
+                while k < mut_precision.to_u32() && k < 100 {
+                    buf[k.to_u64()] = ch.to_u8()
+                    k += 1
+                }
+                carry_kind = 0
+                carry_pos = 0
+                carry_len = mut_precision
+            } else {
+                carry_kind = 0
+                carry_pos = 0
+                carry_len = 1
+            }
+        } else if xtype == lib_X_STRING || xtype == lib_X_MEMSTRING {
+            let g = bios_arg(mut m, 1 + argi)
+            argi += 1
+            if g == 0 {
+                buf[0] = 40
+                buf[1] = 110
+                buf[2] = 117
+                buf[3] = 108
+                buf[4] = 108
+                buf[5] = 41
+                let l = 6i32
+                if mut_precision >= 0 && mut_precision < l { carry_len = mut_precision } else { carry_len = l }
+                carry_kind = 0
+                carry_pos = 0
+            } else {
+                let l = lib_cstrlen(mut m, g).to_i32()
+                if mut_precision >= 0 && mut_precision < l { carry_len = mut_precision } else { carry_len = l }
+                carry_kind = 1
+                carry_ptr = g
+            }
+        } else if xtype == lib_X_SEEIT {
+            let g = bios_arg(mut m, 1 + argi)
+            argi += 1
+            let i = 0u32
+            let si = 0u32
+            if g != 0 {
+                while i < 99 {
+                    let ch = bios_r8(mut m, g + si)
+                    if ch == 0 { break }
+                    si += 1
+                    if ch < 0x20 || ch >= 0x7F {
+                        buf[i.to_u64()] = 94
+                        i += 1
+                        if i < 100 {
+                            buf[i.to_u64()] = ((ch & 0x1F) + 0x40).to_u8()
+                            i += 1
+                        }
+                    } else {
+                        buf[i.to_u64()] = ch.to_u8()
+                        i += 1
+                    }
+                }
+            }
+            let mut_si = i.to_i32()
+            if mut_precision >= 0 && mut_precision < mut_si { mut_si = mut_precision }
+            carry_kind = 0
+            carry_pos = 0
+            carry_len = mut_si
+        } else {
+            lib_putchar(mut m, 37)
+            if mut_c != 0 { lib_putchar(mut m, 0) }
+            if mut_c != 0 { count += 2 } else { count += 1; advance = false }
+        }
+        if !flag_lj {
+            let mut_nspace = mut_width - carry_len
+            if mut_nspace > 0 {
+                if flag_center {
+                    let half = mut_nspace / 2
+                    mut_nspace = half
+                    mut_width -= half
+                    flag_lj = true
+                }
+                count += mut_nspace
+                let k = 0i32
+                while k < mut_nspace {
+                    lib_putchar(mut m, 32)
+                    k += 1
+                }
+            }
+        }
+        if carry_len > 0 {
+            if carry_kind == 0 {
+                let k = 0i32
+                while k < carry_len {
+                    lib_putchar(mut m, buf[(carry_pos + k.to_u32()).to_u64()].to_u32())
+                    k += 1
+                }
+            } else {
+                let k = 0i32
+                while k < carry_len {
+                    lib_putchar(mut m, bios_r8(mut m, carry_ptr + k.to_u32()))
+                    k += 1
+                }
+            }
+            count += carry_len
+        }
+        if flag_lj {
+            let nspace = mut_width - carry_len
+            if nspace > 0 {
+                count += nspace
+                let k = 0i32
+                while k < nspace {
+                    lib_putchar(mut m, 32)
+                    k += 1
+                }
+            }
+        }
+        if advance { p += 1 }
+    }
+    let result = if errorflag { 0xFFFF_FFFF } else { count.to_u32() }
+    bios_w32(mut m, m.cpu.r[29] - 0x24, result)
+    bios_ret(mut m, result)
+}
+
+@overflow(wrap)
+priv fn lib_cdevscan_driver(mut m: Machine) -> BiosStep {
+    let loc = m.cpu.r[29] + 0x10
+    if m.cpu.r[17] == 0 {
+        bios_w32(mut m, loc, 0)
+        bios_w32(mut m, loc + 4, 0)
+        m.cpu.r[17] = 1
+    }
+    let mut_i = bios_r32(mut m, loc)
+    if bios_r32(mut m, loc + 4) == 1 {
+        bios_w32(mut m, loc + 4, 0)
+    }
+    while mut_i < 16 {
+        let files = bios_r32(mut m, 0x140)
+        let fcb = files + mut_i * 0x2C
+        let flags = bios_r32(mut m, fcb)
+        if (flags & 0x1000) != 0 {
+            let dcb = bios_r32(mut m, fcb + 0x1C)
+            if dcb != 0 {
+                let fnptr = bios_r32(mut m, dcb + 0x20)
+                if fnptr != 0 {
+                    bios_w32(mut m, loc, mut_i + 1)
+                    bios_w32(mut m, loc + 4, 1)
+                    m.cpu.r[6] = 0
+                    return bios_call(mut m, fnptr, fcb, 0x6602)
+                }
+            }
+        }
+        mut_i += 1
+    }
+    bios_w32(mut m, loc, mut_i)
+    bios_finish(mut m, 0)
+}
+
+// ---- trap dispatch ----
+
+pub fn lib_trap(mut m: Machine, id: u32) -> BiosStep {
+    if id == 0x300 { return lib_qsort_driver(mut m) }
+    if id == 0x301 { return lib_lsearch_driver(mut m) }
+    if id == 0x302 { return lib_bsearch_driver(mut m) }
+    if id == 0x303 { return lib_cdevscan_driver(mut m) }
+    if id == 0x304 { return lib_cdevinput_driver(mut m) }
+    if id == 0x305 { return lib_circgetc_driver(mut m) }
+    if id == 0x03F { return lib_printf(mut m) }
+    if id == 0x13C || id == 0x03B { bios_ret(mut m, lib_getchar()); return .Done }
+    if id == 0x13D || id == 0x03C { lib_putchar_direct(mut m, bios_arg(mut m, 0)); return .Done }
+    if id == 0x13E || id == 0x03D { bios_ret(mut m, lib_gets(mut m, bios_arg(mut m, 0))); return .Done }
+    if id == 0x13F || id == 0x03E { lib_puts(mut m, bios_arg(mut m, 0)); return .Done }
+    if id == 0x151 { bios_ret(mut m, lib_krom_raw_add(bios_arg(mut m, 0))); return .Done }
+    if id == 0x153 { bios_ret(mut m, lib_krom_offset(bios_arg(mut m, 0))); return .Done }
+    if id == 0x218 { lib_circputc(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1)); return .Done }
+    if id < 0x300 {
+        let n = id & 0xFF
+        if (id >> 8) == 0 {
+            if n == 0x0A { bios_ret(mut m, lib_todigit(mut m, bios_arg(mut m, 0))); return .Done }
+            // atof/strtod have no COP1 here; the interface is kept and they return 0.
+            if n == 0x0B || n == 0x32 { bios_ret(mut m, 0); return .Done }
+            if n == 0x0C { bios_ret(mut m, lib_strtoul(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x0D { bios_ret(mut m, lib_strtol(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x0E || n == 0x0F { bios_ret(mut m, lib_abs(bios_arg(mut m, 0))); return .Done }
+            if n == 0x10 || n == 0x11 { bios_ret(mut m, lib_atoi_value(mut m, bios_arg(mut m, 0))); return .Done }
+            if n == 0x12 { bios_ret(mut m, lib_atob(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x15 { bios_ret(mut m, lib_strcat(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x16 { bios_ret(mut m, lib_strncat(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x17 { bios_ret(mut m, lib_strcmp(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x18 { bios_ret(mut m, lib_strncmp(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x19 { bios_ret(mut m, lib_strcpy(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x1A { bios_ret(mut m, lib_strncpy(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x1B { bios_ret(mut m, lib_strlen(mut m, bios_arg(mut m, 0))); return .Done }
+            if n == 0x1C || n == 0x1E { bios_ret(mut m, lib_strchr(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x1D || n == 0x1F { bios_ret(mut m, lib_strrchr(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x20 { bios_ret(mut m, lib_strpbrk(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x21 { bios_ret(mut m, lib_strspn(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x22 { bios_ret(mut m, lib_strcspn(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x23 { bios_ret(mut m, lib_strtok(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x24 { bios_ret(mut m, lib_strstr(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x25 { bios_ret(mut m, lib_toupper(bios_arg(mut m, 0))); return .Done }
+            if n == 0x26 { bios_ret(mut m, lib_tolower(bios_arg(mut m, 0))); return .Done }
+            if n == 0x27 { bios_ret(mut m, lib_bcopy(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x28 { bios_ret(mut m, lib_bzero(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x29 || n == 0x2D { bios_ret(mut m, lib_memcmp(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x2A { bios_ret(mut m, lib_memcpy(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x2B { bios_ret(mut m, lib_memset(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x2C { bios_ret(mut m, lib_memmove(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x2E { bios_ret(mut m, lib_memchr(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); return .Done }
+            if n == 0x2F { bios_ret(mut m, lib_rand(mut m)); return .Done }
+            if n == 0x30 { lib_srand(mut m, bios_arg(mut m, 0)); return .Done }
+            if n == 0x33 { bios_ret(mut m, lib_malloc(mut m, bios_arg(mut m, 0))); return .Done }
+            if n == 0x34 { lib_free(mut m, bios_arg(mut m, 0)); return .Done }
+            if n == 0x37 { bios_ret(mut m, lib_calloc(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x38 { bios_ret(mut m, lib_realloc(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
+            if n == 0x39 { lib_init_heap(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1)); return .Done }
+            if n == 0x44 { lib_flushcache(mut m); return .Done }
+            if n == 0x46 { return lib_gpu_dw(mut m) }
+            if n == 0x47 { return lib_gpu_send_dma(mut m) }
+            if n == 0x48 { return lib_gpu_send_gp1(mut m) }
+            if n == 0x49 { return lib_gpu_cw(mut m) }
+            if n == 0x4A { return lib_gpu_cwp(mut m) }
+            if n == 0x4B { return lib_gpu_linked(mut m) }
+            if n == 0x4C { return lib_gpu_abort_dma(mut m) }
+            if n == 0x4D { return lib_gpu_status(mut m) }
+            if n == 0x4E { return lib_gpu_sync(mut m) }
+            if n == 0x9F { return lib_setmem(mut m, bios_arg(mut m, 0)) }
+            if n == 0xB4 { bios_ret(mut m, lib_sysinfo(mut m, bios_arg(mut m, 0))); return .Done }
+        }
+    }
+    .Other
+}
