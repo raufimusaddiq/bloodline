@@ -73,7 +73,7 @@ You need [Blood](https://blood-lang.org) 0.0.23. Each package names the version 
 ./dist/server dist        # then open http://localhost:8080
 ```
 
-`./build.sh test` runs the blood tests, checks and lint first. The server needs glibc 2.34 or newer.
+`./build.sh test` runs the blood tests, checks and lint first. Run the server on the machine that built it, or in the container, which brings the C library it needs.
 `compose.yml` is the live site's setup, for the `dist/` that `./build.sh` made: it joins an existing Docker network called `idx_default`, so
 change that to your own.
 
