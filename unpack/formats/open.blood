@@ -198,7 +198,7 @@ priv fn open_pbp(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
     u.files.push(VFile { name: "disc.bin", size: p.sectors * SECTOR, body: Body.Pbp })
     u.cue = cue_text(u.files, p.tracks)
     u.kind = KIND_CUE
-    if p.discs > 1 { u.note = "This game has ${p.discs} discs. Opened disc 1; changing discs is not supported yet." }
+    if p.discs > 1 { u.note = "This game has ${p.discs} discs. Opened disc 1. For another one, pause and choose Change disc." }
     u.pbp.push(move p)
 }
 
@@ -264,7 +264,7 @@ priv fn open_psx(mut u: Unpack) needs { Source } fails { Bad } {
             fail bad("Also pick ${names[0]}. Select the .m3u and its discs together.")
         }
         open_one(mut u, first)?
-        if names.len() > 1 { u.note = "Opened disc 1 of ${names.len()}; changing discs is not supported yet." }
+        if names.len() > 1 { u.note = "Opened disc 1 of ${names.len()}. For another one, pause and choose Change disc." }
         return
     }
     let mains = if sheets.len() > 0 { move sheets } else if packed.len() > 0 { move packed } else { move images }
@@ -463,7 +463,7 @@ priv fn open_archive(mut u: Unpack, main: u64, console: u64) needs { Source } fa
             let .Some(first) = find_member(a, i, names[0]) else { fail bad("${names[0]} is missing from the archive.") }
             if !is_sheet(extension(names[0])) && !is_disc(extension(names[0])) { fail damaged() }
             picks = game_members(a, first)?
-            if names.len() > 1 { u.note = "Opened disc 1 of ${names.len()}; changing discs is not supported yet." }
+            if names.len() > 1 { u.note = "Opened disc 1 of ${names.len()}. For another one, pause and choose Change disc." }
         } else {
             let (found, n) = first_disc(a)
             let .Some(first) = found else { fail bad("There is no PSX game in this archive.") }

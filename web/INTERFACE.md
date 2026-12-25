@@ -1,15 +1,16 @@
 # Core interface
 
-`psx.wasm` and `gba.wasm` export the same functions. The host is `worker.js`; the working example is
-`standin/surface.blood`. Copy that file and replace the calls inside.
+`psx.wasm` and `gba.wasm` export the same functions, apart from the few marked below. The host is
+`worker.js`. The real cores are `psx/surface.blood` and `gba/surface.blood`; `standin/surface.blood` is a
+fake one for testing the page.
 
 ## Building a core
 
-- Package name and namespace: `psx` or `gba`, in `~/game/psx` or `~/game/gba`.
-- The exports live in `<package>/surface.blood`. `build.sh` switches from the stand-in to the real
-  core as soon as that file exists.
+- Package name and namespace: `psx` or `gba`, in the folder of that name.
+- The exports live in `<package>/surface.blood`. `build.sh` uses the stand-in when that file is missing,
+  or when `STANDIN` names the console.
 - `package.blood` needs `ffi: Ffi { symbols: ["core_*"] }`.
-- Build: `blood build psx --release --opt 3 --target wasm32-unknown-unknown --emit cdylib -o psx.wasm`.
+- Build, from inside the folder: `blood build psx --release --opt 3 --target wasm32-unknown-unknown --emit cdylib -o psx.wasm`.
 - The module must instantiate with **no imports** (the host passes `{}`).
 - The core runs in a Web Worker, single threaded. No SharedArrayBuffer.
 
@@ -22,7 +23,8 @@
   pointer and **element count**.
 - The host calls `__wasm_call_ctors()` once if it is exported. Memory views are rebuilt after calls,
   since memory can grow.
-- Booleans are `u32`, 1 for yes. A call that returns 0 sets the text read by `core_last_error`.
+- Booleans are `u32`, 1 for yes. A refused file sets the text read by `core_last_error`; other calls that
+  return 0, for a buffer that is too small for example, may not.
 
 ## Exports
 
@@ -46,8 +48,16 @@ core_save_size(handle: u64, card: u32) -> u32
 core_save_read(handle: u64, card: u32, mut out: [u8]) -> u32
 core_save_changed(handle: u64, card: u32) -> u32
 core_reset(handle: u64)
-core_clock(handle: u64, secs: f64)   (GBA only: local time, in seconds since 1970)
 core_last_error(handle: u64, mut out: [u8]) -> u32
+
+// GBA only
+core_clock(handle: u64, secs: f64)
+
+// PSX only
+core_analog(handle: u64, pad: u32) -> u32
+core_analog_press(handle: u64)
+core_rumble(handle: u64, pad: u32) -> u32
+core_disc_swap(handle: u64, on: u32)
 ```
 
 ## Order of calls
@@ -64,7 +74,11 @@ core_last_error(handle: u64, mut out: [u8]) -> u32
    - PSX with a `.sbi` (LibCrypt data): `core_load(8, sbi)` after the disc. GetlocP then reports the
      last unlisted sector while the head is on a listed one.
 4. Saves, if the browser has them: `core_load(5, card1)`, `core_load(6, card2)`. GBA has only 5.
-5. Frames.
+5. GBA: `core_clock(secs)`, the visitor's local time in seconds since 1970, for cartridges with a clock.
+   The host calls it again whenever the game resumes.
+6. Frames.
+
+A game that is refused ends the session. A refused BIOS, `.sbi` or save is only reported.
 
 `core_load` kinds: 1 GBA ROM, 2 PSX EXE, 3 PSX BIOS, 4 cue text, 5 save or memory card 1,
 6 memory card 2, 7 disc head, 8 `.sbi`. The core copies what it keeps; the buffer is freed after the call.
@@ -81,13 +95,15 @@ the file as given even if the save type is not detected yet.
 | --- | --- |
 | 0 | One video frame ran. |
 | 1 | It needs a disc sector and stopped early. Calling again without supplying returns 1 again. |
-| 2 | It cannot go on. `core_last_error` says why. |
+| 2 | It cannot go on. `core_last_error` says why, if the core knows. |
 
-Before each call the host sends `core_buttons` and `core_sticks` for pads 0 and 1. A tap shorter than
+Before each frame the host sends `core_buttons` and `core_sticks` for pads 0 and 1, but not again when it
+only supplied a disc sector. A tap shorter than
 a frame is still sent as pressed for one frame.
 
 The host runs 0 to 4 frames per screen refresh, steered by how full the sound buffer is, and reads the
-picture only after the last one. Convert to RGBA inside `core_picture`, not inside `core_run_frame`,
+picture only after the last one. A disc game that shows and plays nothing for 20 refreshes is loading, and
+runs as many frames as fit in 24 ms until it does. Convert to RGBA inside `core_picture`, not inside `core_run_frame`,
 so skipped frames cost less.
 
 ## Disc
@@ -97,6 +113,10 @@ After code 1: `core_disc_wanted` gives the LBA (or -1), `core_disc_place(lba, ou
 calls `core_disc_supply(lba, bytes)`, then `core_run_frame` again. The LBA is the core's own number;
 the host only passes it back. A length may cover several sectors. The host allows 256 reads per
 frame attempt.
+
+To change discs in a running game, the host calls `core_disc_swap(1)`, then loads the new disc as usual
+(`core_disc_file`, then kind 4 or 7), then `core_disc_swap(0)`. The console is not reset: its lid opens, and
+closes two seconds later on the new disc. A refused disc leaves the old one in.
 
 ## Picture
 
@@ -122,7 +142,9 @@ picked file. The exports are in `unpack/wasm/surface.blood`; `unpack.js` wraps t
 
 Worker messages besides `boot`: `{t:"probe", console, files}` answers `probed` (and, for GBA, the
 file from the archive) and `{t:"card", data}` answers `card`; either may answer `failed`. A running
-game sends `progress` while it unpacks. The page names a folder `unpack-…` in OPFS for each game
+game sends `progress` while it unpacks. `{t:"swap"}`, with the same disc fields as `boot`, answers
+`swapped`. `{t:"analog"}` presses the pads' Analog button. The worker sends `pads` when the game switches
+the sticks on or off, or wants a controller to shake. The page names a folder `unpack-…` in OPFS for each game
 (`scratch` in `boot`), holds a Web Lock of that name, and removes folders that no lock holds.
 
 ## Sound
@@ -133,7 +155,7 @@ The host takes after every video frame. Cap what waits at about one second.
 
 ## Frame rate
 
-`core_frame_rate` is about 59.82 or 59.94 (NTSC), 49.75 or 50 (PAL) or 59.73 (GBA). It is read every tick.
+`core_frame_rate` is about 59.82 or 59.93 (NTSC), 49.75 or 49.99 (PAL) or 59.73 (GBA). It is read every tick.
 
 ## Saves
 
@@ -166,8 +188,12 @@ times a second), on pause, and on leaving the page.
 | 15 | Square | |
 
 `core_sticks` values are 0..255 with 128 at rest, x then y, right stick then left. Touch and keyboard
-leave them at 128. For PSX the host does not turn the left stick into d-pad presses, so a core that
-only emulates a digital pad ignores the sticks.
+leave them at 128. The PSX pads are DualShocks, which start without their sticks: `core_analog` is 1 once the
+game has switched them on, or the player has with `core_analog_press`, which a game can lock. Until then, and
+always on GBA, the host turns the left stick into arrow presses.
+
+`core_rumble` is what the game asks of the motors now: bits 0 to 7 are the big one's strength, bit 8 the
+small one.
 
 ## Reset and errors
 

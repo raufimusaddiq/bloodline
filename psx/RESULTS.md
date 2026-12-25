@@ -3,16 +3,31 @@
 Emulator: this package, built to Wasm, with its own BIOS (`bios*.blood`). A BIOS the user loads (kind 3)
 replaces it. OpenBIOS (`openbios_tests.blood`, MIT, licence in `bios/`) is only there for tests to compare with.
 
-## 1. BIOS
+## 1. How the BIOS works
+`bios.blood` builds a ROM of short MIPS stubs. Each ends in a trap, an instruction no real program has, and
+`cpu.blood` answers it by running Blood code, only from our own ROM. The code is in `bios_lib` (strings,
+memory, printing), `bios_kernel` (events, threads, interrupts), `bios_files` (discs and files) and `bios_pads`
+(controllers and memory cards). Everything it remembers is in the console's own memory, at the addresses Sony's
+BIOS uses, because games look there. `intro.blood` draws the start screen.
+
+Different on purpose: discs and memory cards are read directly, not through the drive and the card port, so
+loading is quicker; a disc error is logged and the game goes on, where Sony's stops; the ways to replace a
+broken card sector or to use a multitap are missing.
+
+The GBA has no ROM at all. `../gba/bios.blood` answers the BIOS calls. Its sound calls do nothing, and Stop
+works like Halt.
+
+## 2. BIOS compared
 The same calls are made on our BIOS and on OpenBIOS and their results compared. Run on both, 71 of 72 small
 homebrew programs end on the same picture (the last one is a moving scene), the 240p Test Suite's menus,
-patterns and reset match, and the ps1-tests below give the same results. A real game was played on ours
-through its opening, saved to a memory card and loaded again on both.
+patterns and reset match, and the ps1-tests below give the same results. Three commercial games
+were played on ours, saved to a memory card and loaded again; two of those saves were loaded on OpenBIOS too.
 
-## 2. ps1-tests (16 pass, 22 fail, 10 not judged)
+## 3. ps1-tests (17 pass, 21 fail, 10 not judged)
 A pass means every reference TTY line appears in order and/or the picture is pixel-identical at 15 bits
 (whole VRAM, or the 320x240 screen where the reference has leftovers elsewhere). cdrom tests ran with a
-made-up disc; none of them can open the lid.
+made-up disc. disc-swap waits for someone to open the lid; with a disc changed while it runs, it goes through
+to "Disc detected".
 
 | Test | Result | Detail |
 | --- | --- | --- |
@@ -21,9 +36,9 @@ made-up disc; none of them can open the lid.
 | cdrom/terminal/terminal | not judged (no automatic reference) |  |
 | cdrom/timing/timing | FAIL | TTY 2/19 lines |
 | cpu/access-time/access-time | FAIL | TTY 4/22 lines |
-| cpu/code-in-io/code-in-io | FAIL | TTY 9/10 lines |
+| cpu/code-in-io/code-in-io | PASS | TTY 10/10 lines |
 | cpu/cop/cop | PASS | TTY 19/19 lines |
-| cpu/io-access-bitwidth/io-access-bitwidth | FAIL | TTY 43/64 lines |
+| cpu/io-access-bitwidth/io-access-bitwidth | FAIL | TTY 39/64 lines |
 | dma/chain-looping/chain-looping | FAIL | TTY 6/10 lines |
 | dma/chopping/chopping | FAIL | TTY 1/132 lines |
 | dma/dpcr/dpcr | PASS | TTY 14/14 lines |
@@ -54,23 +69,24 @@ made-up disc; none of them can open the lid.
 | mdec/frame/frame-15bit | FAIL | VRAM 95.659%, screen 70.367% |
 | mdec/frame/frame-24bit-dma | FAIL | VRAM 86.838%, screen 39.026% |
 | mdec/frame/frame-24bit | FAIL | VRAM 79.643%, screen 7.174% |
-| mdec/movie/movie-15bit | FAIL | VRAM 97.193%, screen 80.835% |
-| mdec/movie/movie-24bit | FAIL | VRAM 94.774%, screen 73.581% |
-| mdec/step-by-step-log/step-by-step-log | FAIL | TTY 183/1644 lines |
+| mdec/movie/movie-15bit | FAIL | VRAM 91.633%, screen 42.879% |
+| mdec/movie/movie-24bit | FAIL | VRAM 86.636%, screen 28.770% |
+| mdec/step-by-step-log/step-by-step-log | FAIL | TTY 180/1644 lines |
 | spu/memory-transfer/memory-transfer | PASS | TTY 10/10 lines |
 | spu/ram-sandbox/ram-sandbox | not judged (no automatic reference) |  |
 | spu/stereo/stereo | not judged (no automatic reference) |  |
 | spu/test/test | not judged (no automatic reference) |  |
 | spu/toolbox/toolbox | not judged (no automatic reference) |  |
-| timer-dump/timer-dump | FAIL | TTY 95/283 lines |
-| timers/timers | FAIL | TTY 32/111 lines |
+| timer-dump/timer-dump | FAIL | TTY 104/283 lines |
+| timers/timers | FAIL | TTY 33/111 lines |
 
 Notes: MDEC frame pictures from the DMA variants are within 1 of 31 (15-bit, 100% of channels) and within
 3 of 255 (24-bit, 99.6%) of hardware: IDCT rounding. The CPU-read 15-bit variant lacks its last 16-pixel
 column: it waits for more output after the final word. The movie tests stop on another animation frame.
-DMA costs the CPU no time, which fails the chopping, chaining and bandwidth timing tests.
+DMA costs the CPU almost no time, and chopping is ignored, which fails the chopping, chaining and bandwidth
+timing tests.
 
-## 3. lemon-psx CPU, GTE and GPU programs
+## 4. lemon-psx CPU, GTE and GPU programs
 The reference pictures use a brighter colour curve and fewer lines, so each was compared through a fitted
 per-channel curve. All CPU and GTE screens are 100% and read PASS. GPU polygon pictures differ at edges and
 dither pixels (the hardware-captured ps1-tests triangle matches exactly).

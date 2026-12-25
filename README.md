@@ -17,8 +17,9 @@ Lay your own game file on the altar and play. **It never leaves your device:** t
 the page, and your phone or computer does all the work. No games and no Sony or Nintendo BIOS files
 are included or linked.
 
-- **Phone, keyboard or controller.** Touch buttons, keys you can change, and gamepads that work the menus too.
-- **Saves stay with you.** They are kept in the browser, and memory cards can come from other emulators.
+- **Phone, keyboard or controller.** Touch buttons, keys you can change, and gamepads with sticks and rumble that work the menus too.
+- **Two can play.** A second controller is player 2 on PSX.
+- **Saves stay with you.** They are kept in the browser. Export them, or bring PSX memory cards and GBA saves from other emulators.
 - **Share the kill.** A story or post picture with your paused game hung in the hall.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Blood types
@@ -28,19 +29,22 @@ What each altar accepts:
 | Console | Files |
 | --- | --- |
 | **PSX** | `.chd` `.pbp` `.cue`+`.bin` `.bin` `.iso` `.img` `.ccd`+`.img` `.mds`+`.mdf` `.toc`+`.bin` `.ecm` `.m3u` `.exe` `.psexe` `.ps-exe` |
-| **PSX, beside the disc** | `.sbi` |
+| **PSX, picked together with the disc** | `.sbi` |
 | **GBA** | `.gba` `.agb` `.bin` |
 | **Both** | `.zip` `.7z` |
-| **Memory cards** | `.mcr` `.mcd` `.mc` `.srm` `.gme` `.vgs` `.mem` `.vmp` `.ddf` `.psm` `.ps` |
+| **PSX memory cards** | Any plain 128 KB card (`.mcr` `.mcd` `.mc` `.srm`), `.gme` `.vgs` `.mem` `.vmp` |
+| **GBA saves** | `.sav`, 512 bytes to 128 KB |
 
-For PSX, `.chd` is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
+For PSX, `.chd` (version 5) is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
 is first unpacked into the browser's own storage, and removed when the game stops or at the next start.
+
+A game on several discs starts with the first. When it asks for the next one, pause and choose Change disc.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Anatomy
 
 | Organ | What it does |
 | --- | --- |
-| [`psx/`](psx) | The PSX: processor, 3D maths, graphics, sound, video and disc drive |
+| [`psx/`](psx) | The PSX: processor, 3D maths, graphics, sound, video, disc drive, and [its own BIOS](psx/RESULTS.md#1-how-the-bios-works) |
 | [`gba/`](gba) | The GBA: processor, graphics, sound, cartridges, and its BIOS calls written in Blood |
 | [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
 | [`menu/`](menu) | Draws the altars, the signs, the blood and the share pictures |
@@ -70,7 +74,7 @@ You need [Blood](https://blood-lang.org) 0.0.22 or a compatible version.
 ```
 
 `./build.sh test` runs the blood tests, checks and lint first. The server needs glibc 2.34 or newer.
-`compose.yml` is the live site's setup: it joins an existing Docker network called `idx_default`, so
+`compose.yml` is the live site's setup, for the `dist/` that `./build.sh` made: it joins an existing Docker network called `idx_default`, so
 change that to your own.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Controls
@@ -84,14 +88,16 @@ change that to your own.
 
 P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
 
+PSX games that know the sticks turn them on by themselves. For the others, the left stick works as the
+arrows, and Analog in the pause menu switches the sticks on.
+
 ## <img src=".github/pad.svg" alt="" height="16"> Open wounds
 
 Both consoles run free homebrew at full speed, but this is young blood:
 
-- **Few commercial games have been tried.** Some may not start, or may show glitches.
+- **Only a handful of commercial games have been tried,** and only their opening parts. Others may not start, or may show glitches.
 - **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists every hardware test, passed and failed.
-- **PSX has the original pad without sticks.** A controller's left stick works as the arrows.
-- **One disc per game.** Discs cannot be swapped yet.
+- **No sticks on the touch screen.** Games that need them want a controller.
 - **GBA has no link cable.**
 
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
