@@ -121,6 +121,7 @@ pub fn Asm.driver(mut a: Asm, id: u32) -> u32 {
     a.sw(R_A1, 0x44, R_SP)
     a.sw(R_A2, 0x48, R_SP)
     a.sw(R_A3, 0x4C, R_SP)
+    a.sw(0, 0x50, R_SP)
     a.move_reg(R_S0, 0)
     a.move_reg(R_S1, 0)
     let again = a.here()
@@ -154,6 +155,10 @@ pub fn bios_home(mut m: Machine, i: u32) -> u32 { bios_r32(mut m, m.cpu.r[29] + 
 /// Address of spare word `i` (0 to 7) of a `driver` function.
 @overflow(wrap)
 pub fn bios_local(m: Machine, i: u32) -> u32 { m.cpu.r[29] + 0x10 + i * 4 }
+
+/// Address of two more words of a `driver` function, for the module's own wrapper; the first is 0 at first.
+@overflow(wrap)
+pub fn bios_after(m: Machine) -> u32 { m.cpu.r[29] + 0x50 }
 
 /// Finish a plain function with a result.
 pub fn bios_ret(mut m: Machine, v: u32) -> BiosStep { m.cpu.r[2] = v; .Done }

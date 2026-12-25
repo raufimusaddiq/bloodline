@@ -3125,7 +3125,30 @@ priv fn files_clear_trap_states(mut m: Machine) {
 
 // ---- files_trap ----
 
+/// Runs one of this module's traps. A function that touched a memory card delivers the card's events
+/// before it returns, as a real transfer does.
+@overflow(wrap)
 pub fn files_trap(mut m: Machine, id: u32) -> BiosStep {
+    if id < 0x500 || id >= 0x5FE {
+        let step = files_run(mut m, id)
+        if !(step is .Other) { card_events_drop(mut m) }
+        return step
+    }
+    let after = bios_after(m)
+    if bios_r32(mut m, after) == 0 {
+        let step = files_run(mut m, id)
+        // Only when it is about to return.
+        if !(step is .Done) || m.cpu.r[2] != 0 { return step }
+        bios_w32(mut m, after + 4, m.cpu.r[3])
+    }
+    let spec = card_event_take(mut m)
+    if spec == 0 { return bios_finish(mut m, bios_r32(mut m, after + 4)) }
+    bios_w32(mut m, after, 1)
+    m.cpu.r[9] = 7
+    bios_call(mut m, 0xB0, 0xF000_0011, spec)
+}
+
+priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
     if id == 0x5FE {
         bios_ret(mut m, 0xFFFF_FFFF)
         return .Done

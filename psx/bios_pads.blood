@@ -39,6 +39,7 @@ priv const pads_AUTO_FORMAT: u32 = 0x38
 priv const pads_SKIP_NEW_CARD: u32 = 0x3C
 priv const pads_LAST_PORT: u32 = 0x40
 priv const pads_LAST_DEVID: u32 = 0x44
+priv const pads_SYNC_EVENTS: u32 = 0x4C
 priv const pads_MC_FLAGS: u32 = 0x50
 priv const pads_MC_OP: u32 = 0x58
 priv const pads_MC_SECTOR: u32 = 0x60
@@ -927,7 +928,42 @@ priv fn pads_tick_card(mut m: Machine) {
 
 // ---- synchronous card access used by the device functions ----
 
+/// The card events a real transfer would have delivered during this call, one bit each, for
+/// `files_trap` to deliver before it returns: libmcrd waits for them.
+priv const pads_EVENT_SPECS: [u32; 4] = [0x0004, 0x8000, 0x0100, 0x2000]
+
+priv fn pads_sync_done(mut m: Machine, status: i32) -> i32 {
+    if status >= 0 { pads_w(mut m, pads_SYNC_EVENTS, pads_r(mut m, pads_SYNC_EVENTS) | (1 << status.to_u32())) }
+    status
+}
+
+/// Takes the next event to deliver, 0 when there is none.
+pub fn card_event_take(mut m: Machine) -> u32 {
+    let set = pads_r(mut m, pads_SYNC_EVENTS)
+    // A changed card is reported first, then what came after it.
+    for i in 0u32..4 {
+        let bit = 3 - i
+        if (set & (1 << bit)) != 0 {
+            pads_w(mut m, pads_SYNC_EVENTS, set & ~(1u32 << bit))
+            return pads_EVENT_SPECS[bit.to_u64()]
+        }
+    }
+    0
+}
+
+pub fn card_events_drop(mut m: Machine) { pads_w(mut m, pads_SYNC_EVENTS, 0) }
+
 priv fn pads_sync_read(mut m: Machine, device_id: u32, sector: i32, dst: u32) -> i32 {
+    let status = pads_sync_read_now(mut m, device_id, sector, dst)
+    pads_sync_done(mut m, status)
+}
+
+priv fn pads_sync_write(mut m: Machine, device_id: u32, sector: i32, src: u32) -> i32 {
+    let status = pads_sync_write_now(mut m, device_id, sector, src)
+    pads_sync_done(mut m, status)
+}
+
+priv fn pads_sync_read_now(mut m: Machine, device_id: u32, sector: i32, dst: u32) -> i32 {
     let port = pads_port(device_id)
     if (pads_r(mut m, pads_arr(pads_MC_FLAGS, port)) & 1) == 0 { return -1 }
     if sector < 0 || sector > 0x400 { return -1 }
@@ -961,7 +997,7 @@ priv fn pads_sync_read(mut m: Machine, device_id: u32, sector: i32, dst: u32) ->
     0
 }
 
-priv fn pads_sync_write(mut m: Machine, device_id: u32, sector: i32, src: u32) -> i32 {
+priv fn pads_sync_write_now(mut m: Machine, device_id: u32, sector: i32, src: u32) -> i32 {
     let port = pads_port(device_id)
     if (pads_r(mut m, pads_arr(pads_MC_FLAGS, port)) & 1) == 0 { return -1 }
     if sector < 0 || sector > 0x400 { return -1 }
@@ -1347,6 +1383,7 @@ priv fn pads_dev_init(mut m: Machine, device_id: u32) -> bool {
     let flag = sio_card_flag(m.sio, port).to_u32()
     if pads_r(mut m, pads_SKIP_NEW_CARD) == 0 && (flag & 8) != 0 {
         pads_w(mut m, pads_SKIP_NEW_CARD, 0)
+        let _ = pads_sync_done(mut m, 3)
         return pads_bu_init_dev(mut m, device_id)
     }
     let buf = pads_buf_addr(port)
@@ -1820,6 +1857,7 @@ priv fn pads_a_bu_init(mut m: Machine) -> BiosStep {
     pads_bu_clear(mut m)
     let _ = pads_bu_init_dev(mut m, 0x00)
     let _ = pads_bu_init_dev(mut m, 0x10)
+    card_events_drop(mut m)
     bios_ret(mut m, 0)
 }
 
