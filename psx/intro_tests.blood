@@ -15,3 +15,29 @@ test "intro draws, ends in black and gives way to a button" {
     sio_buttons(mut m.sio, 0, 8)
     assert intro_step(mut m)
 }
+
+test "the intro's sound is loud at the hit, never clips and ends in silence" {
+    let s = intro_sound()
+    let top: f32 = 0.0
+    let hit: f32 = 0.0
+    let from = ((INTRO_STRIP_AT + 3) * INTRO_PICTURE * 2).to_u64()
+    for i in 0..s.len() {
+        let v = std.f32.abs(s[i])
+        top = std.f32.max(top, v)
+        if i >= from && i < from + 8000 { hit = std.f32.max(hit, v) }
+    }
+    assert top < 0.75
+    assert hit > 0.4
+    assert std.f32.abs(s[s.len() - 1]) < 0.01
+}
+
+test "skipping the intro lets its sound die away" {
+    let m = Machine.new()
+    assert !intro_step(mut m)
+    assert m.intro_sound.len() > 0
+    sio_buttons(mut m.sio, 0, 8)
+    assert intro_step(mut m)
+    m.cycle += 768 * 3000
+    mach_spu(mut m)
+    assert m.intro_sound.len() == 0
+}

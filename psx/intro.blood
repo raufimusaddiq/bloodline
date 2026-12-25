@@ -238,7 +238,11 @@ pub fn intro_step(mut m: Machine) -> bool {
     if m.intro_frame == 0 {
         mach_gpu(mut m)
         for w in [0x0000_0000u32, 0x0500_0000, 0x06C6_0260, 0x0704_0010, 0x0800_0027, 0x0300_0000] { gpu_gp1(mut m.gpu, w) }
+        mach_spu(mut m)
         m.intro_start = m.cycle
+        m.intro_sound = intro_sound()
+        m.intro_heard = 0
+        m.intro_tail = INTRO_TAIL
     }
     let t = ((m.cycle - m.intro_start) / INTRO_FRAME_CYCLES).to_u32()
     if t < INTRO_FRAMES.to_u32() && !sio_pressed(m.sio) {
