@@ -1,0 +1,17 @@
+namespace psx
+
+test "intro draws, ends in black and gives way to a button" {
+    let m = Machine.new()
+    assert !intro_step(mut m)
+    m.cycle += 100 * 566_205
+    assert !intro_step(mut m)
+    let lit: u32 = 0
+    for v in m.gpu.vram { if (v & 31) > 20 { lit += 1 } }
+    assert lit > 10_000
+    m.cycle += 60 * 566_205
+    assert intro_step(mut m)
+    for v in m.gpu.vram { assert v == 0 }
+    assert !intro_step(mut m)
+    sio_buttons(mut m.sio, 0, 8)
+    assert intro_step(mut m)
+}

@@ -792,3 +792,6 @@ pub fn sio_reset(mut s: Sio) {
     s.card0.flag = 8
     s.card1.flag = 8
 }
+
+/// Whether any button of either pad is down.
+pub fn sio_pressed(s: Sio) -> bool { (s.pad0.buttons | s.pad1.buttons) != 0 }

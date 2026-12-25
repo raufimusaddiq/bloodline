@@ -1,0 +1,113 @@
+namespace psx
+
+// The first thing the console shows: the grey pad comes together out of its halftone, then the name.
+// Drawn straight into video memory, so it works in front of any built-in BIOS.
+
+const INTRO_FRAMES: u32 = 156
+const INTRO_FADE: u32 = 134
+const INTRO_FRAME_CYCLES: u64 = 566_205
+const INTRO_CELL: u32 = 11
+const INTRO_PAD_X: u32 = (640 - INTRO_PAD_W) / 2
+const INTRO_PAD_Y: u32 = 102
+const INTRO_TEXT_X: u32 = (640 - INTRO_TEXT_W) / 2
+const INTRO_TEXT_Y: u32 = 328
+const INTRO_TEXT_AT: u32 = 52
+const INTRO_SHINE_AT: u32 = 78
+
+const INTRO_DITHER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+@overflow(wrap)
+priv fn intro_noise(x: u32, y: u32) -> u32 {
+    let h = x * 0x9E37_79B1 ^ y * 0x85EB_CA77
+    h = (h ^ (h >> 15)) * 0x2C1B_3C6D
+    (h >> 20) & 15
+}
+
+@inline
+priv fn intro_level(data: [u8], w: u32, x: u32, y: u32) -> u32 {
+    let b = data[((y * w + x) / 2).to_u64()].to_u32()
+    if (x & 1) == 0 { b & 15 } else { b >> 4 }
+}
+
+// A warm grey from the page's ground (0) to off-white (16 levels, two steps each).
+@inline
+priv fn intro_colour(level: u32) -> u16 {
+    let v = 1 + std.num.min(level, 15) * 28 / 15
+    let b = if v > 12 { v - 1 } else { v }
+    (v | (v << 5) | (b << 10)).to_u16()
+}
+
+@inline
+priv fn intro_dither(x: u32, y: u32) -> u32 { INTRO_DITHER[((y & 3) * 4 + (x & 3)).to_u64()].to_u32() }
+
+priv fn intro_draw(mut g: Gpu, t: u32) {
+    let ground = intro_colour(0)
+    let gone = if t > INTRO_FADE { (t - INTRO_FADE) * 17 / (INTRO_FRAMES - 4 - INTRO_FADE) } else { 0 }
+    let half = INTRO_PAD_W / 2
+    for y in 0u32..INTRO_PAD_H {
+        let base = ((INTRO_PAD_Y + y) * 1024 + INTRO_PAD_X).to_u64()
+        for x in 0u32..INTRO_PAD_W {
+            let cx = x / INTRO_CELL
+            let cy = y / INTRO_CELL
+            // Each tile has its moment: the middle first, the ends last, with some disorder.
+            let off = if x > half { x - half } else { half - x }
+            let born = 4 + off / 6 + intro_noise(cx, cy)
+            let level = 0u32
+            if t >= born {
+                level = intro_level(INTRO_PAD, INTRO_PAD_W, x, y)
+                // It lights up as it lands, and again as the shine goes by.
+                if level > 0 {
+                    let age = t - born
+                    if age < 6 { level += 6 - age }
+                    if t >= INTRO_SHINE_AT {
+                        let front = (t - INTRO_SHINE_AT) * 14
+                        let at = cx * INTRO_CELL + (INTRO_PAD_H - cy * INTRO_CELL) / 2
+                        if at < front && front - at < 80 { level += (80 - (front - at)) / 16 }
+                    }
+                }
+            }
+            g.vram[base + x.to_u64()] = if gone > 0 && intro_dither(x, y) < gone { 0 } else { intro_colour(level) }
+        }
+    }
+    for y in 0u32..INTRO_TEXT_H {
+        let base = ((INTRO_TEXT_Y + y) * 1024 + INTRO_TEXT_X).to_u64()
+        for x in 0u32..INTRO_TEXT_W {
+            let c = ground
+            let start = INTRO_TEXT_AT + x / 14
+            if t > start && intro_dither(x, y) < (t - start) * 2 { c = intro_colour(intro_level(INTRO_TEXT, INTRO_TEXT_W, x, y)) }
+            g.vram[base + x.to_u64()] = if gone > 0 && intro_dither(x, y) < gone { 0 } else { c }
+        }
+    }
+    // The ground goes with them.
+    if t == 0 || gone > 0 {
+        for y in 0u32..480 {
+            for x in 0u32..640 {
+                let pad = x >= INTRO_PAD_X && x < INTRO_PAD_X + INTRO_PAD_W && y >= INTRO_PAD_Y && y < INTRO_PAD_Y + INTRO_PAD_H
+                let text = x >= INTRO_TEXT_X && x < INTRO_TEXT_X + INTRO_TEXT_W && y >= INTRO_TEXT_Y && y < INTRO_TEXT_Y + INTRO_TEXT_H
+                if !pad && !text { g.vram[(y * 1024 + x).to_u64()] = if gone > 0 && intro_dither(x, y) < gone { 0 } else { ground } }
+            }
+        }
+    }
+}
+
+/// Shows the intro. Call it again and again, letting time pass, until it returns true.
+/// Any button ends it.
+@overflow(wrap)
+pub fn intro_step(mut m: Machine) -> bool {
+    if m.intro_frame == 0 {
+        mach_gpu(mut m)
+        for w in [0x0000_0000u32, 0x0500_0000, 0x06C6_0260, 0x0704_0010, 0x0800_0027, 0x0300_0000] { gpu_gp1(mut m.gpu, w) }
+        m.intro_start = m.cycle
+    }
+    let t = ((m.cycle - m.intro_start) / INTRO_FRAME_CYCLES).to_u32()
+    if t < INTRO_FRAMES && !sio_pressed(m.sio) {
+        if t + 1 != m.intro_frame { intro_draw(mut m.gpu, t) }
+        m.intro_frame = t + 1
+        return false
+    }
+    for p in mut m.gpu.vram { p = 0 }
+    mach_gpu(mut m)
+    gpu_gp1(mut m.gpu, 0)
+    m.intro_frame = 0
+    true
+}

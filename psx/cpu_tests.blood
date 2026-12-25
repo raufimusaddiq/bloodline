@@ -376,6 +376,7 @@ test "the BIOS intro is skipped only when asked" {
     let _ = cpu_run(mut m, 1)
     assert m.cpu.r[2] == 1
     m.skip_intro = true
+    sio_buttons(mut m.sio, 0, 8)
     m.cpu.r[2] = 0
     m.cpu.pc = 0x8003_0000
     m.cpu.npc = 0x8003_0004
