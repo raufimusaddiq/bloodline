@@ -394,3 +394,18 @@ test "gpu clipping draw area and offset" {
     gpu_gp0(mut g, 1024u32)
     assert g.vram[0].to_u32() == 0
 }
+
+test "gpu textured polygon blends as its own texture page says" {
+    let g = Gpu.new()
+    gpu_gp0(mut g, 0xE300_0000)
+    gpu_gp0(mut g, 0xE400_0000 | (100 << 10) | 100)
+    // The page left before says to subtract, the polygon's own (15 bits, at x 512) says to add.
+    gpu_gp0(mut g, 0xE100_0040)
+    for y in 0..8 { for x in 0..8 {
+        g.vram[y * 1024 + x] = 0x0004
+        g.vram[y * 1024 + 512 + x] = 0x8003
+    } }
+    let words: [u32; 9] = [0x2F80_8080, 0, 0, 8, (0x128 << 16) | 8, 8 << 16, 8 << 8, (8 << 16) | 8, (8 << 8) | 8]
+    for w in words { gpu_gp0(mut g, w) }
+    assert (g.vram[2 * 1024 + 2] & 31) == 7
+}
