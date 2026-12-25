@@ -1701,18 +1701,20 @@ pub fn card_next(mut m: Machine, fcb: u32, entry: u32) -> u32 {
     entry
 }
 
+// Erase, undelete, rename and format return the file error number, 0 when all went well.
+
 @overflow(wrap)
 pub fn card_erase(mut m: Machine, path: [u8]) -> u32 {
     let (device_id, nstart) = pads_parse_path(path)
     let port = pads_port(device_id)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 1 }
+    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 16 }
     pads_mc_reset_status(mut m)
-    if !pads_dev_init(mut m, device_id) { return 1 }
+    if !pads_dev_init(mut m, device_id) { return 16 }
     let pat = pads_BASE + pads_SCRATCH_PAT
     pads_path_to_guest(mut m, path, nstart, pat, 22)
     pads_w(mut m, pads_FIND_MODE, 0)
     let index = pads_bu_next_file(mut m, device_id, 0, pat)
-    if index == -1 { return 1 }
+    if index == -1 { return 2 }
     let idx = index.to_u32()
     let bitmap: [u32; 15] = [0u32; 15]
     pads_dir_set_state(mut m, port, idx, 0xA1)
@@ -1757,7 +1759,7 @@ pub fn card_erase(mut m: Machine, path: [u8]) -> u32 {
             }
             i += 1
         }
-        return 1
+        return 16
     }
     0
 }
@@ -1766,17 +1768,17 @@ pub fn card_erase(mut m: Machine, path: [u8]) -> u32 {
 pub fn card_undelete(mut m: Machine, path: [u8]) -> u32 {
     let (device_id, nstart) = pads_parse_path(path)
     let port = pads_port(device_id)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 1 }
+    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 16 }
     pads_mc_reset_status(mut m)
-    if !pads_dev_init(mut m, device_id) { return 1 }
+    if !pads_dev_init(mut m, device_id) { return 16 }
     let pat = pads_BASE + pads_SCRATCH_PAT
     pads_path_to_guest(mut m, path, nstart, pat, 22)
     pads_w(mut m, pads_FIND_MODE, 0)
-    if pads_bu_next_file(mut m, device_id, 0, pat) != -1 { return 1 }
+    if pads_bu_next_file(mut m, device_id, 0, pat) != -1 { return 17 }
     pads_w(mut m, pads_FIND_MODE, 1)
     let index = pads_bu_next_file(mut m, device_id, 0, pat)
     pads_w(mut m, pads_FIND_MODE, 0)
-    if index == -1 { return 1 }
+    if index == -1 { return 2 }
     let idx = index.to_u32()
     let bitmap: [u32; 15] = [0u32; 15]
     bitmap[idx.to_u64()] = 0x51
@@ -1784,11 +1786,11 @@ pub fn card_undelete(mut m: Machine, path: [u8]) -> u32 {
     let mut_count = size - 1
     let mut_block = index
     while mut_count > 0 {
-        if mut_block < 0 || mut_block >= 15 { return 1 }
+        if mut_block < 0 || mut_block >= 15 { return 16 }
         let b = pads_dir_next(mut m, port, mut_block.to_u32())
-        if b < 0 || b >= 15 || bitmap[b.to_u32().to_u64()] != 0 { return 1 }
+        if b < 0 || b >= 15 || bitmap[b.to_u32().to_u64()] != 0 { return 16 }
         let want: u32 = if mut_count == 1 { 0xA3 } else { 0xA2 }
-        if pads_dir_state(mut m, port, b.to_u32()) != want { return 1 }
+        if pads_dir_state(mut m, port, b.to_u32()) != want { return 16 }
         bitmap[b.to_u32().to_u64()] = 0x52
         mut_block = b
         mut_count -= 1
@@ -1808,7 +1810,7 @@ pub fn card_undelete(mut m: Machine, path: [u8]) -> u32 {
             }
             i += 1
         }
-        return 1
+        return 16
     }
     0
 }
@@ -1818,24 +1820,24 @@ pub fn card_rename(mut m: Machine, path: [u8], to: [u8]) -> u32 {
     let (device_id, ostart) = pads_parse_path(path)
     let (_, nstart) = pads_parse_path(to)
     let port = pads_port(device_id)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 1 }
+    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 16 }
     pads_mc_reset_status(mut m)
-    if !pads_dev_init(mut m, device_id) { return 1 }
+    if !pads_dev_init(mut m, device_id) { return 16 }
     let stored = pads_BASE + pads_SCRATCH_STORED
     pads_path_to_guest(mut m, to, nstart, stored, 20)
     let old = pads_BASE + pads_SCRATCH_OLD
     pads_path_to_guest(mut m, path, ostart, old, 22)
     pads_w(mut m, pads_FIND_MODE, 0)
-    if pads_bu_next_file(mut m, device_id, 0, stored) != -1 { return 1 }
+    if pads_bu_next_file(mut m, device_id, 0, stored) != -1 { return 17 }
     let index = pads_bu_next_file(mut m, device_id, 0, old)
-    if index == -1 { return 1 }
+    if index == -1 { return 2 }
     let idx = index.to_u32()
     let bitmap: [u32; 15] = [0u32; 15]
     bitmap[idx.to_u64()] = 0x51
     pads_name_rename(mut m, port, idx, stored)
     if pads_bu_write_toc(mut m, device_id, bitmap) != 0 {
         pads_name_rename(mut m, port, idx, old)
-        return 1
+        return 16
     }
     0
 }
@@ -1843,9 +1845,9 @@ pub fn card_rename(mut m: Machine, path: [u8], to: [u8]) -> u32 {
 pub fn card_format(mut m: Machine, path: [u8]) -> u32 {
     let (device_id, _) = pads_parse_path(path)
     let port = pads_port(device_id)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 1 }
+    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 { return 16 }
     pads_mc_reset_status(mut m)
-    if pads_bu_format_dev(mut m, device_id) == 0 { return 1 }
+    if pads_bu_format_dev(mut m, device_id) == 0 { return 16 }
     0
 }
 

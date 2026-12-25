@@ -1144,6 +1144,7 @@ priv fn kern_set_conf(mut m: Machine) -> BiosStep {
     m.cpu.sr = m.cpu.sr & ~0x401u32
     mach_irq(mut m)
     if kern_setup(mut m, ev, th) {
+        files_cd_relink(mut m, ev)
         m.cpu.sr = m.cpu.sr | 0x401u32
         mach_irq(mut m)
         return .Done
@@ -1152,6 +1153,7 @@ priv fn kern_set_conf(mut m: Machine) -> BiosStep {
     bios_w32(mut m, kern_CONFIG + 4, old_e)
     bios_w32(mut m, kern_CONFIG + 8, old_s)
     let _ = kern_setup(mut m, old_e, old_t)
+    files_cd_relink(mut m, old_e)
     m.cpu.sr = m.cpu.sr | 0x401u32
     mach_irq(mut m)
     .Done

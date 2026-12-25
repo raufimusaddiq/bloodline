@@ -273,14 +273,22 @@ pub fn bios_tables(mut m: Machine) {
     let at: [u32; 3] = [0x5C4, 0x5E4, 0x604]
     let tables: [u32; 3] = [BIOS_TABLE_A, BIOS_TABLE_B, BIOS_TABLE_C]
     for i in 0..3 {
+        let d = Asm.new(at[i])
+        bios_table_code(mut d, tables[i])
+        bios_place(mut m, d)
+    }
+    bios_vectors(mut m)
+}
+
+// The code at A0h, B0h and C0h that every call goes through.
+pub fn bios_vectors(mut m: Machine) {
+    let at: [u32; 3] = [0x5C4, 0x5E4, 0x604]
+    for i in 0..3 {
         let v = Asm.new(0xA0 + i.to_u32() * 16)
         v.addiu(R_T0, 0, at[i])
         v.jr(R_T0)
         v.nop()
         bios_place(mut m, v)
-        let d = Asm.new(at[i])
-        bios_table_code(mut d, tables[i])
-        bios_place(mut m, d)
     }
 }
 

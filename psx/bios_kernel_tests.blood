@@ -1614,3 +1614,16 @@ test "bios kernel set_conf_without_realloc decodes GetConf" {
     // The OpenBIOS binary in the tree predates the source GetConf asm, so its
     // decoded address is not its config block; ours follows the source/spec.
 }
+
+test "bios kernel set_conf keeps the disc's events" {
+    let a = bios_test_ours()
+    let b = bios_test_open()
+    bios_test_call(mut a, 0, 0x9C, [20, 5, 0x801F_FD00])
+    bios_test_call(mut b, 0, 0x9C, [20, 5, 0x801F_FD00])
+    let ea = bios_r32(mut a, 0x120)
+    let eb = bios_r32(mut b, 0x120)
+    for i in 0..5u32 {
+        for w in 0..3u32 { assert bios_r32(mut a, ea + i * 0x1C + w * 4) == bios_r32(mut b, eb + i * 0x1C + w * 4) }
+    }
+    assert bios_test_call(mut a, 1, 0x08, [0xF000_0010, 0x1000, 0x2000, 0]) == bios_test_call(mut b, 1, 0x08, [0xF000_0010, 0x1000, 0x2000, 0])
+}

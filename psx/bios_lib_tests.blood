@@ -1171,3 +1171,12 @@ test "bios lib ioabort qsort depth and reentry" {
     assert bios_r32(mut ours, inner_base) == 1
     assert bios_r32(mut ours, inner_base + 4) == 2
 }
+
+test "bios lib puts the call vectors back" {
+    let m = bios_test_ours()
+    let was = bios_r32(mut m, 0xB0)
+    bios_w32(mut m, 0xB0, 0)
+    bios_test_call(mut m, 0, 0x45, [])
+    assert was != 0
+    assert bios_r32(mut m, 0xB0) == was
+}

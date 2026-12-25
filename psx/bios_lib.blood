@@ -2053,6 +2053,7 @@ pub fn lib_trap(mut m: Machine, id: u32) -> BiosStep {
             if n == 0x38 { bios_ret(mut m, lib_realloc(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))); return .Done }
             if n == 0x39 { lib_init_heap(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1)); return .Done }
             if n == 0x44 { lib_flushcache(mut m); return .Done }
+            if n == 0x45 { bios_vectors(mut m); return .Done }
             if n == 0x46 { return lib_gpu_dw(mut m) }
             if n == 0x47 { return lib_gpu_send_dma(mut m) }
             if n == 0x48 { return lib_gpu_send_gp1(mut m) }

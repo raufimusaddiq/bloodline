@@ -516,6 +516,8 @@ test "bios pads card image matches OpenBIOS" {
     assert pads_t_same_card(ours, open, 0)
     pads_t_put(mut open, name_old, "FILE2")
     pads_t_put(mut open, name_new, "FILE3")
+    assert card_rename(mut ours, b"bu00:FILE2", b"bu00:FILE2") == 17
+    assert card_erase(mut ours, b"bu00:NOFILE") == 2
     assert card_rename(mut ours, b"bu00:FILE2", b"bu00:FILE3") == pads_t_call_tbl(mut open, 0, 0x6E, [fcb, name_old, fcb, name_new])
     assert pads_t_same_card(ours, open, 0)
 
@@ -611,7 +613,7 @@ test "bios pads card async file and callbacks" {
     let src: u32 = 0x8003_0000
     let dst: u32 = 0x8004_0000
 
-    assert card_format(mut m, b"bu00:") == 1
+    assert card_format(mut m, b"bu00:") == 16
     assert pads_t_call_tbl(mut m, 1, 0x4A, [0]) == 0
     assert pads_t_call_tbl(mut m, 1, 0x4B, []) == 1
     assert pads_t_call_tbl(mut m, 0, 0x55, []) == 0
@@ -678,9 +680,9 @@ test "bios pads card async file and callbacks" {
     assert card_write(mut m, fcb, src, 0x100) == 0
     assert pads_t_call_tbl(mut m, 1, 0x5C, [0]) == 4
     // Busy device calls fail before touching the card.
-    assert card_erase(mut m, b"bu00:AFILE") == 1
-    assert card_rename(mut m, b"bu00:AFILE", b"bu00:OTHER") == 1
-    assert card_undelete(mut m, b"bu00:AFILE") == 1
+    assert card_erase(mut m, b"bu00:AFILE") == 16
+    assert card_rename(mut m, b"bu00:AFILE", b"bu00:OTHER") == 16
+    assert card_undelete(mut m, b"bu00:AFILE") == 16
     let w: u32 = 0
     while w < 6 {
         let _ = pads_t_call_at(mut m, handler, [])
