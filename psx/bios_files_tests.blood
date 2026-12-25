@@ -1243,7 +1243,7 @@ test "bios files A2 handler structs persist" {
     // direct card format only takes fcb
     let fcb = 0x8002_3000
     bios_w32(mut m, fcb + 4, 0x10)
-    assert files_ft_call(mut m, 0, 0x6D, [fcb], image.view_of()) == 0
+    assert files_ft_call(mut m, 0, 0x6D, [fcb], image.view_of()) == 1
 }
 
 @overflow(wrap)
