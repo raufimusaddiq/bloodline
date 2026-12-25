@@ -3,7 +3,7 @@ namespace psx
 // Software rasteriser for the PSX GPU. Vertices arrive already offset by the
 // drawing offset; clipping to the drawing area happens here.
 
-const RAS_DITHER: [i32; 16] = [-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2]
+pub const RAS_DITHER: [i32; 16] = [-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2]
 
 @derive(Copy)
 priv struct RasVert {
@@ -35,23 +35,23 @@ priv struct RasCtx {
 }
 
 @derive(Copy)
-struct RasGrad {
-    x: i64
-    y: i64
+pub struct RasGrad {
+    pub x: i64
+    pub y: i64
 }
 
 
 @derive(Copy)
-struct RasTex {
-    page_x: i32
-    page_y: i32
-    clut_x: i32
-    clut_y: i32
-    mx: i32
-    my: i32
-    ox: i32
-    oy: i32
-    depth: i32
+pub struct RasTex {
+    pub page_x: i32
+    pub page_y: i32
+    pub clut_x: i32
+    pub clut_y: i32
+    pub mx: i32
+    pub my: i32
+    pub ox: i32
+    pub oy: i32
+    pub depth: i32
 }
 
 @overflow(wrap)
@@ -90,7 +90,7 @@ priv fn ras_ceil_div(a: i64, b: i64) -> i64 {
 }
 
 @overflow(wrap)
-@inline
+@inline(always)
 priv fn ras_vram_idx(x: i32, y: i32) -> u64 {
     (((y & 511) * 1024 + (x & 1023)) & 524287).to_u64()
 }
@@ -118,7 +118,7 @@ priv fn ras_pack5(r: i32, g: i32, b: i32, x: i32, y: i32, dither: bool) -> u32 {
 }
 
 @overflow(wrap)
-@inline
+@inline(always)
 priv fn ras_blend(back: u32, front: u32, mode: i32) -> u32 {
     let br = (back & 31).to_i32()
     let bg = ((back >> 5) & 31).to_i32()
@@ -157,7 +157,7 @@ priv fn ras_blend(back: u32, front: u32, mode: i32) -> u32 {
 
 // Fetch a texel for the given 8-bit coordinates. Returns 0x0000 for transparent.
 @overflow(wrap)
-@inline
+@inline(always)
 priv fn ras_texel(g: Gpu, ti: RasTex, u_in: i32, v_in: i32) -> u32 {
     let u: i32 = u_in & 255
     let v: i32 = v_in & 255
@@ -177,7 +177,7 @@ priv fn ras_texel(g: Gpu, ti: RasTex, u_in: i32, v_in: i32) -> u32 {
 }
 
 @overflow(wrap)
-@inline
+@inline(always)
 priv fn ras_shade_texel(texel: u32, c: u32, raw: bool, x: i32, y: i32, dither: bool) -> u32 {
     if raw {
         return texel & 0x7fff
@@ -195,7 +195,7 @@ priv fn ras_shade_texel(texel: u32, c: u32, raw: bool, x: i32, y: i32, dither: b
 }
 
 @overflow(wrap)
-@inline
+@inline(always)
 priv fn ras_write_pixel(mut g: Gpu, ctx: RasCtx, x: i32, y: i32, color: u32, blend_on: bool, out_bit15: bool) -> () {
     let idx = ras_vram_idx(x, y)
     let old = g.vram[idx].to_u32()

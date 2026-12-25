@@ -1,13 +1,13 @@
 namespace psx
 
-fn gpu_t_put(mut g: Gpu, x: u32, y: u32, v: u32) {
+pub fn gpu_t_put(mut g: Gpu, x: u32, y: u32, v: u32) {
     gpu_gp0(mut g, 0xa0000000)
     gpu_gp0(mut g, (x & 0x3ff) | ((y & 0x1ff) << 16))
     gpu_gp0(mut g, 1 | (1 << 16))
     gpu_gp0(mut g, v)
 }
 
-fn gpu_t_get(mut g: Gpu, x: u32, y: u32) -> u32 {
+pub fn gpu_t_get(mut g: Gpu, x: u32, y: u32) -> u32 {
     gpu_gp0(mut g, 0xc0000000)
     gpu_gp0(mut g, (x & 0x3ff) | ((y & 0x1ff) << 16))
     gpu_gp0(mut g, 1 | (1 << 16))
@@ -19,24 +19,24 @@ priv fn gpu_t_mask(mut g: Gpu, setb: bool, checkb: bool) {
     gpu_gp0(mut g, 0xe6000000 | v)
 }
 
-fn gpu_t_fill(mut g: Gpu, x: u32, y: u32, w: u32, h: u32, color: u32) {
+pub fn gpu_t_fill(mut g: Gpu, x: u32, y: u32, w: u32, h: u32, color: u32) {
     gpu_gp0(mut g, 0x02000000 | (color & 0xffffff))
     gpu_gp0(mut g, (x & 0x7ff) | ((y & 0x7ff) << 16))
     gpu_gp0(mut g, (w & 0x3ff) | ((h & 0x1ff) << 16))
 }
 
-fn gpu_t_area(mut g: Gpu, x1: u32, y1: u32, x2: u32, y2: u32) {
+pub fn gpu_t_area(mut g: Gpu, x1: u32, y1: u32, x2: u32, y2: u32) {
     gpu_gp0(mut g, 0xe3000000 | (x1 & 0x3ff) | ((y1 & 0x3ff) << 10))
     gpu_gp0(mut g, 0xe4000000 | (x2 & 0x3ff) | ((y2 & 0x3ff) << 10))
 }
 
-fn gpu_t_rect(mut g: Gpu, flags: u32, color: u32, x: i32, y: i32, w: u32, h: u32) {
+pub fn gpu_t_rect(mut g: Gpu, flags: u32, color: u32, x: i32, y: i32, w: u32, h: u32) {
     gpu_gp0(mut g, 0x60000000 | (flags << 24) | (color & 0xffffff))
     gpu_gp0(mut g, (x & 0x7ff).to_u32() | (((y & 0x7ff) << 16).to_u32()))
     gpu_gp0(mut g, (w & 0xffff) | ((h & 0xffff) << 16))
 }
 
-fn gpu_t_init_blank() -> Gpu {
+pub fn gpu_t_init_blank() -> Gpu {
     let g = Gpu.new()
     gpu_t_fill(mut g, 0, 0, 512, 256, 0)
     gpu_t_fill(mut g, 512, 0, 512, 256, 0)

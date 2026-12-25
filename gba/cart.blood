@@ -19,45 +19,45 @@ priv struct CartRtcParts {
 }
 
 pub struct Cart {
-    kind: u32
-    data: Vec<u8>
-    save_len: u32
-    changed: u64
-    f_state: u32
-    f_erase: u32
-    f_id: bool
-    f_prog: bool
-    f_bank_sel: bool
-    f_bank: u32
-    e_pos: u32
-    e_read: bool
-    e_addr: u32
-    e_addr_bits: u32
-    e_data: u64
-    e_read_buf: u64
-    e_have_read: bool
-    gpio_data: u16
-    gpio_dir: u16
-    gpio_ctrl: u16
-    rtc_prev_sck: bool
-    rtc_prev_cs: bool
-    rtc_bits: u32
-    rtc_byte: u32
-    rtc_byte_idx: u32
-    rtc_cmd: u32
-    rtc_read: bool
-    rtc_params: u32
-    rtc_in: [u8; 8]
-    rtc_out: [u8; 8]
-    rtc_out_len: u32
-    rtc_out_bit: u32
-    rtc_out_active: bool
-    rtc_control: u8
-    rtc_unix: u64
+    pub kind: u32
+    pub data: Vec<u8>
+    pub save_len: u32
+    pub changed: u64
+    pub f_state: u32
+    pub f_erase: u32
+    pub f_id: bool
+    pub f_prog: bool
+    pub f_bank_sel: bool
+    pub f_bank: u32
+    pub e_pos: u32
+    pub e_read: bool
+    pub e_addr: u32
+    pub e_addr_bits: u32
+    pub e_data: u64
+    pub e_read_buf: u64
+    pub e_have_read: bool
+    pub gpio_data: u16
+    pub gpio_dir: u16
+    pub gpio_ctrl: u16
+    pub rtc_prev_sck: bool
+    pub rtc_prev_cs: bool
+    pub rtc_bits: u32
+    pub rtc_byte: u32
+    pub rtc_byte_idx: u32
+    pub rtc_cmd: u32
+    pub rtc_read: bool
+    pub rtc_params: u32
+    pub rtc_in: [u8; 8]
+    pub rtc_out: [u8; 8]
+    pub rtc_out_len: u32
+    pub rtc_out_bit: u32
+    pub rtc_out_active: bool
+    pub rtc_control: u8
+    pub rtc_unix: u64
     // The game has set the clock itself.
-    rtc_set: bool
-    rtc_dow_zero: bool
-    rtc_force_irq: bool
+    pub rtc_set: bool
+    pub rtc_dow_zero: bool
+    pub rtc_force_irq: bool
 }
 
 pub fn Cart.new() -> Cart {

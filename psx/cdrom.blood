@@ -3,113 +3,113 @@ namespace psx
 // PSX CD-ROM controller (CXD1199-ish host interface) and XA/CDDA audio.
 // No heap allocation after Cdrom.new(): all buffers are preallocated fixed Vecs.
 
-const cd_RING: u32 = 48
-const cd_SECTOR: u32 = 2352
-const cd_QMAX: u32 = 16
-const cd_XA_CAP: u32 = 32768
-const cd_CYC_SECTOR_1: i64 = 451584
-const cd_CYC_SECTOR_2: i64 = 225792
-const cd_STEP_37800: u32 = 56174
-const cd_STEP_18900: u32 = 28087
-const cd_CMD_LAT: i64 = 20000
-const cd_ACK_GAP: i64 = 3000
-const cd_FIRST: i64 = 30000
-const cd_FIRST_LATE: i64 = 60000
-const cd_GETID_WAIT: i64 = 18944
-const cd_PAUSE_1: i64 = 0x21181c
-const cd_LID: i64 = 67_737_600
-const cd_PAUSE_2: i64 = 0x10bd93
-const cd_PAUSE_IDLE: i64 = 0x1df2
-const cd_STOP_1: i64 = 0xd38aca
-const cd_STOP_2: i64 = 0x18a6076
-const cd_STOP_IDLE: i64 = 0x1d7b
-const cd_SEEK_BASE: i64 = 0x40000
-const cd_SPINUP: i64 = 0x40000
-const cd_READTOC_SECOND: i64 = 33868800
-const cd_XA_POS: [i32; 4] = [0, 60, 115, 98]
-const cd_XA_NEG: [i32; 4] = [0, 0, -52, -55]
+pub const cd_RING: u32 = 48
+pub const cd_SECTOR: u32 = 2352
+pub const cd_QMAX: u32 = 16
+pub const cd_XA_CAP: u32 = 32768
+pub const cd_CYC_SECTOR_1: i64 = 451584
+pub const cd_CYC_SECTOR_2: i64 = 225792
+pub const cd_STEP_37800: u32 = 56174
+pub const cd_STEP_18900: u32 = 28087
+pub const cd_CMD_LAT: i64 = 20000
+pub const cd_ACK_GAP: i64 = 3000
+pub const cd_FIRST: i64 = 30000
+pub const cd_FIRST_LATE: i64 = 60000
+pub const cd_GETID_WAIT: i64 = 18944
+pub const cd_PAUSE_1: i64 = 0x21181c
+pub const cd_LID: i64 = 67_737_600
+pub const cd_PAUSE_2: i64 = 0x10bd93
+pub const cd_PAUSE_IDLE: i64 = 0x1df2
+pub const cd_STOP_1: i64 = 0xd38aca
+pub const cd_STOP_2: i64 = 0x18a6076
+pub const cd_STOP_IDLE: i64 = 0x1d7b
+pub const cd_SEEK_BASE: i64 = 0x40000
+pub const cd_SPINUP: i64 = 0x40000
+pub const cd_READTOC_SECOND: i64 = 33868800
+pub const cd_XA_POS: [i32; 4] = [0, 60, 115, 98]
+pub const cd_XA_NEG: [i32; 4] = [0, 0, -52, -55]
 
 pub struct Cdrom {
-    disc: Disc,
-    has_disc: bool,
+    pub disc: Disc,
+    pub has_disc: bool,
     /// When an open lid closes on the disc in it; 0 when it is closed.
-    lid_at: i64,
-    now: i64,
-    next_ok: i64,
-    bank: u8,
-    param: Vec<u8>,
-    param_len: u32,
-    result: Vec<u8>,
-    result_len: u32,
-    result_pos: u32,
-    result_ready: bool,
-    q_type: Vec<u8>,
-    q_at: Vec<i64>,
-    q_len: Vec<u8>,
-    q_data: Vec<u8>,
-    q_head: u32,
-    q_count: u32,
-    cur_int: u8,
-    hintmask: u8,
-    busy: bool,
-    cmd: u8,
-    cmd_timer: i64,
-    status: u8,
-    mode: u8,
-    filter_file: u8,
-    filter_channel: u8,
-    muted: bool,
-    setloc_lba: i32,
-    setloc_pending: bool,
-    cur_lba: i32,
-    op_kind: u8,
-    op_at: i64,
-    op_arg: i32,
-    read_active: bool,
-    read_lba: i32,
-    read_next: i64,
-    read_last_lba: i32,
-    read_last_valid: bool,
-    play_started: bool,
-    play_start_lba: i32,
-    play_origin: i64,
-    play_skip_frames: i64,
-    play_tick_lba: i32,
-    play_track_end: i32,
-    play_fast: i32,
-    play_fast_at: i64,
-    play_audio_frames: i64,
-    ring_lba: Vec<i32>,
-    ring_data: Vec<u8>,
-    deliver_buf: Vec<u8>,
-    pending_buf: Vec<u8>,
-    pending_valid: bool,
-    pending_at: i64,
-    pending_status: u8,
-    latest_hdr: Vec<u8>,
-    latest_valid: bool,
-    latest_lba: i32,
-    data_buf: Vec<u8>,
-    data_len: u32,
-    data_pos: u32,
-    drq: bool,
-    atv_pend: Vec<u8>,
-    atv_act: Vec<u8>,
-    adp_mute: bool,
-    ci_reg: u8,
-    xa_raw: Vec<u8>,
-    xa_pcm: Vec<i32>,
-    xa_head: u32,
-    xa_tail: u32,
-    xa_count: u32,
-    xa_phase: u32,
-    xa_step: u32,
-    xa_l_old: i32,
-    xa_l_older: i32,
-    xa_r_old: i32,
-    xa_r_older: i32,
+    pub lid_at: i64,
+    pub now: i64,
+    pub next_ok: i64,
+    pub bank: u8,
+    pub param: Vec<u8>,
+    pub param_len: u32,
+    pub result: Vec<u8>,
+    pub result_len: u32,
+    pub result_pos: u32,
+    pub result_ready: bool,
+    pub q_type: Vec<u8>,
+    pub q_at: Vec<i64>,
+    pub q_len: Vec<u8>,
+    pub q_data: Vec<u8>,
+    pub q_head: u32,
+    pub q_count: u32,
+    pub cur_int: u8,
+    pub hintmask: u8,
+    pub busy: bool,
+    pub cmd: u8,
+    pub cmd_timer: i64,
+    pub status: u8,
+    pub mode: u8,
+    pub filter_file: u8,
+    pub filter_channel: u8,
+    pub muted: bool,
+    pub setloc_lba: i32,
+    pub setloc_pending: bool,
+    pub cur_lba: i32,
+    pub op_kind: u8,
+    pub op_at: i64,
+    pub op_arg: i32,
+    pub read_active: bool,
+    pub read_lba: i32,
+    pub read_next: i64,
+    pub read_last_lba: i32,
+    pub read_last_valid: bool,
+    pub play_started: bool,
+    pub play_start_lba: i32,
+    pub play_origin: i64,
+    pub play_skip_frames: i64,
+    pub play_tick_lba: i32,
+    pub play_track_end: i32,
+    pub play_fast: i32,
+    pub play_fast_at: i64,
+    pub play_audio_frames: i64,
+    pub ring_lba: Vec<i32>,
+    pub ring_data: Vec<u8>,
+    pub deliver_buf: Vec<u8>,
+    pub pending_buf: Vec<u8>,
+    pub pending_valid: bool,
+    pub pending_at: i64,
+    pub pending_status: u8,
+    pub latest_hdr: Vec<u8>,
+    pub latest_valid: bool,
+    pub latest_lba: i32,
+    pub data_buf: Vec<u8>,
+    pub data_len: u32,
+    pub data_pos: u32,
+    pub drq: bool,
+    pub atv_pend: Vec<u8>,
+    pub atv_act: Vec<u8>,
+    pub adp_mute: bool,
+    pub ci_reg: u8,
+    pub xa_raw: Vec<u8>,
+    pub xa_pcm: Vec<i32>,
+    pub xa_head: u32,
+    pub xa_tail: u32,
+    pub xa_count: u32,
+    pub xa_phase: u32,
+    pub xa_step: u32,
+    pub xa_l_old: i32,
+    pub xa_l_older: i32,
+    pub xa_r_old: i32,
+    pub xa_r_older: i32,
     /// Sectors whose subchannel Q does not check out (LibCrypt), from the disc's .sbi.
-    q_bad: Vec<i32>,
+    pub q_bad: Vec<i32>,
 }
 
 pub fn Cdrom.new() -> Cdrom {
@@ -233,7 +233,7 @@ priv fn cd_q_lba(c: Cdrom) -> i32 {
     lba
 }
 
-const cd_SBI_MAX: u64 = 4096
+pub const cd_SBI_MAX: u64 = 4096
 
 /// Takes a .sbi: "SBI\0", then for each altered sector its BCD position, a type and the bytes of
 /// that type. The position is all that is needed. False leaves nothing changed.

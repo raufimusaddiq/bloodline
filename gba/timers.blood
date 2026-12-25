@@ -1,13 +1,13 @@
 namespace gba
 
-const TIM_BIG: u64 = 0x003F_FFFF_FFFF
+pub const TIM_BIG: u64 = 0x003F_FFFF_FFFF
 
 @derive(Copy)
 pub struct Timers {
-    reload: [u16; 4]
-    counter: [u16; 4]
-    control: [u16; 4]
-    frac: [u32; 4]
+    pub reload: [u16; 4]
+    pub counter: [u16; 4]
+    pub control: [u16; 4]
+    pub frac: [u32; 4]
 }
 
 pub fn Timers.new() -> Timers {

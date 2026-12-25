@@ -2,18 +2,18 @@ namespace gba
 
 // What the page sees: one loaded cartridge, its save and the sound waiting to be played.
 
-const core_AUDIO_CAP: u64 = 96000
+pub const core_AUDIO_CAP: u64 = 96000
 // 2026-01-01 00:00:00 UTC. The page gives no clock, so the cartridge's starts here.
-const core_RTC_BASE: u64 = 1767225600
-const core_FRAME_DONE: u32 = 0
-const core_STOPPED: u32 = 2
+pub const core_RTC_BASE: u64 = 1767225600
+pub const core_FRAME_DONE: u32 = 0
+pub const core_STOPPED: u32 = 2
 
 pub struct Core {
     pub m: Machine
     /// Interleaved stereo at 48 kHz that the host has not taken yet.
     pub audio: Vec<f32>
     pub audio_len: u64
-    scratch: Vec<f32>
+    pub scratch: Vec<f32>
     pub loaded: bool
     pub frames: u64
     pub error: str

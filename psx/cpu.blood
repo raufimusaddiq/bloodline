@@ -60,7 +60,7 @@ pub fn Cpu.new() -> Cpu {
 
 // ---- register write and exception helpers ----
 @overflow(wrap)
-@inline
+@inline(always)
 priv fn cpu_wr(mut m: Machine, rd: u32, val: u32) {
     if rd != 0 {
         if m.cpu.load_reg == rd { m.cpu.load_reg = 0 }
@@ -68,7 +68,7 @@ priv fn cpu_wr(mut m: Machine, rd: u32, val: u32) {
     }
 }
 
-@inline
+@inline(always)
 priv fn cpu_set_pending(mut m: Machine, rt: u32, val: u32) {
     if rt != 0 {
         m.cpu.new_load_reg = rt
@@ -77,7 +77,7 @@ priv fn cpu_set_pending(mut m: Machine, rt: u32, val: u32) {
 }
 
 @overflow(wrap)
-@inline
+@inline(always)
 priv fn cpu_commit_loads(mut m: Machine) {
     if m.cpu.load_reg != 0 {
         let rd = m.cpu.load_reg
@@ -205,7 +205,7 @@ priv fn cpu_branch_target(cur_pc: u32, imm: u32) -> u32 {
     cur_pc + 4 + (bus_sext16(imm) << 2)
 }
 
-@inline
+@inline(always)
 priv fn cpu_branch_set(mut m: Machine, cur_pc: u32, target: u32, taken: bool) {
     m.cpu.branch_pc = cur_pc
     m.cpu.branch_taken = taken

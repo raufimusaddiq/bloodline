@@ -4,10 +4,10 @@ namespace psx
 // for each button, a heavy hit as the red strip lands, and a rush as it all flies apart.
 // Times are the pictures `intro.blood` counts in.
 
-const INTRO_PICTURE: i32 = 737
-const INTRO_SAMPLES: i32 = INTRO_FRAMES * INTRO_PICTURE
+pub const INTRO_PICTURE: i32 = 737
+pub const INTRO_SAMPLES: i32 = INTRO_FRAMES * INTRO_PICTURE
 /// Samples over which the sound dies away when the intro is over or skipped.
-const INTRO_TAIL: i32 = 2048
+pub const INTRO_TAIL: i32 = 2048
 
 @derive(Copy)
 priv struct IntroVoice {

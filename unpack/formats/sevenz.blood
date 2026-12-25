@@ -1,11 +1,11 @@
 /// 7z archives with Copy, LZMA and LZMA2. Layout from 7zFormat.txt in the 7-Zip SDK.
 namespace unpack
 
-const HEADER_MAX: u64 = 16_777_216
-const METHOD_COPY: u64 = 0
-const METHOD_LZMA: u64 = 0x030101
-const METHOD_LZMA2: u64 = 0x21
-const METHOD_AES: u64 = 0x06F10701
+pub const HEADER_MAX: u64 = 16_777_216
+pub const METHOD_COPY: u64 = 0
+pub const METHOD_LZMA: u64 = 0x030101
+pub const METHOD_LZMA2: u64 = 0x21
+pub const METHOD_AES: u64 = 0x06F10701
 
 pub struct SevenFolder {
     /// The one coder's method, or none for a chain this reader cannot run.
@@ -16,11 +16,11 @@ pub struct SevenFolder {
     pub at: u64
     pub packed: u64
     pub size: u64
-    ins: u64
-    outs: u64
-    main_out: u64
-    streams: u64
-    crc: Option<u64>
+    pub ins: u64
+    pub outs: u64
+    pub main_out: u64
+    pub streams: u64
+    pub crc: Option<u64>
 }
 
 pub struct SevenMember {
@@ -324,13 +324,13 @@ pub fn seven_folder_start(f: SevenFolder, file: u32) -> SevenStream fails { Bad 
 
 /// A folder being decoded in order.
 pub struct SevenStream {
-    feed: Feed
-    method: u64
+    pub feed: Feed
+    pub method: u64
     /// LZMA2, or its inner decoder for plain LZMA.
-    coder: Lzma2
+    pub coder: Lzma2
     pub at: u64
-    size: u64
-    started: bool
+    pub size: u64
+    pub started: bool
 }
 
 /// Moves on to `to` in a stored folder without reading what lies between.

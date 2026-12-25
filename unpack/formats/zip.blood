@@ -1,9 +1,9 @@
 /// ZIP archives: stored and deflated members, with the 64 bit sizes of large files.
 namespace unpack
 
-const DIR_MAX: u64 = 16_777_216
+pub const DIR_MAX: u64 = 16_777_216
 pub const MEMBERS_MAX: u64 = 20_000
-const NAME_MAX: u64 = 1024
+pub const NAME_MAX: u64 = 1024
 
 pub struct ZipMember {
     pub name: str

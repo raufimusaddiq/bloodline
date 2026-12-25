@@ -90,7 +90,7 @@ pub fn draw_stone(mut c: Canvas, p: Pen, st: Station, scale: f32) {
 }
 
 // Bloodline's game pad in old game pixels, one row a line, its leftmost pixel in the highest bit.
-const PAD: [i32; 9] = [
+pub const PAD: [i32; 9] = [
     0b0011111000001111100,
     0b0111111100011111110,
     0b1111011111111101111,

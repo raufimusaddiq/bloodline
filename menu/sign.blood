@@ -8,10 +8,10 @@ pub const SIGN_PAD: f32 = 0.62
 pub const SIGN_RISE: f32 = 0.4
 pub const SIGN_SPACE: f32 = 0.1
 
-const FINE: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-const COARSE: [i32; 4] = [0, 2, 3, 1]
-const C_SILVER: u32 = 0xFFBEBEBE
-const C_EDGE: u32 = 0xFF333333
+pub const FINE: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+pub const COARSE: [i32; 4] = [0, 2, 3, 1]
+pub const C_SILVER: u32 = 0xFFBEBEBE
+pub const C_EDGE: u32 = 0xFF333333
 
 /// The sign round letters `wide` across, starting at `tx` on baseline `ty`.
 pub fn sign_box(tx: f32, ty: i32, wide: f32, px: f32) -> Box {

@@ -12,7 +12,7 @@ pub layer unpack.Source.Host: unpack.Source needs { HostIo } {
     }
 }
 
-const FAILED: u32 = 0xFFFF_FFFF
+pub const FAILED: u32 = 0xFFFF_FFFF
 
 priv struct Session {
     u: unpack.Unpack

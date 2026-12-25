@@ -2,15 +2,15 @@ namespace menu
 
 /// A distance field font handed in by the page; see the file format beside the fonts.
 pub struct Font {
-    data: Vec<u8>
-    ok: bool = false
-    count: i32 = 0
-    cw: i32 = 0
-    ch: i32 = 0
-    base: i32 = 0
+    pub data: Vec<u8>
+    pub ok: bool = false
+    pub count: i32 = 0
+    pub cw: i32 = 0
+    pub ch: i32 = 0
+    pub base: i32 = 0
     /// Advance in pixels at em size 48.
-    adv: f32 = 24.0
-    spread: f32 = 6.0
+    pub adv: f32 = 24.0
+    pub spread: f32 = 6.0
 }
 
 pub fn Font.new() -> Font { Font { data: Vec.filled(FONT_CAP, 0) } }
@@ -68,9 +68,9 @@ priv fn texel(f: Font, glyph: i32, x: i32, y: i32) -> f32 {
 /// over 0 cuts them from square dots of that many device pixels instead of smoothing their edges.
 @derive(Copy)
 pub struct Type {
-    col: u32 = C_WHITE
-    weight: f32 = 0.0
-    cell: i32 = 0
+    pub col: u32 = C_WHITE
+    pub weight: f32 = 0.0
+    pub cell: i32 = 0
 }
 
 priv fn glyph(mut c: Canvas, f: Font, g: i32, pen: f32, baseline: i32, px: f32, t: Type) {

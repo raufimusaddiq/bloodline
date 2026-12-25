@@ -1,17 +1,17 @@
 /// MAME CHD version 5 CD images, as `chdman createcd` writes them.
 namespace unpack
 
-const FRAME: u64 = 2448
-const SUB: u64 = 96
-const CD_ZLIB: u64 = 0x63647A6C
-const CD_LZMA: u64 = 0x63646C7A
-const CD_FLAC: u64 = 0x6364666C
-const CD_ZSTD: u64 = 0x63647A73
+pub const FRAME: u64 = 2448
+pub const SUB: u64 = 96
+pub const CD_ZLIB: u64 = 0x63647A6C
+pub const CD_LZMA: u64 = 0x63646C7A
+pub const CD_FLAC: u64 = 0x6364666C
+pub const CD_ZSTD: u64 = 0x63647A73
 /// Map entry kinds.
-const KIND_NONE: u64 = 4
-const KIND_SELF: u64 = 5
-const KIND_PARENT: u64 = 6
-const CACHED: u64 = 16
+pub const KIND_NONE: u64 = 4
+pub const KIND_SELF: u64 = 5
+pub const KIND_PARENT: u64 = 6
+pub const CACHED: u64 = 16
 
 @derive(Copy)
 priv struct Entry {
@@ -40,17 +40,17 @@ pub struct ChdTrack {
 }
 
 pub struct Chd {
-    file: u32
-    size: u64
-    hunk_bytes: u64
-    codecs: [u64; 4]
-    map: Vec<Entry>
-    cache: Vec<Hunk>
-    clock: u64
-    lzma: Lzma
-    ecc: Ecc
-    left: Vec<i64>
-    right: Vec<i64>
+    pub file: u32
+    pub size: u64
+    pub hunk_bytes: u64
+    pub codecs: [u64; 4]
+    pub map: Vec<Entry>
+    pub cache: Vec<Hunk>
+    pub clock: u64
+    pub lzma: Lzma
+    pub ecc: Ecc
+    pub left: Vec<i64>
+    pub right: Vec<i64>
     pub tracks: Vec<ChdTrack>
 }
 

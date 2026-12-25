@@ -3,22 +3,22 @@ namespace menu
 // Fine halftone in the manner of an engraving: each small cell takes one of four inks,
 // chosen between neighbours by an ordered pattern, with a thin dark gap round each dot.
 
-const BAYER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+pub const BAYER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 
 /// Light across a shape: the value at its top left corner and how it changes to the far edges.
 @derive(Copy)
 pub struct Light {
-    base: i32 = 0
-    across: i32 = 0
-    down: i32 = 0
-    grain: i32 = 14
+    pub base: i32 = 0
+    pub across: i32 = 0
+    pub down: i32 = 0
+    pub grain: i32 = 14
 }
 
 /// The cell size in device pixels, and how much light this altar gets out of 256.
 @derive(Copy)
 pub struct Pen {
-    cell: i32 = 3
-    gain: i32 = 256
+    pub cell: i32 = 3
+    pub gain: i32 = 256
 }
 
 priv fn ink(level: i32) -> u32 {

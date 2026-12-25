@@ -5,16 +5,16 @@ pub const S_SELECT: u64 = 1
 pub const S_BACK: u64 = 2
 pub const S_DROP: u64 = 3
 pub const S_ALERT: u64 = 4
-const NO_SOUND: u64 = 5
+pub const NO_SOUND: u64 = 5
 pub const SOUND_MAX_FRAMES: u64 = 28800
 
-const CLIP_FRAMES: [u64; 5] = [2160, 11520, 8160, 28800, 15360]
-const CLIP_STARTS: [u64; 5] = [0, 2160, 13680, 21840, 50640]
+pub const CLIP_FRAMES: [u64; 5] = [2160, 11520, 8160, 28800, 15360]
+pub const CLIP_STARTS: [u64; 5] = [0, 2160, 13680, 21840, 50640]
 
 /// The short clips, synthesised once, and the one waiting for the host.
 pub struct Sounds {
-    data: Vec<f32>
-    pending: u64 = 5
+    pub data: Vec<f32>
+    pub pending: u64 = 5
 }
 
 @derive(Copy)

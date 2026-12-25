@@ -11,8 +11,8 @@ pub const KIND_IMAGE: u64 = 2
 pub const KIND_EXE: u64 = 3
 pub const KIND_EXTRACT: u64 = 5
 
-const GBA_MAX: u64 = 33_554_432
-const PASSWORD: str = "This archive has a password, so it cannot be opened."
+pub const GBA_MAX: u64 = 33_554_432
+pub const PASSWORD: str = "This archive has a password, so it cannot be opened."
 
 pub struct Unpack {
     pub inputs: Vec<Input>
@@ -20,18 +20,18 @@ pub struct Unpack {
     pub cue: str
     pub note: str
     pub files: Vec<VFile>
-    chd: Vec<Chd>
-    pbp: Vec<Pbp>
-    ecm: Vec<Ecm>
-    toc: Vec<TocTrack>
+    pub chd: Vec<Chd>
+    pub pbp: Vec<Pbp>
+    pub ecm: Vec<Ecm>
+    pub toc: Vec<TocTrack>
     /// For an archive: what to take out, by member number.
     pub picks: Vec<u64>
-    archive: Vec<Archive>
-    taking: Taking
+    pub archive: Vec<Archive>
+    pub taking: Taking
     /// The first input that is the game: after an archive, the files taken out of it.
-    from: u64
+    pub from: u64
     /// The members asked for so far, over all rounds.
-    taken: Vec<u64>
+    pub taken: Vec<u64>
 }
 
 pub fn Unpack.new() -> Unpack {

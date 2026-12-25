@@ -2,8 +2,8 @@ namespace psx
 
 // DMA transfers. Data moves at once; the channel finishes a little later.
 
-const LIST_NODES: u32 = 0x40000
-const LIST_WORDS: u32 = 0x100000
+pub const LIST_NODES: u32 = 0x40000
+pub const LIST_WORDS: u32 = 0x100000
 
 @inline
 priv fn xfer_at(addr: u32) -> u64 {

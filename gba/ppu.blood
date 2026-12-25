@@ -1,19 +1,19 @@
 namespace gba
 
-const PPU_W: u64 = 240
-const PPU_H: u64 = 160
-const PPU_FRAME_PIXELS: u64 = 38400
+pub const PPU_W: u64 = 240
+pub const PPU_H: u64 = 160
+pub const PPU_FRAME_PIXELS: u64 = 38400
 
 /// GBA picture processing unit state: 240x160 RGBA frame (0xAABBGGRR bytes in
 /// memory), per-line scratch buffers and internal BG2/BG3 affine reference points.
 pub struct Ppu {
-    frame: Vec<u32>
-    ref_x: [i32; 2]
-    ref_y: [i32; 2]
-    bg_line: [u16; 960]
-    bg_pri: [u32; 4]
-    obj_line: [u32; 240]
-    obj_win: [u8; 240]
+    pub frame: Vec<u32>
+    pub ref_x: [i32; 2]
+    pub ref_y: [i32; 2]
+    pub bg_line: [u16; 960]
+    pub bg_pri: [u32; 4]
+    pub obj_line: [u32; 240]
+    pub obj_win: [u8; 240]
     /// When true, 15-bit colours get a mild GBA-LCD-like correction.
     pub color_correct: bool
 }
@@ -51,43 +51,43 @@ pub fn ppu_frame_copy(p: Ppu, mut out: [u32]) {
 
 @inline
 @overflow(wrap)
-fn ppu_rd8(vram: [u8], idx: u64) -> u8 {
+pub fn ppu_rd8(vram: [u8], idx: u64) -> u8 {
     if idx < vram.len() { vram[idx] } else { 0u8 }
 }
 
 @inline
 @overflow(wrap)
-fn ppu_rdpal(pal: [u16], idx: u64) -> u16 {
+pub fn ppu_rdpal(pal: [u16], idx: u64) -> u16 {
     if idx < pal.len() { pal[idx] & 0x7FFF } else { 0u16 }
 }
 
 @inline
 @overflow(wrap)
-fn ppu_rdio(io: [u16], idx: u64) -> u16 {
+pub fn ppu_rdio(io: [u16], idx: u64) -> u16 {
     if idx < io.len() { io[idx] } else { 0u16 }
 }
 
 @inline
 @overflow(wrap)
-fn ppu_sext16(v: u16) -> i32 {
+pub fn ppu_sext16(v: u16) -> i32 {
     (v.to_i32() << 16) >> 16
 }
 
 @inline
 @overflow(wrap)
-fn ppu_sext28(v: u32) -> i32 {
+pub fn ppu_sext28(v: u32) -> i32 {
     ((v & 0x0FFF_FFFF) << 4).to_i32() >> 4
 }
 
 @inline
 @overflow(wrap)
-fn ppu_wrap28(v: i32) -> i32 {
+pub fn ppu_wrap28(v: i32) -> i32 {
     (v << 4) >> 4
 }
 
 @inline
 @overflow(wrap)
-fn ppu_clampi(v: i32) -> u32 {
+pub fn ppu_clampi(v: i32) -> u32 {
     if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u32() }
 }
 
@@ -137,14 +137,14 @@ pub fn ppu_ref_write(mut p: Ppu, which: u32, value: u32) {
 }
 
 @overflow(wrap)
-fn ppu_fill_row(mut p: Ppu, line: u32, color15: u32) {
+pub fn ppu_fill_row(mut p: Ppu, line: u32, color15: u32) {
     let c = ppu_color15(color15, p.color_correct)
     let base = line.to_u64() * 240u64
     for x in 0..240u64 { p.frame[base + x] = c }
 }
 
 @overflow(wrap)
-fn ppu_advance_refs(mut p: Ppu, io: [u16]) {
+pub fn ppu_advance_refs(mut p: Ppu, io: [u16]) {
     for bg in 0..2u64 {
         let b = 16 + bg * 8
         let pb = ppu_sext16(ppu_rdio(io, b + 1))
@@ -155,7 +155,7 @@ fn ppu_advance_refs(mut p: Ppu, io: [u16]) {
 }
 
 @overflow(wrap)
-fn ppu_render_text(mut p: Ppu, layer: u64, line: u32, cnt: u16, hofs: u16, vofs: u16,
+pub fn ppu_render_text(mut p: Ppu, layer: u64, line: u32, cnt: u16, hofs: u16, vofs: u16,
                    pal: [u16], vram: [u8], mosaic: u16) {
     let c = cnt.to_u32()
     let char_base = ((c >> 2) & 3).to_u64() * 16384u64
@@ -217,7 +217,7 @@ fn ppu_render_text(mut p: Ppu, layer: u64, line: u32, cnt: u16, hofs: u16, vofs:
 }
 
 @overflow(wrap)
-fn ppu_render_affine(mut p: Ppu, layer: u64, bgidx: u64, line: u32, cnt: u16,
+pub fn ppu_render_affine(mut p: Ppu, layer: u64, bgidx: u64, line: u32, cnt: u16,
                      pal: [u16], vram: [u8], mosaic: u16, io: [u16]) {
     let c = cnt.to_u32()
     let char_base = ((c >> 2) & 3).to_u64() * 16384u64
@@ -270,7 +270,7 @@ fn ppu_render_affine(mut p: Ppu, layer: u64, bgidx: u64, line: u32, cnt: u16,
 }
 
 @overflow(wrap)
-fn ppu_render_bitmap(mut p: Ppu, line: u32, cnt: u16, dispcnt: u16,
+pub fn ppu_render_bitmap(mut p: Ppu, line: u32, cnt: u16, dispcnt: u16,
                      pal: [u16], vram: [u8], mosaic: u16, io: [u16], mode: u32) {
     let c = cnt.to_u32()
     let mosaic_on = ((c >> 6) & 1) != 0
@@ -359,7 +359,7 @@ priv fn ppu_obj_sample(vram: [u8], pal: [u16], base: u32, color8: bool, map1d: b
 
 @inline
 @overflow(wrap)
-fn ppu_sprite_size(shape: u32, size: u32) -> u32 {
+pub fn ppu_sprite_size(shape: u32, size: u32) -> u32 {
     let w: u32 = 0
     let h: u32 = 0
     if shape == 0 {
@@ -381,12 +381,12 @@ fn ppu_sprite_size(shape: u32, size: u32) -> u32 {
 
 @inline
 @overflow(wrap)
-fn ppu_rdoam(oam: [u16], idx: u64) -> u16 {
+pub fn ppu_rdoam(oam: [u16], idx: u64) -> u16 {
     if idx < oam.len() { oam[idx] } else { 0u16 }
 }
 
 @overflow(wrap)
-fn ppu_render_sprites(mut p: Ppu, line: u32, dispcnt: u16, oam: [u16], pal: [u16],
+pub fn ppu_render_sprites(mut p: Ppu, line: u32, dispcnt: u16, oam: [u16], pal: [u16],
                       vram: [u8], mosaic: u16) {
     for x in 0..240u64 {
         p.obj_line[x] = 0
@@ -499,7 +499,7 @@ fn ppu_render_sprites(mut p: Ppu, line: u32, dispcnt: u16, oam: [u16], pal: [u16
 
 @inline
 @overflow(wrap)
-fn ppu_alpha_blend(c1: u32, c2: u32, eva: u32, evb: u32) -> u32 {
+pub fn ppu_alpha_blend(c1: u32, c2: u32, eva: u32, evb: u32) -> u32 {
     let r1 = c1 & 31
     let g1 = (c1 >> 5) & 31
     let b1 = (c1 >> 10) & 31
@@ -517,7 +517,7 @@ fn ppu_alpha_blend(c1: u32, c2: u32, eva: u32, evb: u32) -> u32 {
 
 @inline
 @overflow(wrap)
-fn ppu_brighten(c: u32, evy: u32) -> u32 {
+pub fn ppu_brighten(c: u32, evy: u32) -> u32 {
     let r = c & 31
     let g = (c >> 5) & 31
     let b = (c >> 10) & 31
@@ -529,7 +529,7 @@ fn ppu_brighten(c: u32, evy: u32) -> u32 {
 
 @inline
 @overflow(wrap)
-fn ppu_darken(c: u32, evy: u32) -> u32 {
+pub fn ppu_darken(c: u32, evy: u32) -> u32 {
     let r = c & 31
     let g = (c >> 5) & 31
     let b = (c >> 10) & 31
@@ -540,7 +540,7 @@ fn ppu_darken(c: u32, evy: u32) -> u32 {
 }
 
 @overflow(wrap)
-fn ppu_composite(mut p: Ppu, line: u32, dispcnt: u16, pal: [u16], io: [u16]) {
+pub fn ppu_composite(mut p: Ppu, line: u32, dispcnt: u16, pal: [u16], io: [u16]) {
     let win0h = ppu_rdio(io, 32).to_u32()
     let win1h = ppu_rdio(io, 33).to_u32()
     let win0v = ppu_rdio(io, 34).to_u32()

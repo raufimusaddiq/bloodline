@@ -4,9 +4,9 @@ namespace unpack
 
 /// Multiplication by 2 in GF(256) and the inverse table of x ^ 2x.
 pub struct Ecc {
-    f: Vec<u8>
-    b: Vec<u8>
-    edc: Vec<u32>
+    pub f: Vec<u8>
+    pub b: Vec<u8>
+    pub edc: Vec<u32>
 }
 
 pub fn Ecc.new() -> Ecc {

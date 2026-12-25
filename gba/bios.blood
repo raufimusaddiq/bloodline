@@ -1,6 +1,6 @@
 namespace gba
 
-const bios_ATAN: [i64; 16] = [8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1, 0, 0]
+pub const bios_ATAN: [i64; 16] = [8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1, 0, 0]
 
 @overflow(wrap)
 priv fn bios_rd8(m: Machine, addr: u32) -> u8 { bus_read8(m, addr) }
@@ -152,7 +152,7 @@ priv fn bios_affine_params(sx: u16, sy: u16, angle: u16) -> u64 {
 
 // No destination is bigger than work RAM, so no request is honoured past it. A real BIOS
 // would grind on through garbage; here that would freeze the page.
-const bios_MAX_BYTES: u32 = 0x40000
+pub const bios_MAX_BYTES: u32 = 0x40000
 
 /// The time a BIOS routine takes, so a game cannot ask for unlimited work in one frame.
 @overflow(wrap)

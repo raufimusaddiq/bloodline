@@ -76,14 +76,14 @@ pub fn starts(d: [u8], at: u64, word: str) -> bool {
 
 /// Input read in order, from memory or a file through a small buffer.
 pub struct Feed {
-    file: u32
-    next: u64
-    end: u64
-    buf: Vec<u8>
-    at: u64
+    pub file: u32
+    pub next: u64
+    pub end: u64
+    pub buf: Vec<u8>
+    pub at: u64
 }
 
-const FEED_CHUNK: u64 = 65536
+pub const FEED_CHUNK: u64 = 65536
 
 pub fn Feed.memory(move data: Vec<u8>) -> Feed {
     Feed { file: 0, next: 0, end: 0, buf: data, at: 0 }

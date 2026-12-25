@@ -1,50 +1,50 @@
 namespace menu
 
 pub struct State {
-    screen: Canvas
+    pub screen: Canvas
     /// Everything that only changes with the layout or the focus.
-    base: Canvas
+    pub base: Canvas
     /// The empty hall alone.
-    bg: Canvas
-    body: Font
-    msg: Vec<u8>
-    msg_len: u64 = 0
-    name: Vec<u8>
-    name_len: u64 = 0
-    items: Vec<Item>
+    pub bg: Canvas
+    pub body: Font
+    pub msg: Vec<u8>
+    pub msg_len: u64 = 0
+    pub name: Vec<u8>
+    pub name_len: u64 = 0
+    pub items: Vec<Item>
     /// Areas of `screen` to take from `base` again before the next frame.
-    dirty: Vec<Box>
-    dirty_n: u64 = 0
-    sounds: Sounds
+    pub dirty: Vec<Box>
+    pub dirty_n: u64 = 0
+    pub sounds: Sounds
     /// How far down each column of the running sheet has already uncovered the new screen.
-    fronts: Vec<i32>
-    plan: Plan = Plan {}
+    pub fronts: Vec<i32>
+    pub plan: Plan = Plan {}
 
-    css_w: f32 = 390.0
-    css_h: f32 = 844.0
-    dpr: f32 = 1.0
+    pub css_w: f32 = 390.0
+    pub css_h: f32 = 844.0
+    pub dpr: f32 = 1.0
     /// Device pixels per CSS px.
-    scale: f32 = 1.0
-    safe_t: f32 = 0.0
-    safe_r: f32 = 0.0
-    safe_b: f32 = 0.0
-    safe_l: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub safe_t: f32 = 0.0
+    pub safe_r: f32 = 0.0
+    pub safe_b: f32 = 0.0
+    pub safe_l: f32 = 0.0
 
-    at: u32 = 1
+    pub at: u32 = 1
     /// Where BACK on the saves screen and OK on a message return to.
-    saves_from: u32 = 1
-    message_from: u32 = 1
-    console: u32 = 1
-    flags: u32 = 2
-    focus: u64 = 0
-    action: u32 = 0
+    pub saves_from: u32 = 1
+    pub message_from: u32 = 1
+    pub console: u32 = 1
+    pub flags: u32 = 2
+    pub focus: u64 = 0
+    pub action: u32 = 0
 
-    time: f32 = 0.0
-    since: f32 = 10000.0
-    melt: f32 = 10000.0
-    flow1: f32 = 1.0
-    flow2: f32 = 0.0
-    step: i32 = 0
+    pub time: f32 = 0.0
+    pub since: f32 = 10000.0
+    pub melt: f32 = 10000.0
+    pub flow1: f32 = 1.0
+    pub flow2: f32 = 0.0
+    pub step: i32 = 0
 }
 
 pub fn State.new() -> State {

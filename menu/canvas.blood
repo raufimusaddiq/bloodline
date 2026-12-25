@@ -2,9 +2,9 @@ namespace menu
 
 /// Pixels row major, 0xAABBGGRR; allocated once, only `w * h` of it is used.
 pub struct Canvas {
-    px: Vec<u32>
-    w: i32 = 1
-    h: i32 = 1
+    pub px: Vec<u32>
+    pub w: i32 = 1
+    pub h: i32 = 1
 }
 
 pub fn Canvas.new() -> Canvas { Canvas { px: Vec.filled(MAX_PIXELS, C_BG) } }

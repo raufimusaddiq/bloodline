@@ -1,10 +1,10 @@
 /// PSX "EBOOT.PBP" files: the disc in blocks of 16 sectors, each deflated or stored.
 namespace unpack
 
-const BLOCK: u64 = 37632
-const TABLE_AT: u64 = 0x4000
-const TABLE_ENTRY: u64 = 32
-const TABLE_LEN: u64 = 1_032_192
+pub const BLOCK: u64 = 37632
+pub const TABLE_AT: u64 = 0x4000
+pub const TABLE_ENTRY: u64 = 32
+pub const TABLE_LEN: u64 = 1_032_192
 
 @derive(Copy)
 priv struct PbpBlock {
@@ -19,10 +19,10 @@ priv struct PbpHeld {
 }
 
 pub struct Pbp {
-    file: u32
-    blocks: Vec<PbpBlock>
-    cache: Vec<PbpHeld>
-    clock: u64
+    pub file: u32
+    pub blocks: Vec<PbpBlock>
+    pub cache: Vec<PbpHeld>
+    pub clock: u64
     pub sectors: u64
     pub tracks: Vec<Track>
     /// Discs in the file; the first is the one opened.

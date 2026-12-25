@@ -4,33 +4,33 @@ namespace psx
 // its buttons, and a torn red strip cuts in under it with the name. Drawn straight into video
 // memory, so it works in front of any built-in BIOS.
 
-const INTRO_FRAMES: i32 = 178
-const INTRO_FRAME_CYCLES: u64 = 566_205
-const INTRO_CELL: i32 = 11
-const INTRO_W: i32 = 640
-const INTRO_H: i32 = 480
-const INTRO_PAD_X: i32 = (INTRO_W - INTRO_PAD_W) / 2
-const INTRO_PAD_Y: i32 = 100
+pub const INTRO_FRAMES: i32 = 178
+pub const INTRO_FRAME_CYCLES: u64 = 566_205
+pub const INTRO_CELL: i32 = 11
+pub const INTRO_W: i32 = 640
+pub const INTRO_H: i32 = 480
+pub const INTRO_PAD_X: i32 = (INTRO_W - INTRO_PAD_W) / 2
+pub const INTRO_PAD_Y: i32 = 100
 
 // When things happen, in pictures from the start.
-const INTRO_FLIGHT: i32 = 28
-const INTRO_KEYS_AT: i32 = 52
-const INTRO_STRIP_AT: i32 = 76
-const INTRO_PSX_AT: i32 = 84
-const INTRO_SHINE_AT: i32 = 102
-const INTRO_LEAVE_AT: i32 = 148
+pub const INTRO_FLIGHT: i32 = 28
+pub const INTRO_KEYS_AT: i32 = 52
+pub const INTRO_STRIP_AT: i32 = 76
+pub const INTRO_PSX_AT: i32 = 84
+pub const INTRO_SHINE_AT: i32 = 102
+pub const INTRO_LEAVE_AT: i32 = 148
 
-const INTRO_STRIP_PAD: i32 = 15
-const INTRO_GAP: i32 = 20
-const INTRO_STRIP_W: i32 = INTRO_WORD_W + INTRO_STRIP_PAD * 2
-const INTRO_STRIP_X: i32 = (INTRO_W - INTRO_STRIP_W - INTRO_GAP - INTRO_PSX_W) / 2
-const INTRO_LINE_Y: i32 = 338
+pub const INTRO_STRIP_PAD: i32 = 15
+pub const INTRO_GAP: i32 = 20
+pub const INTRO_STRIP_W: i32 = INTRO_WORD_W + INTRO_STRIP_PAD * 2
+pub const INTRO_STRIP_X: i32 = (INTRO_W - INTRO_STRIP_W - INTRO_GAP - INTRO_PSX_W) / 2
+pub const INTRO_LINE_Y: i32 = 338
 
-const INTRO_RED: u16 = 0x1C9A
-const INTRO_RED_DARK: u16 = 0x0C4D
-const INTRO_GROUND: u16 = 0x0421
+pub const INTRO_RED: u16 = 0x1C9A
+pub const INTRO_RED_DARK: u16 = 0x0C4D
+pub const INTRO_GROUND: u16 = 0x0421
 
-const INTRO_DITHER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+pub const INTRO_DITHER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 
 /// A steady random number from 0 to 255 for a place.
 @overflow(wrap)

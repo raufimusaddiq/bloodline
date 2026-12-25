@@ -2,26 +2,26 @@
 /// Follows the LZMA specification in the public domain 7-Zip SDK.
 namespace unpack
 
-const PROB_HALF: u16 = 1024
-const TOP: u32 = 0x0100_0000
-const P_IS_MATCH: u64 = 0
-const P_IS_REP: u64 = 192
-const P_REP_G0: u64 = 204
-const P_REP_G1: u64 = 216
-const P_REP_G2: u64 = 228
-const P_REP0_LONG: u64 = 240
-const P_SLOT: u64 = 432
-const P_SPEC: u64 = 688
-const P_ALIGN: u64 = 816
-const P_LEN: u64 = 832
-const P_REP_LEN: u64 = 1346
-const P_LITERAL: u64 = 1860
+pub const PROB_HALF: u16 = 1024
+pub const TOP: u32 = 0x0100_0000
+pub const P_IS_MATCH: u64 = 0
+pub const P_IS_REP: u64 = 192
+pub const P_REP_G0: u64 = 204
+pub const P_REP_G1: u64 = 216
+pub const P_REP_G2: u64 = 228
+pub const P_REP0_LONG: u64 = 240
+pub const P_SLOT: u64 = 432
+pub const P_SPEC: u64 = 688
+pub const P_ALIGN: u64 = 816
+pub const P_LEN: u64 = 832
+pub const P_REP_LEN: u64 = 1346
+pub const P_LITERAL: u64 = 1860
 
 /// The largest dictionary a browser is asked to hold.
 pub const LZMA_MAX_WINDOW: u64 = 268_435_456
 
 /// The most input one symbol can take: under 50 bits, each at most a byte.
-const LOOK: u64 = 64
+pub const LOOK: u64 = 64
 
 /// Everything the symbol loop changes. It works on copies in locals and writes them back.
 priv struct LzState {
@@ -42,13 +42,13 @@ priv struct LzState {
 }
 
 pub struct Lzma {
-    probs: Vec<u16>
-    win: Vec<u8>
-    st: LzState
-    dict: u64
-    lc: u64
-    lp: u64
-    pb: u64
+    pub probs: Vec<u16>
+    pub win: Vec<u8>
+    pub st: LzState
+    pub dict: u64
+    pub lc: u64
+    pub lp: u64
+    pub pb: u64
 }
 
 /// `dict` is the declared dictionary, `size` the most that will ever be put out.
@@ -419,14 +419,14 @@ pub fn lzma_exact(mut z: Lzma, move data: Vec<u8>, mut out: [u8]) needs { Source
 
 /// An LZMA2 stream: chunks, each stored or LZMA coded, sharing one dictionary.
 pub struct Lzma2 {
-    z: Lzma
+    pub z: Lzma
     /// Output left in the current chunk.
-    left: u64
-    stored: bool
+    pub left: u64
+    pub stored: bool
     /// Where the current chunk's input ends.
-    chunk_end: u64
-    need_dict: bool
-    need_props: bool
+    pub chunk_end: u64
+    pub need_dict: bool
+    pub need_props: bool
     pub ended: bool
 }
 

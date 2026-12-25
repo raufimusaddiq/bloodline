@@ -2,7 +2,7 @@
 /// records makes an index, so that any sector can be rebuilt on its own.
 namespace unpack
 
-const RECORDS_MAX: u64 = 4_000_000
+pub const RECORDS_MAX: u64 = 4_000_000
 
 @derive(Copy)
 priv struct Record {
@@ -13,9 +13,9 @@ priv struct Record {
 }
 
 pub struct Ecm {
-    file: u32
-    records: Vec<Record>
-    ecc: Ecc
+    pub file: u32
+    pub records: Vec<Record>
+    pub ecc: Ecc
     pub size: u64
 }
 

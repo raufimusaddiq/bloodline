@@ -1,59 +1,59 @@
 namespace gba
 
-const APU_RING_FRAMES: u32 = 4096
-const APU_RING_MASK: u32 = 4095
+pub const APU_RING_FRAMES: u32 = 4096
+pub const APU_RING_MASK: u32 = 4095
 
 pub struct Apu {
-    c1_l: u16
-    tone_h: [u16; 2]
-    tone_x: [u16; 2]
-    c3_l: u16
-    c3_h: u16
-    c3_x: u16
-    c4_l: u16
-    c4_h: u16
-    wave: [u8; 32]
-    cnt_l: u16
-    cnt_h: u16
-    cnt_x: u16
-    bias: u16
-    active: [bool; 4]
-    len_rem: [i32; 4]
-    len_enable: [bool; 4]
-    env_vol: [i32; 4]
-    env_timer: [u32; 4]
-    env_period: [u32; 4]
-    env_dir: [i32; 4]
-    acc: [u32; 4]
-    pos: [u32; 4]
-    out_lvl: [i32; 4]
-    sweep_timer: u32
-    sweep_period: u32
-    sweep_shift: u32
-    sweep_dir: i32
-    sweep_freq: i32
-    wave_digit: u32
-    noise_lfsr: u32
-    noise_high: bool
-    len_phase: u32
-    f_buf: [u8; 64]
-    f_head: [u32; 2]
-    f_count: [u32; 2]
-    f_cur: [i32; 2]
-    cycle_phase: u32
-    sample_div: u32
-    ring: [i16; 8192]
-    ring_head: u32
-    ring_count: u32
-    rs_valid: bool
-    rs_next_valid: bool
-    rs_cur_l: i32
-    rs_cur_r: i32
-    rs_next_l: i32
-    rs_next_r: i32
-    rs_h_l: [i32; 3]
-    rs_h_r: [i32; 3]
-    rs_frac: u32
+    pub c1_l: u16
+    pub tone_h: [u16; 2]
+    pub tone_x: [u16; 2]
+    pub c3_l: u16
+    pub c3_h: u16
+    pub c3_x: u16
+    pub c4_l: u16
+    pub c4_h: u16
+    pub wave: [u8; 32]
+    pub cnt_l: u16
+    pub cnt_h: u16
+    pub cnt_x: u16
+    pub bias: u16
+    pub active: [bool; 4]
+    pub len_rem: [i32; 4]
+    pub len_enable: [bool; 4]
+    pub env_vol: [i32; 4]
+    pub env_timer: [u32; 4]
+    pub env_period: [u32; 4]
+    pub env_dir: [i32; 4]
+    pub acc: [u32; 4]
+    pub pos: [u32; 4]
+    pub out_lvl: [i32; 4]
+    pub sweep_timer: u32
+    pub sweep_period: u32
+    pub sweep_shift: u32
+    pub sweep_dir: i32
+    pub sweep_freq: i32
+    pub wave_digit: u32
+    pub noise_lfsr: u32
+    pub noise_high: bool
+    pub len_phase: u32
+    pub f_buf: [u8; 64]
+    pub f_head: [u32; 2]
+    pub f_count: [u32; 2]
+    pub f_cur: [i32; 2]
+    pub cycle_phase: u32
+    pub sample_div: u32
+    pub ring: [i16; 8192]
+    pub ring_head: u32
+    pub ring_count: u32
+    pub rs_valid: bool
+    pub rs_next_valid: bool
+    pub rs_cur_l: i32
+    pub rs_cur_r: i32
+    pub rs_next_l: i32
+    pub rs_next_r: i32
+    pub rs_h_l: [i32; 3]
+    pub rs_h_r: [i32; 3]
+    pub rs_frac: u32
 }
 
 pub fn Apu.new() -> Apu {

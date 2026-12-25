@@ -71,52 +71,52 @@ pub const C_RED_BLK: u32 = 0xFF150A42
 
 @derive(Copy)
 pub struct Item {
-    x: i32 = 0
-    y: i32 = 0
-    w: i32 = 0
-    h: i32 = 0
-    action: u32 = 0
-    enabled: bool = false
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+    pub action: u32 = 0
+    pub enabled: bool = false
     /// Where the word sits: left edge and baseline.
-    tx: i32 = 0
-    ty: i32 = 0
+    pub tx: i32 = 0
+    pub ty: i32 = 0
 }
 
 /// One altar: centre line, floor line, and device pixels per hundredth of its width.
 @derive(Copy)
 pub struct Station {
-    cx: i32 = 0
-    base: i32 = 0
-    u: f32 = 0.0
+    pub cx: i32 = 0
+    pub base: i32 = 0
+    pub u: f32 = 0.0
     /// 1 is the disc console, 2 the handheld.
-    kind: u32 = 0
+    pub kind: u32 = 0
 }
 
 @derive(Copy)
 pub struct Box {
-    x: i32 = 0
-    y: i32 = 0
-    w: i32 = 0
-    h: i32 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
 }
 
 pub struct Plan {
-    a: Station = Station {}
-    b: Station = Station {}
-    horizon: i32 = 0
-    title_x: i32 = 0
-    title_y: i32 = 0
-    title_px: f32 = 32.0
+    pub a: Station = Station {}
+    pub b: Station = Station {}
+    pub horizon: i32 = 0
+    pub title_x: i32 = 0
+    pub title_y: i32 = 0
+    pub title_px: f32 = 32.0
     /// The sign and the line under it stand centred over the altar.
-    centred: bool = false
+    pub centred: bool = false
     /// Baseline of the grey line under the title.
-    sub_y: i32 = 0
-    item_px: f32 = 20.0
-    text_px: f32 = 16.0
+    pub sub_y: i32 = 0
+    pub item_px: f32 = 20.0
+    pub text_px: f32 = 16.0
     /// Message block: left, first baseline, width, and how many lines fit.
-    msg: Box = Box {}
-    cols: u64 = 1
-    n: u64 = 0
+    pub msg: Box = Box {}
+    pub cols: u64 = 1
+    pub n: u64 = 0
 }
 
 pub fn iabs(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }

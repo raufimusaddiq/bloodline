@@ -1,6 +1,6 @@
 namespace psx
 
-fn ras_t_ctx() -> RasCtx {
+pub fn ras_t_ctx() -> RasCtx {
     RasCtx {
         clip_x1: 0,
         clip_y1: 0,
@@ -21,7 +21,7 @@ fn ras_t_ctx() -> RasCtx {
     }
 }
 
-fn ras_t_v(x: i32, y: i32, c: u32) -> RasVert {
+pub fn ras_t_v(x: i32, y: i32, c: u32) -> RasVert {
     RasVert { x: x, y: y, c: c, u: 0, v: 0 }
 }
 

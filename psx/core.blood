@@ -6,22 +6,22 @@ pub const FRAME_DONE: u32 = 0
 pub const FRAME_NEED_DISC: u32 = 1
 pub const FRAME_STOPPED: u32 = 2
 
-const BIOS_BYTES: u64 = 524_288
-const SECTOR_RUN: u32 = 16
-const SHELL_ENTRY: u32 = 0x3_0000
+pub const BIOS_BYTES: u64 = 524_288
+pub const SECTOR_RUN: u32 = 16
+pub const SHELL_ENTRY: u32 = 0x3_0000
 
 pub struct Core {
     pub m: Machine
     pub error: str
-    user_bios: Vec<u8>
-    program: Vec<u8>
-    file_sizes: Vec<u64>
-    wanted: i32
-    region_pending: bool
+    pub user_bios: Vec<u8>
+    pub program: Vec<u8>
+    pub file_sizes: Vec<u64>
+    pub wanted: i32
+    pub region_pending: bool
     // The next disc goes into the running console.
-    swap: bool
-    scratch: Vec<u8>
-    raw: Vec<u8>
+    pub swap: bool
+    pub scratch: Vec<u8>
+    pub raw: Vec<u8>
 }
 
 pub fn Core.new() -> Core {
@@ -166,10 +166,8 @@ pub fn Core.add_disc_file(mut c: Core, index: u32, size: u32) -> bool {
     if index >= 100 { return core_refuse(mut c, "A disc cannot have that many files.") }
     let i = index.to_u64()
     if i == 0 { c.file_sizes.clear() }
-    let need = i + 1
-    if c.file_sizes.len() < need { c.file_sizes.reserve(need - c.file_sizes.len()) }
-    while c.file_sizes.len() < need { c.file_sizes.push(0) }
-    c.file_sizes[i] = size.to_u64()
+    if i > c.file_sizes.len() { return core_refuse(mut c, "The files of a disc must come in order.") }
+    if i == c.file_sizes.len() { c.file_sizes.push(size.to_u64()) } else { c.file_sizes[i] = size.to_u64() }
     true
 }
 

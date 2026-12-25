@@ -2,9 +2,9 @@ namespace gba
 
 // The clock: scanline timing, timers, interrupts and DMA, scheduled by next event.
 
-const sys_LINE: u64 = 1232
-const sys_HBLANK: u64 = 1006
-const sys_FRAME: u64 = 280896
+pub const sys_LINE: u64 = 1232
+pub const sys_HBLANK: u64 = 1006
+pub const sys_FRAME: u64 = 280896
 
 /// The state a game starts in. The cartridge and its save are kept.
 @overflow(wrap)

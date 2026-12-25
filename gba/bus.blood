@@ -2,7 +2,7 @@ namespace gba
 
 // Memory map, I/O registers and the parts of a Machine every device shares.
 
-const bus_ROM_MAX: u32 = 0x2000000
+pub const bus_ROM_MAX: u32 = 0x2000000
 
 pub struct Machine {
     pub cpu: Cpu
