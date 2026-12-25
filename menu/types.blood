@@ -1,0 +1,123 @@
+namespace menu
+
+// Screens.
+pub const HOME: u32 = 1
+pub const PS1: u32 = 2
+pub const GBA: u32 = 3
+pub const PAUSE: u32 = 4
+pub const SAVES: u32 = 5
+pub const MESSAGE: u32 = 6
+pub const LOADING: u32 = 7
+
+// Actions.
+pub const A_PS1: u32 = 1
+pub const A_GBA: u32 = 2
+pub const A_OPEN: u32 = 3
+pub const A_LOAD_BIOS: u32 = 4
+pub const A_REMOVE_BIOS: u32 = 5
+pub const A_SAVES: u32 = 6
+pub const A_BACK: u32 = 7
+pub const A_RESUME: u32 = 8
+pub const A_RESET: u32 = 9
+pub const A_SOUND: u32 = 10
+pub const A_FULLSCREEN: u32 = 11
+pub const A_QUIT: u32 = 12
+pub const A_EXPORT: u32 = 13
+pub const A_IMPORT: u32 = 14
+pub const A_OK: u32 = 15
+
+// Flag bits.
+pub const F_BIOS: u32 = 1
+pub const F_SOUND: u32 = 2
+pub const F_FULLSCREEN: u32 = 4
+pub const F_REDUCED: u32 = 8
+pub const F_RESUME: u32 = 16
+
+// Key codes.
+pub const K_UP: u32 = 1
+pub const K_DOWN: u32 = 2
+pub const K_LEFT: u32 = 3
+pub const K_RIGHT: u32 = 4
+pub const K_CONFIRM: u32 = 5
+pub const K_BACK: u32 = 6
+
+pub const MAX_PIXELS: u64 = 4200000
+pub const MAX_ITEMS: u64 = 6
+pub const MAX_DIRTY: u64 = 64
+pub const TEXT_CAP: u64 = 256
+pub const FONT_CAP: u64 = 600000
+
+// 0xAABBGGRR
+pub const C_BG: u32 = 0xFF0D0D0D
+pub const C_DEEP: u32 = 0xFF101010
+pub const C_INK1: u32 = 0xFF3C3C3C
+pub const C_INK2: u32 = 0xFF868788
+pub const C_INK3: u32 = 0xFFE6E8EA
+pub const C_WHITE: u32 = 0xFFF2F2F2
+pub const C_GREY: u32 = 0xFF8C8C8C
+pub const C_DIM: u32 = 0xFF555555
+pub const C_LINE: u32 = 0xFF4A4A4A
+pub const C_RED: u32 = 0xFF3A21D7
+pub const C_RED_HI: u32 = 0xFF9C8CFF
+pub const C_RED_DK: u32 = 0xFF22107A
+pub const C_RED_BLK: u32 = 0xFF150A42
+
+@derive(Copy)
+pub struct Item {
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+    action: u32 = 0
+    enabled: bool = false
+    /// Where the word sits: left edge and baseline.
+    tx: i32 = 0
+    ty: i32 = 0
+}
+
+/// One altar: centre line, floor line, and device pixels per hundredth of its width.
+@derive(Copy)
+pub struct Station {
+    cx: i32 = 0
+    base: i32 = 0
+    u: f32 = 0.0
+    /// 1 is the disc console, 2 the handheld.
+    kind: u32 = 0
+}
+
+@derive(Copy)
+pub struct Box {
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+}
+
+@derive(Copy)
+pub struct Plan {
+    a: Station = Station {}
+    b: Station = Station {}
+    horizon: i32 = 0
+    title_x: i32 = 0
+    title_y: i32 = 0
+    title_px: f32 = 32.0
+    /// The sign and the line under it stand centred over the altar.
+    centred: bool = false
+    /// Baseline of the grey line under the title.
+    sub_y: i32 = 0
+    item_px: f32 = 20.0
+    text_px: f32 = 16.0
+    /// Message block: left, first baseline, width, and how many lines fit.
+    msg: Box = Box {}
+    cols: u64 = 1
+    n: u64 = 0
+}
+
+pub fn iabs(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
+
+@overflow(wrap)
+pub fn jitter(a: i32, b: i32) -> i32 {
+    let v = (a.to_u32() * 0x9E3779B9) ^ (b.to_u32() * 0x7FEB352D)
+    let w = (v ^ (v >> 15)) * 0x2C1B3C6D
+    ((w ^ (w >> 13)) % 1024).to_i32()
+}

@@ -1,0 +1,353 @@
+namespace gba
+
+priv fn cart_t_rom(pat: [u8]) -> [u8; 32] {
+    let r: [u8; 32] = [0; 32]
+    for i in 0..pat.len() {
+        if 5 + i < 32 { r[5 + i] = pat[i] }
+    }
+    r
+}
+
+priv fn cart_t_flash_cmd(mut c: Cart, cmd: u8) {
+    cart_write8(mut c, 0x0E005555, 0xAA)
+    cart_write8(mut c, 0x0E002AAA, 0x55)
+    cart_write8(mut c, 0x0E005555, cmd)
+}
+
+priv fn cart_t_rtc_pin(mut c: Cart, sck: u16, sio: u16, cs: u16) {
+    let d = (sck & 1) | ((sio & 1) << 1) | ((cs & 1) << 2)
+    cart_gpio_write(mut c, 0, d)
+}
+
+priv fn cart_t_rtc_start(mut c: Cart) {
+    cart_t_rtc_pin(mut c, 0, 0, 0)
+    cart_t_rtc_pin(mut c, 0, 0, 1)
+}
+
+priv fn cart_t_rtc_send(mut c: Cart, byte: u8) {
+    for i in 0..8u32 {
+        let b = ((byte.to_u32() >> i) & 1).to_u16()
+        cart_t_rtc_pin(mut c, 0, b, 1)
+        cart_t_rtc_pin(mut c, 1, b, 1)
+        cart_t_rtc_pin(mut c, 0, b, 1)
+    }
+}
+
+priv fn cart_t_rtc_read_byte(mut c: Cart) -> u8 {
+    let v: u32 = 0
+    for i in 0..8u32 {
+        let b = ((cart_gpio_read(c, 0) & 2) >> 1).to_u32()
+        v = v | (b << i)
+        cart_t_rtc_pin(mut c, 1, b.to_u16(), 1)
+        cart_t_rtc_pin(mut c, 0, b.to_u16(), 1)
+    }
+    v.to_u8()
+}
+
+test "cart detect save ids" {
+    assert cart_detect(cart_t_rom(b"EEPROM_V")) == CART_SAVE_EEPROM512
+    assert cart_detect(cart_t_rom(b"SRAM_V")) == CART_SAVE_SRAM
+    assert cart_detect(cart_t_rom(b"FLASH_V")) == CART_SAVE_FLASH64
+    assert cart_detect(cart_t_rom(b"FLASH512_V")) == CART_SAVE_FLASH64
+    assert cart_detect(cart_t_rom(b"FLASH1M_V")) == CART_SAVE_FLASH128
+    assert cart_detect(cart_t_rom(b"NOPE")) == CART_SAVE_NONE
+}
+
+test "cart sram access and mirrors" {
+    let c = Cart.new()
+    cart_set_type(mut c, CART_SAVE_SRAM)
+    assert cart_kind(c) == CART_SAVE_SRAM
+    assert cart_save(c).len() == 32768
+    assert cart_read8(c, 0x0E000000) == 0xFF
+    cart_write8(mut c, 0x0E000020, 1)
+    assert cart_changed(c) == 1
+    assert cart_read8(c, 0x0E000020) == 1
+    assert cart_read8(c, 0x0E010020) == 1
+    assert cart_read8(c, 0x0F000020) == 1
+    assert cart_read16(c, 0x0E000020) == 0x0101
+    assert cart_read32(c, 0x0E000020) == 0x01010101
+    assert cart_save(c)[0x20] == 1
+    cart_write16(mut c, 0x0E000040, 0xAABB)
+    assert cart_read8(c, 0x0E000040) == 0xBB
+    assert cart_read8(c, 0x0E000041) == 0xFF
+    cart_write16(mut c, 0x0E000041, 0xAABB)
+    assert cart_read8(c, 0x0E000041) == 0xAA
+    cart_write32(mut c, 0x0E000060, 0xAABBCCDD)
+    assert cart_read8(c, 0x0E000060) == 0xDD
+    assert cart_read8(c, 0x0E000061) == 0xFF
+    cart_write32(mut c, 0x0E000061, 0xAABBCCDD)
+    assert cart_read8(c, 0x0E000061) == 0xCC
+    cart_write32(mut c, 0x0E000062, 0xAABBCCDD)
+    assert cart_read8(c, 0x0E000062) == 0xBB
+    cart_write32(mut c, 0x0E000063, 0xAABBCCDD)
+    assert cart_read8(c, 0x0E000063) == 0xAA
+    let buf: [u8; 4] = [9, 8, 7, 6]
+    assert cart_load(mut c, buf) == 4
+    assert cart_read8(c, 0x0E000000) == 9
+    assert cart_read8(c, 0x0E000003) == 6
+    assert cart_changed(c) == 0
+}
+
+test "cart flash64 program and erase" {
+    let c = Cart.new()
+    cart_set_type(mut c, CART_SAVE_FLASH64)
+    assert cart_read8(c, 0x0E000020) == 0xFF
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E000020, 1)
+    assert cart_read8(c, 0x0E000020) == 1
+    assert cart_read8(c, 0x0E010020) == 1
+    assert cart_read8(c, 0x0F000020) == 1
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E000040, 1)
+    assert cart_read16(c, 0x0E000040) == 0x0101
+    assert cart_read32(c, 0x0E000040) == 0x01010101
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write16(mut c, 0x0E000050, 0xAABB)
+    assert cart_read8(c, 0x0E000050) == 0xBB
+    assert cart_read8(c, 0x0E000051) == 0xFF
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write16(mut c, 0x0E000051, 0xAABB)
+    assert cart_read8(c, 0x0E000051) == 0xAA
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write32(mut c, 0x0E000060, 0xAABBCCDD)
+    assert cart_read8(c, 0x0E000060) == 0xDD
+    assert cart_read8(c, 0x0E000061) == 0xFF
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write32(mut c, 0x0E000061, 0xAABBCCDD)
+    assert cart_read8(c, 0x0E000061) == 0xCC
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write32(mut c, 0x0E000061, 0xAABBCCDD)
+    cart_t_flash_cmd(mut c, 0x80)
+    cart_write8(mut c, 0x0E005555, 0xAA)
+    cart_write8(mut c, 0x0E002AAA, 0x55)
+    cart_write8(mut c, 0x0E005555, 0x10)
+    assert cart_read8(c, 0x0E000020) == 0xFF
+    assert cart_read8(c, 0x0E000040) == 0xFF
+    assert cart_read8(c, 0x0E000060) == 0xFF
+    assert cart_changed(c) > 0
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E001100, 0)
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E001FFF, 0)
+    cart_t_flash_cmd(mut c, 0x80)
+    cart_write8(mut c, 0x0E005555, 0xAA)
+    cart_write8(mut c, 0x0E002AAA, 0x55)
+    cart_write8(mut c, 0x0E001000, 0x30)
+    assert cart_read8(c, 0x0E001100) == 0xFF
+    assert cart_read8(c, 0x0E001FFF) == 0xFF
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E000100, 0x5A)
+    assert cart_read8(c, 0x0E000100) == 0x5A
+    cart_t_flash_cmd(mut c, 0x90)
+    assert cart_read8(c, 0x0E000000) == 0xBF
+    assert cart_read8(c, 0x0E000001) == 0xD4
+}
+
+test "cart flash128 banks" {
+    let c = Cart.new()
+    cart_set_type(mut c, CART_SAVE_FLASH128)
+    assert cart_save(c).len() == 131072
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E000160, 1)
+    cart_t_flash_cmd(mut c, 0xB0)
+    cart_write8(mut c, 0x0E000000, 1)
+    assert cart_read8(c, 0x0E000160) == 0xFF
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E000160, 2)
+    cart_t_flash_cmd(mut c, 0xB0)
+    cart_write8(mut c, 0x0E000000, 0)
+    assert cart_read8(c, 0x0E000160) == 1
+    cart_t_flash_cmd(mut c, 0xB0)
+    cart_write8(mut c, 0x0E000000, 1)
+    assert cart_read8(c, 0x0E000160) == 2
+    assert cart_save(c)[0x10160] == 2
+}
+
+test "cart eeprom 512 write and read" {
+    let c = Cart.new()
+    cart_set_type(mut c, CART_SAVE_EEPROM512)
+    let w: [u16; 73] = [0; 73]
+    let pos: u64 = 0
+    w[pos] = 1
+    w[pos + 1] = 0
+    pos += 2
+    let page: u32 = 5
+    for j in 0..6u64 {
+        let sh = (5 - j).to_u32()
+        w[pos + j] = ((page >> sh) & 1).to_u16()
+    }
+    pos += 6
+    let data: u64 = 0x0102030405060708
+    for j in 0..64u64 {
+        let sh = (63 - j).to_u32()
+        w[pos + j] = ((data >> sh) & 1).to_u16()
+    }
+    pos += 64
+    w[pos] = 0
+    assert cart_eeprom_write(mut c, w) == 73
+    assert cart_changed(c) == 1
+    let s = cart_save(c)
+    assert s[40] == 1 && s[41] == 2 && s[47] == 8
+    assert cart_eeprom_ready(c)
+    let req: [u16; 9] = [0; 9]
+    req[0] = 1
+    req[1] = 1
+    for j in 0..6u64 {
+        let sh = (5 - j).to_u32()
+        req[2 + j] = ((page >> sh) & 1).to_u16()
+    }
+    assert cart_eeprom_write(mut c, req) == 9
+    let out: [u16; 68] = [0; 68]
+    assert cart_eeprom_read(mut c, mut out) == 68
+    assert out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 0
+    for j in 0..64u64 {
+        let sh = (63 - j).to_u32()
+        let want = ((data >> sh) & 1).to_u16()
+        assert out[4 + j] == want
+    }
+}
+
+test "cart eeprom 8k detected from dma length" {
+    let c = Cart.new()
+    cart_set_type(mut c, CART_SAVE_EEPROM512)
+    let w: [u16; 81] = [0; 81]
+    let pos: u64 = 0
+    w[pos] = 1
+    w[pos + 1] = 0
+    pos += 2
+    let page: u32 = 0x123
+    for j in 0..14u64 {
+        let sh = (13 - j).to_u32()
+        w[pos + j] = ((page >> sh) & 1).to_u16()
+    }
+    pos += 14
+    let data: u64 = 0xA1B2C3D4E5F60718
+    for j in 0..64u64 {
+        let sh = (63 - j).to_u32()
+        w[pos + j] = ((data >> sh) & 1).to_u16()
+    }
+    pos += 64
+    w[pos] = 0
+    assert cart_eeprom_write(mut c, w) == 81
+    assert cart_kind(c) == CART_SAVE_EEPROM8K
+    assert cart_save(c).len() == 8192
+    let s = cart_save(c)
+    assert s[0x918] == 0xA1 && s[0x91F] == 0x18
+    let req: [u16; 17] = [0; 17]
+    req[0] = 1
+    req[1] = 1
+    for j in 0..14u64 {
+        let sh = (13 - j).to_u32()
+        req[2 + j] = ((page >> sh) & 1).to_u16()
+    }
+    assert cart_eeprom_write(mut c, req) == 17
+    let out: [u16; 68] = [0; 68]
+    cart_eeprom_read(mut c, mut out)
+    let check: u64 = 0
+    for j in 0..64u64 { check = (check << 1) | out[4 + j].to_u64() }
+    assert check == data
+}
+
+test "cart gpio and rtc datetime" {
+    let c = Cart.new()
+    cart_set_time(mut c, 1704116730)
+    assert cart_gpio_read(c, 0) == 0
+    cart_gpio_write(mut c, 2, 1)
+    cart_gpio_write(mut c, 1, 7)
+    assert cart_gpio_read(c, 2) == 1
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0xA6)
+    let y = cart_t_rtc_read_byte(mut c)
+    let mo = cart_t_rtc_read_byte(mut c)
+    let d = cart_t_rtc_read_byte(mut c)
+    let dw = cart_t_rtc_read_byte(mut c)
+    let hh = cart_t_rtc_read_byte(mut c)
+    let mm = cart_t_rtc_read_byte(mut c)
+    let ss = cart_t_rtc_read_byte(mut c)
+    assert y == 0x24 && mo == 0x01 && d == 0x01
+    assert dw == 0 && hh == 0x93 && mm == 0x45 && ss == 0x30
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0xE6)
+    let th = cart_t_rtc_read_byte(mut c)
+    let tm = cart_t_rtc_read_byte(mut c)
+    let ts = cart_t_rtc_read_byte(mut c)
+    assert th == 0x93 && tm == 0x45 && ts == 0x30
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0x46)
+    cart_t_rtc_send(mut c, 0x00)
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0xC6)
+    assert cart_t_rtc_read_byte(mut c) == 0x00
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0xA6)
+    let y2 = cart_t_rtc_read_byte(mut c)
+    let mo2 = cart_t_rtc_read_byte(mut c)
+    let d2 = cart_t_rtc_read_byte(mut c)
+    let dw2 = cart_t_rtc_read_byte(mut c)
+    let hh2 = cart_t_rtc_read_byte(mut c)
+    assert y2 == 0x24 && mo2 == 0x01 && d2 == 0x01 && dw2 == 0
+    assert hh2 == 0x81
+}
+
+test "cart rtc write time and datetime" {
+    let c = Cart.new()
+    cart_set_time(mut c, 1704116730)
+    cart_gpio_write(mut c, 2, 1)
+    cart_gpio_write(mut c, 1, 7)
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0x66)
+    cart_t_rtc_send(mut c, 0x11)
+    cart_t_rtc_send(mut c, 0x22)
+    cart_t_rtc_send(mut c, 0x33)
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0xE6)
+    assert cart_t_rtc_read_byte(mut c) == 0x11
+    assert cart_t_rtc_read_byte(mut c) == 0x22
+    assert cart_t_rtc_read_byte(mut c) == 0x33
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0x26)
+    cart_t_rtc_send(mut c, 0x23)
+    cart_t_rtc_send(mut c, 0x12)
+    cart_t_rtc_send(mut c, 0x31)
+    cart_t_rtc_send(mut c, 0x06)
+    cart_t_rtc_send(mut c, 0x23)
+    cart_t_rtc_send(mut c, 0x59)
+    cart_t_rtc_send(mut c, 0x58)
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0xA6)
+    assert cart_t_rtc_read_byte(mut c) == 0x23
+    assert cart_t_rtc_read_byte(mut c) == 0x12
+    assert cart_t_rtc_read_byte(mut c) == 0x31
+    assert cart_t_rtc_read_byte(mut c) == 0x06
+    assert cart_t_rtc_read_byte(mut c) == 0xA3
+    assert cart_t_rtc_read_byte(mut c) == 0x59
+    assert cart_t_rtc_read_byte(mut c) == 0x58
+}
+
+test "cart rtc force reset and irq" {
+    let c = Cart.new()
+    cart_set_time(mut c, 1704116730)
+    cart_gpio_write(mut c, 2, 1)
+    cart_gpio_write(mut c, 1, 7)
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0x06)
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0xA6)
+    let y = cart_t_rtc_read_byte(mut c)
+    let mo = cart_t_rtc_read_byte(mut c)
+    let d = cart_t_rtc_read_byte(mut c)
+    let dw = cart_t_rtc_read_byte(mut c)
+    let hh = cart_t_rtc_read_byte(mut c)
+    let mm = cart_t_rtc_read_byte(mut c)
+    let ss = cart_t_rtc_read_byte(mut c)
+    assert y == 0x00
+    assert mo == 0x01
+    assert d == 0x01
+    assert dw == 0
+    assert hh == 0x00 && mm == 0x00 && ss == 0x00
+    cart_t_rtc_start(mut c)
+    cart_t_rtc_send(mut c, 0x36)
+    assert cart_rtc_take_irq(mut c)
+    assert !cart_rtc_take_irq(mut c)
+}
+

@@ -1,0 +1,482 @@
+/// Works out what the picked files are and how to show them to the emulator.
+namespace unpack
+
+pub const CONSOLE_PSX: u64 = 1
+pub const CONSOLE_GBA: u64 = 2
+
+/// What opening found. A disc with a cue sheet, a lone disc image, a PSX program, or an archive
+/// whose listed members must be taken out first.
+pub const KIND_CUE: u64 = 1
+pub const KIND_IMAGE: u64 = 2
+pub const KIND_EXE: u64 = 3
+pub const KIND_EXTRACT: u64 = 5
+
+const GBA_MAX: u64 = 33_554_432
+const PASSWORD: str = "This archive has a password, so it cannot be opened."
+
+pub struct Unpack {
+    pub inputs: Vec<Input>
+    pub kind: u64
+    pub cue: str
+    pub note: str
+    pub files: Vec<VFile>
+    chd: Vec<Chd>
+    pbp: Vec<Pbp>
+    ecm: Vec<Ecm>
+    toc: Vec<TocTrack>
+    /// For an archive: what to take out, by member number.
+    pub picks: Vec<u64>
+    archive: Vec<Archive>
+    taking: Taking
+}
+
+pub fn Unpack.new() -> Unpack {
+    Unpack { inputs: [], kind: 0, cue: "", note: "", files: [], chd: [], pbp: [], ecm: [], toc: [], picks: [], archive: [], taking: Taking.new() }
+}
+
+pub fn Unpack.add(mut u: Unpack, name: str, size: u64) -> bool {
+    if u.inputs.len() >= 200 || size > 0x0100_0000_0000 { return false }
+    u.inputs.push(Input { name: name.clone(), size })
+    true
+}
+
+/// How many things the page can ask about: virtual files, or members to take out.
+pub fn Unpack.count(u: Unpack) -> u64 {
+    if u.kind == KIND_EXTRACT { u.picks.len() } else { u.files.len() }
+}
+
+pub fn Unpack.name_of(u: Unpack, i: u64) -> str {
+    if i >= u.count() { return "" }
+    if u.kind == KIND_EXTRACT { base_name(u.archive[0].members[u.picks[i]].name) } else { u.files[i].name.clone() }
+}
+
+pub fn Unpack.size_of(u: Unpack, i: u64) -> u64 {
+    if i >= u.count() { return 0 }
+    if u.kind == KIND_EXTRACT { u.archive[0].members[u.picks[i]].size } else { u.files[i].size }
+}
+
+priv fn find_input(u: Unpack, name: str) -> Option<u64> {
+    let want = lower(name)
+    for i in 0..u.inputs.len() {
+        if lower(u.inputs[i].name) == want { return .Some(i) }
+    }
+    .None
+}
+
+priv fn read_sheet(u: Unpack, i: u64) -> str needs { Source } fails { Bad } {
+    let size = u.inputs[i].size
+    if size > SHEET_MAX { fail bad("${u.inputs[i].name} is too big to be what its name says.") }
+    let data = fetch(i.to_u32(), 0, size)?
+    std.text.from_utf8_lossy(data)
+}
+
+/// A virtual file that is one input, through ECM if it is an .ecm.
+priv fn add_image(mut u: Unpack, i: u64, name: str) needs { Source } fails { Bad } {
+    let size = u.inputs[i].size
+    if extension(u.inputs[i].name) == "ecm" {
+        if u.ecm.len() >= 99 { fail damaged() }
+        let e = Ecm.open(i.to_u32(), size)?
+        u.files.push(VFile { name: name.clone(), size: e.size, body: Body.Ecm { which: u.ecm.len() } })
+        u.ecm.push(move e)
+        return
+    }
+    if size > DISC_MAX { fail bad("${u.inputs[i].name} is too big for a PSX disc.") }
+    u.files.push(VFile { name: name.clone(), size, body: Body.Raw { file: i.to_u32(), start: 0 } })
+}
+
+/// The image beside a sheet: `name`, or `name` as an .ecm.
+priv fn find_image(u: Unpack, name: str) -> Option<u64> {
+    if find_input(u, name) is .Some(i) { return .Some(i) }
+    find_input(u, "${name}.ecm")
+}
+
+priv fn open_cue(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
+    if u.inputs[main].size > 65536 { fail bad("${u.inputs[main].name} is not a .cue file.") }
+    let text = read_sheet(u, main)?
+    let names = cue_names(text)
+    if names.len() == 0 { fail bad("${u.inputs[main].name} lists no disc files.") }
+    let missing = ""
+    for i in 0..names.len() {
+        if find_image(u, names[i]) is .Some(at) {
+            add_image(mut u, at, names[i])?
+        } else {
+            if missing.len() > 0 { missing.push(", ") }
+            missing.push(names[i])
+        }
+    }
+    if missing.len() > 0 { fail bad("Also pick $missing. Select the .cue and its .bin files together.") }
+    u.cue = move text
+    u.kind = KIND_CUE
+}
+
+priv fn open_ccd(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
+    let text = read_sheet(u, main)?
+    let name = "${stem(u.inputs[main].name)}.img"
+    let .Some(at) = find_image(u, name) else { fail bad("Also pick $name. Select the .ccd and its .img together.") }
+    add_image(mut u, at, "disc.img")?
+    let tracks = ccd_tracks(text)?
+    u.cue = cue_text(u.files, tracks)
+    u.kind = KIND_CUE
+}
+
+priv fn track_name(n: u64) -> str {
+    if n < 10 { "track0$n.bin" } else { "track$n.bin" }
+}
+
+priv fn open_mds(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
+    let size = u.inputs[main].size
+    if size > SHEET_MAX { fail damaged() }
+    let sheet = fetch(main.to_u32(), 0, size)?
+    let name = "${stem(u.inputs[main].name)}.mdf"
+    let .Some(mdf) = find_input(u, name) else { fail bad("Also pick $name. Select the .mds and its .mdf together.") }
+    let found = mds_tracks(sheet)?
+    let tracks: Vec<Track> = []
+    let file = mdf.to_u32()
+    for i in 0..found.len() {
+        let t = found[i].start + found[i].sectors * found[i].step
+        if t > u.inputs[mdf].size { fail bad("$name is shorter than the .mds says.") }
+        let keep = std.num.min(found[i].step, SECTOR)
+        let body = if found[i].step == 2448 {
+            Body.Stride { file, start: found[i].start }
+        } else {
+            Body.Raw { file, start: found[i].start }
+        }
+        u.files.push(VFile { name: track_name(i + 1), size: found[i].sectors * keep, body })
+        tracks.push(Track { file: i, mode: found[i].mode.clone(), pregap: found[i].pregap, index0: .None, index1: 0 })
+    }
+    u.cue = cue_text(u.files, tracks)
+    u.kind = KIND_CUE
+}
+
+priv fn open_toc(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
+    let text = read_sheet(u, main)?
+    let found = toc_tracks(text) { name => {
+        if find_input(u, name) is .Some(i) { .Some((i.to_u32(), u.inputs[i].size)) } else { .None }
+    } }?
+    let tracks: Vec<Track> = []
+    let total: u64 = 0
+    for i in 0..found.len() {
+        let size = found[i].frames * found[i].sector
+        total += size
+        if total > DISC_MAX { fail bad("This disc is too big for a PSX disc.") }
+        u.files.push(VFile { name: track_name(i + 1), size, body: Body.Toc { which: i } })
+        let index0: Option<u64> = if found[i].index1 > 0 { .Some(0) } else { .None }
+        tracks.push(Track { file: i, mode: found[i].mode.clone(), pregap: 0, index0, index1: found[i].index1 })
+    }
+    u.toc = move found
+    u.cue = cue_text(u.files, tracks)
+    u.kind = KIND_CUE
+}
+
+priv fn open_chd(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
+    let c = Chd.open(main.to_u32(), u.inputs[main].size)?
+    let tracks: Vec<Track> = []
+    for i in 0..c.tracks.len() {
+        let frames = c.tracks[i].frames
+        let pregap = c.tracks[i].pregap
+        let stored = c.tracks[i].stored
+        u.files.push(VFile {
+            name: track_name(i + 1),
+            size: frames * c.tracks[i].sector,
+            body: Body.Chd { first: c.tracks[i].first, sector: c.tracks[i].sector, swap: c.tracks[i].audio },
+        })
+        let index0: Option<u64> = if stored { .Some(0) } else { .None }
+        let index1 = if stored { pregap } else { 0 }
+        tracks.push(Track { file: i, mode: c.tracks[i].mode.clone(), pregap: if stored { 0 } else { pregap }, index0, index1 })
+    }
+    u.cue = cue_text(u.files, tracks)
+    u.kind = KIND_CUE
+    u.chd.push(move c)
+}
+
+priv fn open_pbp(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
+    let p = Pbp.open(main.to_u32(), u.inputs[main].size)?
+    u.files.push(VFile { name: "disc.bin", size: p.sectors * SECTOR, body: Body.Pbp })
+    u.cue = cue_text(u.files, p.tracks)
+    u.kind = KIND_CUE
+    if p.discs > 1 { u.note = "This game has ${p.discs} discs. Opened disc 1; changing discs is not supported yet." }
+    u.pbp.push(move p)
+}
+
+priv fn open_one(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
+    let name = u.inputs[main].name.clone()
+    let size = u.inputs[main].size
+    let kind = extension(name)
+    if kind == "cue" { return open_cue(mut u, main)? }
+    if kind == "ccd" { return open_ccd(mut u, main)? }
+    if kind == "mds" { return open_mds(mut u, main)? }
+    if kind == "toc" { return open_toc(mut u, main)? }
+    if kind == "chd" { return open_chd(mut u, main)? }
+    if kind == "pbp" { return open_pbp(mut u, main)? }
+    if kind == "zip" || kind == "7z" { return open_archive(mut u, main, CONSOLE_PSX)? }
+    if is_program(kind) {
+        if size > 8_388_608 || size < 2048 { fail bad("$name is not a PSX program.") }
+        let head = fetch(main.to_u32(), 0, 8)?
+        if !starts(head, 0, "PS-X EXE") { fail bad("$name is not a PSX program.") }
+        add_image(mut u, main, name)?
+        u.kind = KIND_EXE
+        return
+    }
+    add_image(mut u, main, "disc.bin")?
+    if u.files[0].size < 2048 { fail bad("$name is too small to be a disc.") }
+    u.kind = KIND_IMAGE
+}
+
+priv fn is_sheet(kind: str) -> bool {
+    kind == "cue" || kind == "chd" || kind == "pbp" || kind == "ccd" || kind == "mds" || kind == "toc"
+}
+
+priv fn is_program(kind: str) -> bool {
+    kind == "exe" || kind == "psexe" || kind == "ps-exe"
+}
+
+priv fn is_disc(kind: str) -> bool {
+    kind == "bin" || kind == "img" || kind == "iso" || kind == "ecm" || is_program(kind)
+}
+
+priv fn open_psx(mut u: Unpack) needs { Source } fails { Bad } {
+    let lists: Vec<u64> = []
+    let sheets: Vec<u64> = []
+    let packed: Vec<u64> = []
+    let images: Vec<u64> = []
+    for i in 0..u.inputs.len() {
+        let kind = extension(u.inputs[i].name)
+        if kind == "m3u" {
+            lists.push(i)
+        } else if kind == "cue" || kind == "ccd" || kind == "mds" || kind == "toc" {
+            sheets.push(i)
+        } else if kind == "chd" || kind == "pbp" || kind == "zip" || kind == "7z" {
+            packed.push(i)
+        } else if is_disc(kind) {
+            images.push(i)
+        }
+    }
+    if lists.len() > 0 {
+        if lists.len() > 1 { fail bad("Pick one .m3u at a time.") }
+        let names = m3u_names(read_sheet(u, lists[0])?)
+        if names.len() == 0 { fail bad("This .m3u lists no discs.") }
+        if extension(names[0]) == "m3u" { fail damaged() }
+        let .Some(first) = find_input(u, names[0]) else {
+            fail bad("Also pick ${names[0]}. Select the .m3u and its discs together.")
+        }
+        open_one(mut u, first)?
+        if names.len() > 1 { u.note = "Opened disc 1 of ${names.len()}; changing discs is not supported yet." }
+        return
+    }
+    let mains = if sheets.len() > 0 { move sheets } else if packed.len() > 0 { move packed } else { move images }
+    if mains.len() == 0 {
+        let name = if u.inputs.len() > 0 { u.inputs[0].name.clone() } else { "That" }
+        fail bad("$name is not a PSX file.")
+    }
+    if mains.len() > 1 {
+        if is_disc(extension(u.inputs[mains[0]].name)) {
+            fail bad("Several files need their .cue. Select the .cue and its .bin files together.")
+        }
+        fail bad("Pick one game at a time.")
+    }
+    open_one(mut u, mains[0])?
+}
+
+/// The folder part of a path inside an archive.
+priv fn folder_of(path: str) -> str {
+    let cut: u64 = 0
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' { cut = i + 1 }
+    }
+    let d: [u8] = path
+    lower(std.text.from_utf8_lossy(d[0..cut]))
+}
+
+/// A member called `name`, preferring the folder of member `near`.
+priv fn find_member(a: Archive, near: u64, name: str) -> Option<u64> {
+    let want = lower(name)
+    let folder = folder_of(a.members[near].name)
+    let other: Option<u64> = .None
+    for i in 0..a.members.len() {
+        if lower(base_name(a.members[i].name)) != want { continue }
+        if folder_of(a.members[i].name) == folder { return .Some(i) }
+        if other is .None { other = .Some(i) }
+    }
+    other
+}
+
+priv fn sheet_member(a: Archive, i: u64) -> str needs { Source } fails { Bad } {
+    if a.members[i].encrypted { fail bad(PASSWORD) }
+    let data = a.slurp(i, SHEET_MAX)?
+    std.text.from_utf8_lossy(data)
+}
+
+/// The first game by name among the members whose extension passes, and how many there are.
+priv fn first_game(a: Archive, want: str -> bool) -> (Option<u64>, u64) {
+    let best: Option<u64> = .None
+    let name = ""
+    let count: u64 = 0
+    for i in 0..a.members.len() {
+        let base = base_name(a.members[i].name)
+        // Mac archives carry a "._" twin of every file.
+        if base.starts_with("._") || !want(extension(base)) { continue }
+        count += 1
+        let low = lower(base)
+        if best is .None || std.slice.cmp(std.bytes.of_str(low), std.bytes.of_str(name)) == .Less {
+            best = .Some(i)
+            name = move low
+        }
+    }
+    (best, count)
+}
+
+priv fn open_archive(mut u: Unpack, main: u64, console: u64) needs { Source } fails { Bad } {
+    let file = main.to_u32()
+    let size = u.inputs[main].size
+    let a = if extension(u.inputs[main].name) == "7z" { Archive.seven(file, size)? } else { Archive.zip(file, size)? }
+    let pick: u64 = 0
+    let games: u64 = 0
+    let picks: Vec<u64> = []
+    if console == CONSOLE_GBA {
+        let (found, n) = first_game(a) { k => k == "gba" || k == "agb" }
+        if found is .None {
+            let (bins, m) = first_game(a) { k => k == "bin" }
+            found = bins
+            n = m
+        }
+        let .Some(i) = found else { fail bad("There is no GBA game in this archive.") }
+        pick = i
+        games = n
+        if a.members[pick].size > GBA_MAX { fail bad("A GBA game is at most 32 MB.") }
+        picks.push(pick)
+    } else {
+        let (list, _) = first_game(a) { k => k == "m3u" }
+        if list is .Some(i) {
+            let names = m3u_names(sheet_member(a, i)?)
+            if names.len() == 0 { fail bad("The .m3u in this archive lists no discs.") }
+            let .Some(first) = find_member(a, i, names[0]) else { fail bad("${names[0]} is missing from the archive.") }
+            if !is_sheet(extension(names[0])) && !is_disc(extension(names[0])) { fail damaged() }
+            pick = first
+            games = 1
+            if names.len() > 1 { u.note = "Opened disc 1 of ${names.len()}; changing discs is not supported yet." }
+        } else {
+            let (found, n) = first_game(a) { k => is_sheet(k) }
+            if found is .None {
+                let (images, m) = first_game(a) { k => is_disc(k) }
+                found = images
+                n = m
+            }
+            let .Some(i) = found else { fail bad("There is no PSX game in this archive.") }
+            pick = i
+            games = n
+        }
+        picks.push(pick)
+        let kind = extension(a.members[pick].name)
+        let own = base_name(a.members[pick].name)
+        if kind == "cue" {
+            let names = cue_names(sheet_member(a, pick)?)
+            if names.len() == 0 { fail bad("The .cue in this archive lists no disc files.") }
+            for i in 0..names.len() {
+                let at = find_member(a, pick, names[i])
+                if at is .None { at = find_member(a, pick, "${names[i]}.ecm") }
+                let .Some(m) = at else { fail bad("${names[i]} is missing from the archive.") }
+                if !picks.contains(m) { picks.push(m) }
+            }
+        } else if kind == "toc" {
+            let names = toc_names(sheet_member(a, pick)?)
+            if names.len() == 0 { fail bad("The .toc in this archive lists no disc files.") }
+            for i in 0..names.len() {
+                let .Some(m) = find_member(a, pick, names[i]) else { fail bad("${names[i]} is missing from the archive.") }
+                if !picks.contains(m) { picks.push(m) }
+            }
+        } else if kind == "ccd" || kind == "mds" {
+            let data = if kind == "ccd" { "${stem(own)}.img" } else { "${stem(own)}.mdf" }
+            let at = find_member(a, pick, data)
+            if at is .None && kind == "ccd" { at = find_member(a, pick, "${data}.ecm") }
+            let .Some(m) = at else { fail bad("$data is missing from the archive.") }
+            picks.push(m)
+        }
+        let wanted = "${stem(base_name(a.members[pick].name))}.sbi"
+        let beside = find_member(a, pick, wanted)
+        if beside is .None {
+            let (found, n) = first_game(a) { k => k == "sbi" }
+            if n == 1 { beside = found }
+        }
+        if beside is .Some(m) {
+            if a.members[m].size <= SHEET_MAX { picks.push(m) }
+        }
+    }
+    let total: u64 = 0
+    for p in picks {
+        if a.members[p].encrypted { fail bad(PASSWORD) }
+        total += a.members[p].size
+        // Twice the largest disc leaves room for subchannel data.
+        if total > DISC_MAX * 2 { fail bad("This disc is too big for a PSX disc.") }
+    }
+    if games > 1 { u.note = "Several games inside. Opened ${base_name(a.members[pick].name)}." }
+    // Taken in archive order, a solid .7z is decoded only once.
+    picks.sort()
+    u.picks = move picks
+    u.archive.push(move a)
+    u.kind = KIND_EXTRACT
+}
+
+pub fn Unpack.open(mut u: Unpack, console: u64) needs { Source } fails { Bad } {
+    if u.kind != 0 { fail damaged() }
+    if console == CONSOLE_GBA {
+        if u.inputs.len() != 1 { fail bad("Pick one game at a time.") }
+        let kind = extension(u.inputs[0].name)
+        if kind != "zip" && kind != "7z" { fail bad("${u.inputs[0].name} is not a .gba file.") }
+        open_archive(mut u, 0, CONSOLE_GBA)?
+        return
+    }
+    open_psx(mut u)?
+}
+
+/// Reads virtual file `i` from `at` and returns how many bytes, short only at its end.
+pub fn Unpack.read(mut u: Unpack, i: u64, at: u64, mut out: [u8]) -> u64 needs { Source } fails { Bad } {
+    if u.kind == KIND_EXTRACT || i >= u.files.len() { fail damaged() }
+    let size = u.files[i].size
+    if at >= size { return 0 }
+    let n = std.num.min(out.len(), size - at)
+    let body = u.files[i].body
+    match body {
+        .Raw { file, start } => fetch_into(file, start + at, mut out[0..n])?,
+        .Stride { file, start } => {
+            let done: u64 = 0
+            while done < n {
+                let pos = at + done
+                let inside = pos % SECTOR
+                let k = std.num.min(SECTOR - inside, n - done)
+                fetch_into(file, start + pos / SECTOR * 2448 + inside, mut out[done..done + k])?
+                done += k
+            }
+        }
+        .Chd { first, sector, swap } => u.chd[0].read(first, sector, swap, at, mut out[0..n])?,
+        .Pbp => u.pbp[0].read(at, mut out[0..n])?,
+        .Ecm { which } => u.ecm[which].read(at, mut out[0..n])?,
+        .Toc { which } => read_runs(u.toc[which].runs, at, mut out[0..n])?,
+    }
+    n
+}
+
+/// The next bytes of pick `i`; 0 when it is complete.
+pub fn Unpack.extract(mut u: Unpack, i: u64, mut out: [u8]) -> u64 needs { Source } fails { Bad } {
+    if u.kind != KIND_EXTRACT || i >= u.picks.len() { fail damaged() }
+    if u.taking.member != u.picks[i] { u.taking.start(u.archive[0], u.picks[i])? }
+    u.taking.read(u.archive[0], mut out)?
+}
+
+/// The bytes of a PSX memory card inside an emulator's save file, told by size and signature.
+/// Returns where the 128 KB start, or none.
+pub fn card_start(data: [u8]) -> Option<u64> {
+    let card: u64 = 131072
+    if data.len() == card { return .Some(0) }
+    // DexDrive .gme, VGS .vgs and .mem, PSP .vmp.
+    let at = if data.len() == card + 3904 && starts(data, 0, "123-456-STD") {
+        3904u64
+    } else if data.len() == card + 64 && starts(data, 0, "VgsM") {
+        64u64
+    } else if data.len() == card + 128 && data[0] == 0 && starts(data, 1, "PMV") {
+        128u64
+    } else {
+        return .None
+    }
+    if starts(data, at, "MC") { .Some(at) } else { .None }
+}

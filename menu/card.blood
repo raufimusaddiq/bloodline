@@ -1,0 +1,205 @@
+namespace menu
+
+// Pictures to share: the hall drawn for a story, a post or a link preview, with the paused game's
+// picture hung in it when there is one.
+
+priv const ADDRESS: str = "games.musaddiqr.com"
+
+/// A console's own picture shape.
+priv fn shape_of(kind: u32) -> f32 { if kind == 2 { 1.5 } else { 4.0 / 3.0 } }
+
+priv fn name_of(kind: u32) -> str { if kind == 2 { "GBA" } else { "PSX" } }
+
+/// The site's address on the red strip, centred on a point.
+priv fn address(mut c: Canvas, f: Font, cx: i32, cy: i32, px: f32, scale: f32) {
+    let bytes: [u8] = ADDRESS
+    let space = px * 0.05
+    let wide = f.width(bytes.len(), px, space)
+    let pad = (px * 0.6).to_i32()
+    let x = cx - (wide * 0.5).to_i32()
+    let base = cy + (px * 0.34).to_i32()
+    strip(mut c, x - pad, base - (px * 1.12).to_i32(), wide.to_i32() + pad * 2, (px * 1.62).to_i32(), std.num.max(scale.to_i32(), 1))
+    draw_text(mut c, f, bytes, x.to_f32(), base, px, space, Type { col: C_BG, weight: 0.9 })
+}
+
+/// A line of words centred on `cx`.
+priv fn words(mut c: Canvas, f: Font, text: str, cx: i32, y: i32, px: f32) {
+    let bytes: [u8] = text
+    let x = cx.to_f32() - f.width(bytes.len(), px, px * 0.06) * 0.5
+    draw_text(mut c, f, bytes, x, y, px, px * 0.06, Type { col: C_WHITE, weight: 0.4 })
+}
+
+/// A console's name on a sign centred on a point.
+priv fn plaque(mut c: Canvas, f: Font, kind: u32, cx: i32, cy: i32, px: f32, scale: f32, hung: bool) {
+    let x = cx.to_f32() - f.width(3, px, px * SIGN_SPACE) * 0.5
+    let y = cy + (px * 0.3675).to_i32()
+    if hung { wires(mut c, sign_box(x, y, f.width(3, px, px * SIGN_SPACE), px), scale) }
+    sign(mut c, f, name_of(kind), x, y, px, scale, true)
+}
+
+/// The largest altar in a box, standing on the box's floor.
+priv fn stand(b: Box, kind: u32) -> Station {
+    let u = std.f32.min(b.w.to_f32() / 116.0, b.h.to_f32() / 122.0)
+    Station { cx: b.x + b.w / 2, base: b.y + b.h - (u * 12.0).to_i32(), u, kind }
+}
+
+/// The game's picture, four samples to a pixel so that uneven enlarging stays even.
+priv fn picture(mut c: Canvas, r: Box, shot: [u32], sw: i32, sh: i32) {
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let red: u32 = 0
+            let green: u32 = 0
+            let blue: u32 = 0
+            for i in 0i32..4 {
+                let sx = ((x * 4 + 1 + (i & 1) * 2) * sw / (r.w * 4)).to_u64()
+                let sy = ((y * 4 + 1 + (i >> 1) * 2) * sh / (r.h * 4)).to_u64()
+                let p = shot[sy * sw.to_u64() + sx]
+                red += p & 255
+                green += (p >> 8) & 255
+                blue += (p >> 16) & 255
+            }
+            c.put(r.x + x, r.y + y, 0xFF000000 | ((blue / 4) << 16) | ((green / 4) << 8) | (red / 4))
+        }
+    }
+}
+
+/// The picture in a metal frame hanging from the top; `r` is the frame's outside.
+priv fn framed(mut c: Canvas, r: Box, rim: i32, shot: [u32], sw: i32, sh: i32, scale: f32) {
+    wires(mut c, r, scale)
+    plate(mut c, r, std.num.max((scale + 0.5).to_i32(), 1), true)
+    let line = std.num.max(scale.to_i32(), 1) * 2
+    let p = Box { x: r.x + rim, y: r.y + rim, w: r.w - rim * 2, h: r.h - rim * 2 }
+    c.rect(p.x - line, p.y - line, p.w + line * 2, p.h + line * 2, C_BG)
+    picture(mut c, p, shot, sw, sh)
+}
+
+priv fn part(v: i32, share: f32) -> i32 { (v.to_f32() * share).to_i32() }
+
+/// Draws one picture. `shot` is the game's picture, `sw` by `sh`, or empty for the site alone. A story
+/// keeps words out of its top and bottom, where the apps lay their own buttons.
+pub fn card(f: Font, w: i32, h: i32, kind: u32, shot: [u32], sw: i32, sh: i32) -> Canvas {
+    let c = Canvas { px: Vec.filled((w * h).to_u64(), C_BG), w, h }
+    let scale = std.num.min(w, h).to_f32() / 540.0
+    let tall = h > w
+    let game = sw > 0 && sh > 0 && sw <= 2048 && sh <= 2048 && shot.len() >= (sw * sh).to_u64()
+    let mid = w / 2
+    if game {
+        let rim = part(std.num.min(w, h), 0.018)
+        let pw = part(w, if tall { 0.87 } else { 0.6 })
+        let ph = (pw.to_f32() / shape_of(kind)).to_i32()
+        if tall {
+            let frame = Box { x: mid - pw / 2 - rim, y: part(h, 0.13), w: pw + rim * 2, h: ph + rim * 2 }
+            let row = part(h, 0.797)
+            let top = frame.y + frame.h + part(h, 0.012)
+            let st = stand(Box { x: 0, y: top, w, h: row - part(h, 0.024) - top }, kind)
+            hall(mut c, st, Station {}, scale)
+            framed(mut c, frame, rim, shot, sw, sh, scale)
+            altar(mut c, st, scale, true, 0)
+            streams(mut c, st, 1.0, 0.0, false)
+            let px = w.to_f32() * 0.037
+            let across = f.width(3, px, px * SIGN_SPACE) + px * SIGN_PAD * 2.0
+            let long = f.width(19, px, px * 0.05) + px * 1.2
+            let gap = px
+            let left = mid.to_f32() - (across + gap + long) * 0.5
+            plaque(mut c, f, kind, (left + across * 0.5).to_i32(), row, px, scale, false)
+            address(mut c, f, (left + across + gap + long * 0.5).to_i32(), row, px, scale)
+        } else {
+            let edge = part(w, 0.045)
+            let frame = Box { x: edge, y: (part(h, 0.86) - ph - rim * 2) / 2 + part(h, 0.02), w: pw + rim * 2, h: ph + rim * 2 }
+            let left = frame.x + frame.w + part(w, 0.012)
+            let side = Box { x: left, y: 0, w: w - left - part(w, 0.02), h: frame.y + frame.h + part(h, 0.03) }
+            let st = stand(side, kind)
+            hall(mut c, st, Station {}, scale)
+            framed(mut c, frame, rim, shot, sw, sh, scale)
+            altar(mut c, st, scale, true, 0)
+            streams(mut c, st, 1.0, 0.0, false)
+            let px = w.to_f32() * 0.05
+            let arch_top = st.base - (st.u * 109.0).to_i32()
+            plaque(mut c, f, kind, st.cx, frame.y + (arch_top - frame.y) * 45 / 100, px, scale, true)
+            address(mut c, f, mid, part(h, 0.9), w.to_f32() * 0.026, scale)
+        }
+        return c
+    }
+    let row = part(h, if tall { 0.66 } else { 0.885 })
+    let px = w.to_f32() * (if tall { 0.086 } else { 0.0455 })
+    let y = if tall { part(h, 0.185) } else { (px * 1.55).to_i32() }
+    let under = y + (px * (if tall { 2.1 } else { 0.55 })).to_i32()
+    let half = part(w, if tall { 0.47 } else { 0.46 })
+    let floor = row - part(h, if tall { 0.03 } else { 0.06 })
+    let a = stand(Box { x: mid - half, y: under, w: half, h: floor - under }, 1)
+    let b = stand(Box { x: mid, y: under, w: half, h: floor - under }, 2)
+    hall(mut c, a, b, scale)
+    altar(mut c, a, scale, true, 0)
+    altar(mut c, b, scale, true, 0)
+    streams(mut c, a, 1.0, 0.0, false)
+    streams(mut c, b, 1.0, 0.0, false)
+    let sign_px = w.to_f32() * (if tall { 0.05 } else { 0.03 })
+    plaque(mut c, f, 1, a.cx, row, sign_px, scale, false)
+    plaque(mut c, f, 2, b.cx, row, sign_px, scale, false)
+    if tall {
+        words(mut c, f, "Bloodline", mid, y, w.to_f32() * 0.135)
+        words(mut c, f, "Retro games in the browser", mid, y + (px * 1.1).to_i32(), w.to_f32() * 0.049)
+        address(mut c, f, mid, part(h, 0.765), w.to_f32() * 0.042, scale)
+    } else {
+        words(mut c, f, "Bloodline", mid, y, px * 1.25)
+        address(mut c, f, mid, row, w.to_f32() * 0.0215, scale)
+    }
+    c
+}
+
+/// The site's icon: an old grey game pad in the consoles' own halftone, on nothing if `clear`.
+pub fn emblem(size: i32, clear: bool) -> Canvas {
+    let c = Canvas { px: Vec.filled((size * size).to_u64(), if clear { 0 } else { C_BG }), w: size, h: size }
+    let u = size.to_f32() / (if clear { 100.0 } else { 128.0 })
+    let mid = size.to_f32() * 0.5
+    let pen = Pen { cell: std.num.max((u * 3.0).to_i32(), 1), gain: 256 }
+    // In a browser tab it is only a few dots wide, so there it is stout and its keys are large.
+    let big: f32 = if clear { 1.2 } else { 1.0 }
+    let left = mid - u * (if clear { 20.0 } else { 24.5 })
+    let right = mid + u * (if clear { 20.0 } else { 24.5 })
+    // A bright rim, then the darker body inside it.
+    for part in 0i32..2 {
+        let r = if part == 0 { u * 25.0 * big } else { u * 22.4 * big }
+        let bar = if part == 0 { u * 17.5 * big * big } else { u * 14.9 * big * big }
+        if part == 0 {
+            c.oval(left, mid, r, r, C_INK3, 256)
+            c.oval(right, mid, r, r, C_INK2, 256)
+            c.rect(left.to_i32(), (mid - bar).to_i32(), (right - left).to_i32(), (bar * 2.0).to_i32(), C_INK3)
+        } else {
+            engrave_rect(mut c, pen, left, mid - bar, right - left, bar * 2.0, Light { base: 205, across: -45, down: -70, grain: 6 })
+            engrave_oval(mut c, pen, left, mid, r, r, Light { base: 250, across: -50, down: -80, grain: 6 })
+            engrave_oval(mut c, pen, right, mid, r, r, Light { base: 205, across: -60, down: -80, grain: 6 })
+        }
+    }
+    let arm = u * 10.5 * big
+    let thick = u * 7.6 * big
+    c.rect((left - arm).to_i32(), (mid - thick * 0.5).to_i32(), (arm * 2.0).to_i32(), thick.to_i32(), C_BG)
+    c.rect((left - thick * 0.5).to_i32(), (mid - arm).to_i32(), thick.to_i32(), (arm * 2.0).to_i32(), C_BG)
+    let at: [(f32, f32); 4] = [(0.0, -9.6), (9.6, 0.0), (0.0, 9.6), (-9.6, 0.0)]
+    for (x, y) in at {
+        c.oval(right + x * u * big, mid + y * u * big, u * 5.2 * big, u * 5.2 * big, C_BG, 256)
+        c.oval(right + x * u * big, mid + (y - 0.6) * u * big, u * 3.4 * big, u * 3.4 * big, C_INK2, 256)
+    }
+    for i in 0i32..(if clear { 0 } else { 2 }) {
+        let x = mid + (i.to_f32() * 8.0 - 5.5) * u
+        c.line(x, mid + u * 6.5, x + u * 3.4, mid + u * 2.5, u * 3.0, C_BG, 256)
+    }
+    c
+}
+
+/// Writes a picture `w` by `h` to `out` and returns its pixel count, or 0 if anything does not fit.
+@export("card")
+pub fn exp_card(handle: u64, w: u32, h: u32, kind: u32, shot: [u32], sw: u32, sh: u32, mut out: [u32]) -> u32 {
+    if w < 200 || h < 200 || w > 2160 || h > 2160 || sw > 2048 || sh > 2048 { return 0 }
+    let n = (w * h).to_u64()
+    if n > MAX_PIXELS || out.len() < n { return 0 }
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    // Kinds 3 and 4 are the square icon, on the dark ground or on nothing.
+    let c = if kind == 3 || kind == 4 {
+        if w != h { return 0 }
+        emblem(w.to_i32(), kind == 4)
+    } else { card(s.body, w.to_i32(), h.to_i32(), kind, shot, sw.to_i32(), sh.to_i32()) }
+    for i in 0..n { out[i] = c.px[i] }
+    n.to_u32()
+}

@@ -1,0 +1,428 @@
+namespace psx
+
+priv const tim_BASE: u32 = 0x1F801100
+priv const tim_MODE_SYNC: u16 = 1
+priv const tim_MODE_ZRET: u16 = 8
+priv const tim_MODE_CMP: u16 = 0x10
+priv const tim_MODE_OVFL: u16 = 0x20
+priv const tim_MODE_REPT: u16 = 0x40
+priv const tim_MODE_LEVL: u16 = 0x80
+priv const tim_MODE_EXTC: u16 = 0x100
+priv const tim_MODE_PSCL: u16 = 0x200
+priv const tim_MODE_INTF: u16 = 0x400
+priv const tim_MODE_EQUF: u16 = 0x800
+priv const tim_MODE_OVFF: u16 = 0x1000
+priv const tim_MAX_NEXT: i32 = 0x7FFF_FFFF
+
+@derive(Copy)
+priv struct tim_Counter {
+    count: u16 = 0
+    mode: u16 = 0
+    comp: u16 = 0
+    hold: u8 = 0
+    intf: bool = true
+    equf: bool = false
+    ovff: bool = false
+    fired: bool = false
+    run: bool = false
+    psc: u8 = 0
+    pending_zret: bool = false
+    last_vblank: bool = false
+    last_hblank: bool = false
+}
+
+@derive(Copy)
+pub struct Timers {
+    priv c: [tim_Counter; 3]
+}
+
+pub fn Timers.new() -> Timers {
+    Timers { c: [tim_Counter {}, tim_Counter {}, tim_Counter {}] }
+}
+
+priv fn tim_apply_events(mut tc: tim_Counter, te: u32, ov: u32, e: u32) -> bool {
+    if te > 0 { tc.equf = true }
+    if ov > 0 { tc.ovff = true }
+    if e == 0 { return false }
+    let irq = false
+    let levl = (tc.mode & tim_MODE_LEVL) != 0
+    let rept = (tc.mode & tim_MODE_REPT) != 0
+    if levl {
+        if !rept {
+            if !tc.fired {
+                tc.fired = true
+                tc.intf = !tc.intf
+                if !tc.intf { irq = true }
+            }
+        } else {
+            if tc.intf {
+                irq = true
+            } else if e >= 2 {
+                irq = true
+            }
+            if (e & 1) != 0 { tc.intf = !tc.intf }
+        }
+    } else {
+        if !rept {
+            if !tc.fired {
+                tc.fired = true
+                irq = true
+            }
+        } else {
+            irq = true
+        }
+    }
+    irq
+}
+
+@overflow(wrap)
+priv fn tim_advance(mut tc: tim_Counter, n_in: u32) -> bool {
+    let n = n_in
+    if n == 0 { return false }
+    if tc.hold > 0 {
+        let h = tc.hold.to_u32()
+        if n <= h {
+            tc.hold = (h - n).to_u8()
+            return false
+        }
+        n -= h
+        tc.hold = 0
+    }
+    if tc.pending_zret {
+        tc.count = 0
+        tc.pending_zret = false
+        tc.hold = 1
+        n -= 1
+        if n == 0 { return false }
+        if tc.hold > 0 {
+            tc.hold = 0
+            n -= 1
+            if n == 0 { return false }
+        }
+    }
+    let c = tc.count.to_u32()
+    let comp = tc.comp.to_u32()
+    let zret = (tc.mode & tim_MODE_ZRET) != 0
+    let te: u32 = 0
+    let ov: u32 = 0
+    let comb: u32 = 0
+    if !zret {
+        let t_ovf: u32 = if c == 0 { 0x10000 } else { 0x10000 - c }
+        if n >= t_ovf {
+            ov = (n - t_ovf) / 0x10000 + 1
+        }
+        if comp == 0 {
+            te = ov
+            comb = ov
+        } else {
+            let t_t0: u32 = if c < comp { comp - c } else { 0x10000 - c + comp }
+            if n >= t_t0 {
+                te = (n - t_t0) / 0x10000 + 1
+            }
+        }
+        tc.count = ((c + n) & 0xFFFF).to_u16()
+        tc.pending_zret = false
+        tc.hold = 0
+    } else if comp == 0 {
+        let t0: u32 = if c == 0 { 0x10000 } else { 0x10000 - c }
+        if n < t0 {
+            tc.count = (c + n).to_u16()
+            tc.pending_zret = false
+            tc.hold = 0
+        } else {
+            let rem = n - t0
+            let p: u32 = 65538
+            te = 1 + rem / p
+            ov = te
+            comb = te
+            let phase = rem % p
+            if phase == 0 {
+                tc.count = 0
+                tc.pending_zret = true
+                tc.hold = 0
+            } else if phase == 1 {
+                tc.count = 0
+                tc.pending_zret = false
+                tc.hold = 1
+            } else if phase == 2 {
+                tc.count = 0
+                tc.pending_zret = false
+                tc.hold = 0
+            } else {
+                tc.count = (phase - 2).to_u16()
+                tc.pending_zret = false
+                tc.hold = 0
+            }
+        }
+    } else {
+        let t_target0: u32 = if c < comp { comp - c } else { 0x10000 - c + comp }
+        if n < t_target0 {
+            let t_ovf: u32 = 0x10000 - c
+            if c >= comp && n >= t_ovf {
+                ov = 1
+                tc.count = (n - t_ovf).to_u16()
+            } else {
+                tc.count = (c + n).to_u16()
+            }
+            tc.pending_zret = false
+            tc.hold = 0
+        } else {
+            if c >= comp { ov = 1 }
+            let rem = n - t_target0
+            let p = comp + 2
+            te = 1 + rem / p
+            let phase = rem % p
+            if phase == 0 {
+                tc.count = comp.to_u16()
+                tc.pending_zret = true
+                tc.hold = 0
+            } else if phase == 1 {
+                tc.count = 0
+                tc.pending_zret = false
+                tc.hold = 1
+            } else if phase == 2 {
+                tc.count = 0
+                tc.pending_zret = false
+                tc.hold = 0
+            } else {
+                tc.count = (phase - 2).to_u16()
+                tc.pending_zret = false
+                tc.hold = 0
+            }
+        }
+    }
+    let ce = (tc.mode & tim_MODE_CMP) != 0
+    let oe = (tc.mode & tim_MODE_OVFL) != 0
+    let ev: u32 = 0
+    if ce { ev += te }
+    if oe { ev += ov }
+    if ce && oe { ev -= comb }
+    tim_apply_events(mut tc, te, ov, ev)
+}
+
+priv fn tim_clock_for(idx: u32, mode: u16, cycles: u32, dots: u32, hblanks: u32) -> u32 {
+    if idx == 0 {
+        if (mode & tim_MODE_EXTC) != 0 { dots } else { cycles }
+    } else if idx == 1 {
+        if (mode & tim_MODE_EXTC) != 0 { hblanks } else { cycles }
+    } else {
+        cycles
+    }
+}
+
+priv fn tim_sync_reset(mut tc: tim_Counter) {
+    tc.count = 0
+    tc.pending_zret = false
+    tc.hold = 0
+}
+
+@overflow(wrap)
+priv fn tim_gate(mut tc: tim_Counter, idx: u32, clocks: u32, hblanks: u32, vblank: bool, enter_vblank: bool) -> u32 {
+    if (tc.mode & tim_MODE_SYNC) == 0 { return clocks }
+    let sm = ((tc.mode >> 1) & 3).to_u32()
+    if idx == 0 {
+        let hb = hblanks > 0
+        let enter_hb = hb && !tc.last_hblank
+        tc.last_hblank = hb
+        if sm == 0 {
+            if hb { return 0 }
+        } else if sm == 1 {
+            if enter_hb { tim_sync_reset(mut tc) }
+        } else if sm == 2 {
+            if !hb { return 0 }
+            if enter_hb { tim_sync_reset(mut tc) }
+        } else {
+            if !tc.run {
+                if hb { tc.run = true } else { return 0 }
+            }
+        }
+    } else if idx == 1 {
+        if sm == 0 {
+            if vblank { return 0 }
+        } else if sm == 1 {
+            if enter_vblank { tim_sync_reset(mut tc) }
+        } else if sm == 2 {
+            if enter_vblank { tim_sync_reset(mut tc) }
+            if !vblank { return 0 }
+        } else {
+            if !tc.run {
+                if vblank { tc.run = true } else { return 0 }
+            }
+        }
+    } else {
+        if sm == 0 || sm == 3 { return 0 }
+    }
+    clocks
+}
+
+pub fn tim_tick(mut t: Timers, cycles: i32, dots: i32, hblanks: i32, vblank: bool) -> u32 {
+    let cyc: u32 = if cycles > 0 { cycles.to_u32() } else { 0 }
+    let dts: u32 = if dots > 0 { dots.to_u32() } else { 0 }
+    let hbl: u32 = if hblanks > 0 { hblanks.to_u32() } else { 0 }
+    let irq: u32 = 0
+    let idx: u32 = 0
+    while idx < 3 {
+        let i = idx.to_u64()
+        let tc = t.c[i]
+        let enter_vb = vblank && !tc.last_vblank
+        let raw = tim_clock_for(idx, tc.mode, cyc, dts, hbl)
+        let gated = tim_gate(mut tc, idx, raw, hbl, vblank, enter_vb)
+        tc.last_vblank = vblank
+        let ticks: u32 = if idx == 2 && (tc.mode & tim_MODE_PSCL) != 0 {
+            let total = tc.psc.to_u32() + gated
+            tc.psc = (total & 7).to_u8()
+            total >> 3
+        } else {
+            gated
+        }
+        if tim_advance(mut tc, ticks) {
+            irq |= (1u32 << idx)
+        }
+        t.c[i] = tc
+        idx += 1
+    }
+    irq
+}
+
+priv fn tim_steps_to_irq(tc: tim_Counter, idx: u32) -> i32 {
+    let mode = tc.mode
+    let ce = (mode & tim_MODE_CMP) != 0
+    let oe = (mode & tim_MODE_OVFL) != 0
+    if !ce && !oe { return tim_MAX_NEXT }
+    if (mode & tim_MODE_REPT) == 0 && tc.fired { return tim_MAX_NEXT }
+    if (mode & tim_MODE_SYNC) != 0 {
+        if idx == 2 && (((mode >> 1) & 3) == 0 || ((mode >> 1) & 3) == 3) { return tim_MAX_NEXT }
+        if idx < 2 { return 1 }
+    }
+    if idx == 0 && (mode & tim_MODE_EXTC) != 0 { return 1 }
+    if idx == 1 && (mode & tim_MODE_EXTC) != 0 { return 1 }
+    let pre: u32 = tc.hold.to_u32()
+    let c: u32 = if tc.pending_zret { 0 } else { tc.count.to_u32() }
+    let pend_add: u32 = if tc.pending_zret { 2 } else { 0 }
+    let comp = tc.comp.to_u32()
+    let zret = (mode & tim_MODE_ZRET) != 0
+    let best: u32 = 0xFFFF_FFFF
+    if zret && comp == 0 {
+        let s: u32 = if c == 0 { 0x10000 } else { 0x10000 - c }
+        best = s
+    } else if zret {
+        let t_target: u32 = if c < comp { comp - c } else { 0x10000 - c + comp }
+        if ce && t_target < best { best = t_target }
+        if oe && c >= comp {
+            let t_ovf: u32 = 0x10000 - c
+            if t_ovf < best { best = t_ovf }
+        }
+    } else {
+        let t_ovf: u32 = if c == 0 { 0x10000 } else { 0x10000 - c }
+        if oe && t_ovf < best { best = t_ovf }
+        if ce {
+            let t_t: u32 = if comp == 0 {
+                t_ovf
+            } else if c < comp {
+                comp - c
+            } else {
+                0x10000 - c + comp
+            }
+            if t_t < best { best = t_t }
+        }
+    }
+    if best == 0xFFFF_FFFF { return tim_MAX_NEXT }
+    if (mode & tim_MODE_LEVL) != 0 && (mode & tim_MODE_REPT) != 0 && !tc.intf {
+        let period: u32 = if zret { if comp == 0 { 65538 } else { comp + 2 } } else { 65536 }
+        best += period
+    }
+    let total = pre + pend_add + best
+    let cycles: u32 = if idx == 2 && (mode & tim_MODE_PSCL) != 0 {
+        let psc = tc.psc.to_u32()
+        let t = total * 8
+        if t > psc { t - psc } else { 1 }
+    } else {
+        total
+    }
+    if cycles == 0 { return 1 }
+    if cycles > 0x7FFF_FFFE { return tim_MAX_NEXT }
+    cycles.to_i32()
+}
+
+pub fn tim_next(t: Timers) -> i32 {
+    let best = tim_MAX_NEXT
+    let idx: u32 = 0
+    while idx < 3 {
+        let n = tim_steps_to_irq(t.c[idx.to_u64()], idx)
+        if n < best { best = n }
+        idx += 1
+    }
+    best
+}
+
+pub fn tim_read(mut t: Timers, addr: u32) -> u32 {
+    if addr < tim_BASE { return 0 }
+    let off = addr - tim_BASE
+    if off >= 0x30 { return 0 }
+    let idx = off >> 4
+    if idx > 2 { return 0 }
+    let reg = (off >> 2) & 3
+    let i = idx.to_u64()
+    if reg == 0 {
+        return t.c[i].count.to_u32()
+    } else if reg == 1 {
+        let tc = t.c[i]
+        let v: u32 = tc.mode.to_u32()
+        if tc.intf { v |= tim_MODE_INTF.to_u32() }
+        if tc.equf { v |= tim_MODE_EQUF.to_u32() }
+        if tc.ovff { v |= tim_MODE_OVFF.to_u32() }
+        t.c[i].equf = false
+        t.c[i].ovff = false
+        return v
+    } else if reg == 2 {
+        return t.c[i].comp.to_u32()
+    }
+    0
+}
+
+pub fn tim_write(mut t: Timers, addr: u32, v: u32) {
+    if addr < tim_BASE { return }
+    let off = addr - tim_BASE
+    if off >= 0x30 { return }
+    let idx = off >> 4
+    if idx > 2 { return }
+    let reg = (off >> 2) & 3
+    let i = idx.to_u64()
+    if reg == 0 {
+        let tc = t.c[i]
+        t.c[i] = tim_Counter {
+            count: (v & 0xFFFF).to_u16()
+            mode: tc.mode
+            comp: tc.comp
+            hold: 1
+            intf: tc.intf
+            equf: tc.equf
+            ovff: tc.ovff
+            fired: tc.fired
+            run: tc.run
+            psc: tc.psc
+            pending_zret: false
+            last_vblank: tc.last_vblank
+            last_hblank: tc.last_hblank
+        }
+    } else if reg == 1 {
+        let tc = t.c[i]
+        t.c[i] = tim_Counter {
+            count: 0
+            mode: (v & 0x3FF).to_u16()
+            comp: tc.comp
+            hold: 1
+            intf: true
+            equf: false
+            ovff: false
+            fired: false
+            run: false
+            psc: 0
+            pending_zret: false
+            last_vblank: tc.last_vblank
+            last_hblank: tc.last_hblank
+        }
+    } else if reg == 2 {
+        t.c[i].comp = (v & 0xFFFF).to_u16()
+    }
+}

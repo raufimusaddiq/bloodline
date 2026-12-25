@@ -1,0 +1,161 @@
+namespace psx
+
+test "dma reset dpcr and otc hardwired bits per otc-test" {
+    let d = Dma.new()
+    assert dma_read(d, 0x1F8010F0) == 0x07654321
+    dma_write(mut d, 0x1F8010E8, 4, 0x70770703)
+    assert dma_read(d, 0x1F8010E8) == 0x50000002
+    dma_write(mut d, 0x1F8010E8, 4, 0)
+    assert dma_read(d, 0x1F8010E8) == 0x00000002
+    dma_write(mut d, 0x1F8010E8, 4, 0x8E88F8FC)
+    assert dma_read(d, 0x1F8010E8) == 0x00000002
+    dma_write(mut d, 0x1F8010E8, 4, 0xFEFFFFFF)
+    assert dma_read(d, 0x1F8010E8) == 0x50000002
+}
+
+test "otc starts only with start bits and master enable and ignores mode bits" {
+    let d = Dma.new()
+    // Enable OTC channel 6 master bit 27.
+    dma_write(mut d, 0x1F8010F0, 4, 0x0F654321)
+    // Direction/step/sync/chopping ignored, acts as reverse burst.
+    let ctl = 0x11000002 | 0x100 | 0x400 | 0x03000000
+    assert dma_write(mut d, 0x1F8010E8, 4, ctl) == 0x40
+    assert (dma_read(d, 0x1F8010E8) & 0x11000000) == 0x01000000
+    assert dma_done(mut d, 6) == false
+    assert dma_read(d, 0x1F8010E8) == 0x00000002
+
+    // Missing start trigger bit 28.
+    assert dma_write(mut d, 0x1F8010E8, 4, 0x01000002) == 0
+    assert dma_read(d, 0x1F8010E8) == 0x01000002
+    // Missing enabled bit 24.
+    assert dma_write(mut d, 0x1F8010E8, 4, 0x10000002) == 0
+    assert dma_read(d, 0x1F8010E8) == 0x10000002
+    dma_write(mut d, 0x1F8010E8, 4, 0)
+
+    // Master disabled in DPCR prevents start.
+    dma_write(mut d, 0x1F8010F0, 4, 0x07654321)
+    assert dma_write(mut d, 0x1F8010E8, 4, 0x11000002) == 0
+    assert dma_read(d, 0x1F8010E8) == 0x11000002
+}
+
+test "dpcr master enable gates starting channels" {
+    let d = Dma.new()
+    // SPU channel 4 enable is bit 19; priority 5 => nibble D.
+    dma_write(mut d, 0x1F8010F0, 4, 0x0B3D3B33)
+    let chcr = 0x01000200 | 0x20
+    assert dma_write(mut d, 0x1F8010C8, 4, chcr) == 0x10
+    assert dma_read(d, 0x1F8010C8) == (chcr & dma_CHCR_MASK & ~0x10000000)
+    assert dma_done(mut d, 4) == false
+
+    dma_write(mut d, 0x1F8010F0, 4, 0x0B353B33)
+    assert dma_write(mut d, 0x1F8010C8, 4, chcr) == 0
+    assert (dma_read(d, 0x1F8010C8) & 0x01000000) != 0
+}
+
+test "dicr flags master flag edge and write one to clear" {
+    let d = Dma.new()
+    // Enable GPU channel 2 mask bit 18 and master irq bit 23.
+    dma_write(mut d, 0x1F8010F4, 4, 0x00840000)
+    assert (dma_read(d, 0x1F8010F4) & 0x80000000) == 0
+    // Enable GPU channel master (bit 11), linked-list mode.
+    dma_write(mut d, 0x1F8010F0, 4, 0x0FFFFFFF)
+    let gpu = 0x01000401
+    assert dma_write(mut d, 0x1F8010A8, 4, gpu) == 0x04
+    assert dma_done(mut d, 2) == true
+    let dicr = dma_read(d, 0x1F8010F4)
+    assert (dicr & 0x04000000) != 0
+    assert (dicr & 0x80000000) != 0
+    // Writing zero to the flag bit does not clear it.
+    dma_write(mut d, 0x1F8010F4, 4, 0x00840000)
+    assert (dma_read(d, 0x1F8010F4) & 0x04000000) != 0
+    // Writing one clears the channel flag and drops master bit 31.
+    dma_write(mut d, 0x1F8010F4, 4, 0x04840000)
+    let after = dma_read(d, 0x1F8010F4)
+    assert (after & 0x04000000) == 0
+    assert (after & 0x80000000) == 0
+    // Bus error bit 15 forces master flag and produces an edge.
+    dma_write(mut d, 0x1F8010F4, 4, 0x00848000)
+    assert (dma_read(d, 0x1F8010F4) & 0x80000000) != 0
+    assert dma_irq(mut d) == true
+    assert dma_irq(mut d) == false
+
+    // Mask off the channel: completion must not set its flag.
+    let e = Dma.new()
+    dma_write(mut e, 0x1F8010F4, 4, 0x00800000)
+    dma_write(mut e, 0x1F8010F0, 4, 0x0FFFFFFF)
+    dma_write(mut e, 0x1F8010A8, 4, gpu)
+    assert dma_done(mut e, 2) == false
+    assert (dma_read(e, 0x1F8010F4) & 0x04000000) == 0
+    assert dma_done(mut e, 2) == false
+    // Master disabled: flag persists but bit 31 turns off, then edge on re-enable.
+    let f = Dma.new()
+    dma_write(mut f, 0x1F8010F4, 4, 0x00840000)
+    dma_write(mut f, 0x1F8010F0, 4, 0x0FFFFFFF)
+    dma_write(mut f, 0x1F8010A8, 4, gpu)
+    assert dma_done(mut f, 2) == true
+    dma_write(mut f, 0x1F8010F4, 4, 0x00040000)
+    assert (dma_read(f, 0x1F8010F4) & 0x80000000) == 0
+    assert (dma_read(f, 0x1F8010F4) & 0x04000000) != 0
+    dma_write(mut f, 0x1F8010F4, 4, 0x00840000)
+    assert (dma_read(f, 0x1F8010F4) & 0x80000000) != 0
+    assert dma_irq(mut f) == true
+}
+
+test "burst slice chopping helpers wrap mask and direction" {
+    assert dma_step_addr(0, 1, true) == 0x00FFFFFC
+    assert dma_step_addr(0x00FFFFFC, 1, false) == 0
+    assert dma_step_addr(0x100, 4, true) == 0xF0
+    assert dma_step_addr(0x100, 4, false) == 0x110
+    assert dma_step_addr(0x103, 1, false) == 0x104
+    assert dma_burst_words(0) == 0x10000
+    assert dma_burst_words(7) == 7
+    let ctl = 0x2
+    assert dma_burst_next(0x1000, 4, 0) == 0x1010
+    assert dma_burst_next(0x1000, 4, ctl) == 0xFF0
+    assert dma_burst_next(0x1000, 0, 0) == 0x41000
+    assert dma_slice_block_words(0) == 0x10000
+    assert dma_slice_blocks((0 << 16) | 4) == 0x10000
+    let bcr = (8 << 16) | 4
+    assert dma_slice_block_words(bcr) == 4
+    assert dma_slice_blocks(bcr) == 8
+    assert dma_slice_next(0x200, bcr, 0) == 0x210
+    assert dma_slice_next(0x200, bcr, 2) == 0x1F0
+    assert dma_chcr_decrement(2) == true
+    assert dma_chcr_sync(0x600) == 3
+    let ch = (3 << 16) | (5 << 20) | 0x100
+    assert dma_chcr_chopping(ch) == true
+    assert dma_chopping_words(ch) == 8
+    assert dma_chopping_cycles(ch) == 32
+}
+
+test "linked list header helpers and loop protection" {
+    let h = (3 << 24) | 0x1235
+    assert dma_ll_words(h) == 3
+    assert dma_ll_next(h) == 0x1234
+    assert dma_ll_words(0x00FFFFFF) == 0
+    assert dma_ll_is_end(0x00FFFFFF) == true
+    assert dma_ll_next(0x00FFFFFF) == 0x00FFFFFF
+    assert dma_ll_is_end(0x1234) == false
+    assert dma_ll_is_loop(0x1000, 0x1000, 0x1000, 0) == true
+    assert dma_ll_is_loop(0x1010, 0x1000, 0x1000, 0x1010) == true
+    assert dma_ll_is_loop(0x1000, 0x1020, 0x1000, 0) == false
+    let hdr = (1 << 24) | 0x2000
+    assert dma_ll_safe_next(0x1000, hdr, 0x1000, 0, 1) == 0x2000
+    assert dma_ll_safe_next(0x1000, hdr, 0x1000, 0, 5000) == 0x00FFFFFF
+    assert dma_ll_safe_next(0x1000, (0x1000 | (1 << 24)), 0x1000, 0, 1) == 0x00FFFFFF
+    assert dma_ll_safe_next(0x1000, 0x00FFFFFF, 0, 0, 1) == 0x00FFFFFF
+}
+
+test "subword register writes merge and madr masks 24 bits" {
+    let d = Dma.new()
+    dma_write(mut d, 0x1F801080, 4, 0xFF123456)
+    assert dma_read(d, 0x1F801080) == 0x00123456
+    dma_write(mut d, 0x1F801082, 2, 0x00AB)
+    assert dma_read(d, 0x1F801080) == 0x00AB3456
+    assert dma_read(d, 0x1F801082) == 0x00AB
+    dma_write(mut d, 0x1F801084, 4, 0x00080004)
+    dma_write(mut d, 0x1F801086, 2, 0x0001)
+    assert dma_read(d, 0x1F801084) == 0x00010004
+    dma_write(mut d, 0x1F8010F0, 2, 0x4321)
+    assert (dma_read(d, 0x1F8010F0) & 0xFFFF) == 0x4321
+}

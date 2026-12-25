@@ -1,0 +1,738 @@
+namespace gba
+
+const PPU_W: u64 = 240
+const PPU_H: u64 = 160
+const PPU_FRAME_PIXELS: u64 = 38400
+
+/// GBA picture processing unit state: 240x160 RGBA frame (0xAABBGGRR bytes in
+/// memory), per-line scratch buffers and internal BG2/BG3 affine reference points.
+pub struct Ppu {
+    frame: Vec<u32>
+    ref_x: [i32; 2]
+    ref_y: [i32; 2]
+    bg_line: [u16; 960]
+    bg_pri: [u32; 4]
+    obj_line: [u32; 240]
+    obj_win: [u8; 240]
+    /// When true, 15-bit colours get a mild GBA-LCD-like correction.
+    pub color_correct: bool
+}
+
+pub fn Ppu.new() -> Ppu {
+    let frame = Vec.with_capacity<u32>(PPU_FRAME_PIXELS)
+    for _ in 0..PPU_FRAME_PIXELS { frame.push(0) }
+    Ppu {
+        frame,
+        ref_x: [0i32; 2],
+        ref_y: [0i32; 2],
+        bg_line: [0u16; 960],
+        bg_pri: [0u32; 4],
+        obj_line: [0u32; 240],
+        obj_win: [0u8; 240],
+        color_correct: false,
+    }
+}
+
+pub fn ppu_set_color_correct(mut p: Ppu, on: bool) {
+    p.color_correct = on
+}
+
+/// View of the whole 240x160 frame.
+pub fn ppu_frame(p: Ppu) -> [u32] {
+    p.frame.view_of()
+}
+
+/// Copy the frame into out (only the first min(out.len, 38400) pixels).
+pub fn ppu_frame_copy(p: Ppu, mut out: [u32]) {
+    let n = out.len()
+    let m = if n < PPU_FRAME_PIXELS { n } else { PPU_FRAME_PIXELS }
+    for i in 0..m { out[i] = p.frame[i] }
+}
+
+@inline
+@overflow(wrap)
+fn ppu_rd8(vram: [u8], idx: u64) -> u8 {
+    if idx < vram.len() { vram[idx] } else { 0u8 }
+}
+
+@inline
+@overflow(wrap)
+fn ppu_rdpal(pal: [u16], idx: u64) -> u16 {
+    if idx < pal.len() { pal[idx] & 0x7FFF } else { 0u16 }
+}
+
+@inline
+@overflow(wrap)
+fn ppu_rdio(io: [u16], idx: u64) -> u16 {
+    if idx < io.len() { io[idx] } else { 0u16 }
+}
+
+@inline
+@overflow(wrap)
+fn ppu_sext16(v: u16) -> i32 {
+    (v.to_i32() << 16) >> 16
+}
+
+@inline
+@overflow(wrap)
+fn ppu_sext28(v: u32) -> i32 {
+    ((v & 0x0FFF_FFFF) << 4).to_i32() >> 4
+}
+
+@inline
+@overflow(wrap)
+fn ppu_wrap28(v: i32) -> i32 {
+    (v << 4) >> 4
+}
+
+@inline
+@overflow(wrap)
+fn ppu_clampi(v: i32) -> u32 {
+    if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u32() }
+}
+
+/// Convert a 15-bit GBA colour to 0xAABBGGRR RGBA.
+@overflow(wrap)
+pub fn ppu_color15(c: u32, correct: bool) -> u32 {
+    let r5 = c & 31
+    let g5 = (c >> 5) & 31
+    let b5 = (c >> 10) & 31
+    let r = (r5 << 3) | (r5 >> 2)
+    let g = (g5 << 3) | (g5 >> 2)
+    let b = (b5 << 3) | (b5 >> 2)
+    if !correct {
+        return r | (g << 8) | (b << 16) | 0xFF00_0000
+    }
+    // Mild GBA-LCD-like look: a touch darker and slightly more saturated.
+    let l = (r + g + b) / 3
+    let r2 = ppu_clampi((r.to_i32() + (r.to_i32() - l.to_i32()) / 4) * 232 / 256)
+    let g2 = ppu_clampi((g.to_i32() + (g.to_i32() - l.to_i32()) / 4) * 232 / 256)
+    let b2 = ppu_clampi((b.to_i32() + (b.to_i32() - l.to_i32()) / 4) * 232 / 256)
+    r2 | (g2 << 8) | (b2 << 16) | 0xFF00_0000
+}
+
+/// Reload BG2/BG3 internal affine reference points from BGxX/BGxY registers.
+@overflow(wrap)
+pub fn ppu_vblank(mut p: Ppu, io: [u16]) {
+    for bg in 0..2u64 {
+        let b = 20 + bg * 8
+        let xl = ppu_rdio(io, b).to_u32()
+        let xh = ppu_rdio(io, b + 1).to_u32()
+        let yl = ppu_rdio(io, b + 2).to_u32()
+        let yh = ppu_rdio(io, b + 3).to_u32()
+        p.ref_x[bg] = ppu_sext28(xl | (xh << 16))
+        p.ref_y[bg] = ppu_sext28(yl | (yh << 16))
+    }
+}
+
+/// Mid-frame write to an affine reference point: 0=BG2X, 1=BG2Y, 2=BG3X, 3=BG3Y.
+@overflow(wrap)
+pub fn ppu_ref_write(mut p: Ppu, which: u32, value: u32) {
+    let w = which & 3
+    let v = ppu_sext28(value)
+    if w == 0 { p.ref_x[0] = v }
+    else if w == 1 { p.ref_y[0] = v }
+    else if w == 2 { p.ref_x[1] = v }
+    else { p.ref_y[1] = v }
+}
+
+@overflow(wrap)
+fn ppu_fill_row(mut p: Ppu, line: u32, color15: u32) {
+    let c = ppu_color15(color15, p.color_correct)
+    let base = line.to_u64() * 240u64
+    for x in 0..240u64 { p.frame[base + x] = c }
+}
+
+@overflow(wrap)
+fn ppu_advance_refs(mut p: Ppu, io: [u16]) {
+    for bg in 0..2u64 {
+        let b = 16 + bg * 8
+        let pb = ppu_sext16(ppu_rdio(io, b + 1))
+        let pd = ppu_sext16(ppu_rdio(io, b + 3))
+        p.ref_x[bg] = ppu_wrap28(p.ref_x[bg] + pb)
+        p.ref_y[bg] = ppu_wrap28(p.ref_y[bg] + pd)
+    }
+}
+
+@overflow(wrap)
+fn ppu_render_text(mut p: Ppu, layer: u64, line: u32, cnt: u16, hofs: u16, vofs: u16,
+                   pal: [u16], vram: [u8], mosaic: u16) {
+    let c = cnt.to_u32()
+    let char_base = ((c >> 2) & 3).to_u64() * 16384u64
+    let color8 = ((c >> 7) & 1) != 0
+    let screen_base = ((c >> 8) & 31).to_u64() * 2048u64
+    let size = (c >> 14) & 3
+    let width_mask: u32 = if (size & 1) == 0 { 255 } else { 511 }
+    let height_mask: u32 = if (size & 2) == 0 { 255 } else { 511 }
+    let blocks_per_row: u32 = if (size & 1) == 0 { 1 } else { 2 }
+    let mosaic_on = ((c >> 6) & 1) != 0
+    let hsz: u32 = if mosaic_on { (mosaic & 15).to_u32() + 1 } else { 1 }
+    let vsz: u32 = if mosaic_on { ((mosaic >> 4) & 15).to_u32() + 1 } else { 1 }
+    let yb = line - (line % vsz)
+    let ycoord = (yb + vofs.to_u32()) & height_mask
+    let hoff = hofs.to_u32()
+    let base_i = layer * 240u64
+    let bx = 0u32
+    while bx < 240 {
+        let tx = (bx + hoff) & width_mask
+        let ty = ycoord
+        let map_block = (tx >> 8) + (ty >> 8) * blocks_per_row
+        let tile_x = (tx & 255) >> 3
+        let tile_y = (ty & 255) >> 3
+        let map_addr = (screen_base + map_block.to_u64() * 2048u64 +
+                        (tile_y * 32 + tile_x).to_u64() * 2u64) & 0xFFFFu64
+        let lo = ppu_rd8(vram, map_addr).to_u32()
+        let hi = ppu_rd8(vram, (map_addr + 1) & 0xFFFFu64).to_u32()
+        let entry = lo | (hi << 8)
+        let tile_num = entry & 0x3FF
+        let px = tx & 7
+        let py = ty & 7
+        let sx = if ((entry >> 10) & 1) != 0 { 7 - px } else { px }
+        let sy = if ((entry >> 11) & 1) != 0 { 7 - py } else { py }
+        let pal_bank = (entry >> 12) & 15
+        let pix: u16 = 0
+        if color8 {
+            let paddr = (char_base + tile_num.to_u64() * 64u64 +
+                         sy.to_u64() * 8u64 + sx.to_u64()) & 0xFFFFu64
+            let ci = ppu_rd8(vram, paddr)
+            if ci != 0 { pix = 0x8000 | ppu_rdpal(pal, ci.to_u64()) }
+        } else {
+            let paddr = (char_base + tile_num.to_u64() * 32u64 +
+                         sy.to_u64() * 4u64 + (sx >> 1).to_u64()) & 0xFFFFu64
+            let b = ppu_rd8(vram, paddr)
+            let ci: u32 = if (sx & 1) == 0 { (b & 15).to_u32() } else { (b >> 4).to_u32() }
+            if ci != 0 {
+                let pidx = (pal_bank * 16 + ci).to_u64()
+                pix = 0x8000 | ppu_rdpal(pal, pidx)
+            }
+        }
+        let end = if bx + hsz < 240 { bx + hsz } else { 240 }
+        let xx = bx
+        while xx < end {
+            p.bg_line[base_i + xx.to_u64()] = pix
+            xx += 1
+        }
+        bx += hsz
+    }
+}
+
+@overflow(wrap)
+fn ppu_render_affine(mut p: Ppu, layer: u64, bgidx: u64, line: u32, cnt: u16,
+                     pal: [u16], vram: [u8], mosaic: u16, io: [u16]) {
+    let c = cnt.to_u32()
+    let char_base = ((c >> 2) & 3).to_u64() * 16384u64
+    let screen_base = ((c >> 8) & 31).to_u64() * 2048u64
+    let size = (c >> 14) & 3
+    let size_px: i32 = (128u32 << size).to_i32()
+    let size_mask: i32 = size_px - 1
+    let tiles_side: i32 = (16u32 << size).to_i32()
+    let wrap = ((c >> 13) & 1) != 0
+    let b = 16 + bgidx * 8
+    let pa = ppu_sext16(ppu_rdio(io, b))
+    let pb = ppu_sext16(ppu_rdio(io, b + 1))
+    let pc = ppu_sext16(ppu_rdio(io, b + 2))
+    let pd = ppu_sext16(ppu_rdio(io, b + 3))
+    let mosaic_on = ((c >> 6) & 1) != 0
+    let hsz: u32 = if mosaic_on { (mosaic & 15).to_u32() + 1 } else { 1 }
+    let vsz: u32 = if mosaic_on { ((mosaic >> 4) & 15).to_u32() + 1 } else { 1 }
+    let yb = line - (line % vsz)
+    let dy_line = (line - yb).to_i32()
+    let base_x = p.ref_x[bgidx] - dy_line * pb
+    let base_y = p.ref_y[bgidx] - dy_line * pd
+    let base_i = layer * 240u64
+    let bx = 0u32
+    while bx < 240 {
+        let fxp = base_x + bx.to_i32() * pa
+        let fyp = base_y + bx.to_i32() * pc
+        let ix0 = fxp >> 8
+        let iy0 = fyp >> 8
+        let ix = if wrap { ix0 & size_mask } else { ix0 }
+        let iy = if wrap { iy0 & size_mask } else { iy0 }
+        let val: u16 = 0
+        if ix >= 0 && ix < size_px && iy >= 0 && iy < size_px {
+            let tx = (ix >> 3).to_u64()
+            let ty = (iy >> 3).to_u64()
+            let map_addr = (screen_base + ty * tiles_side.to_u64() + tx) & 0xFFFFu64
+            let tile_num = ppu_rd8(vram, map_addr).to_u64()
+            let paddr = (char_base + tile_num * 64u64 +
+                         (iy & 7).to_u64() * 8u64 + (ix & 7).to_u64()) & 0xFFFFu64
+            let ci = ppu_rd8(vram, paddr)
+            if ci != 0 { val = 0x8000 | ppu_rdpal(pal, ci.to_u64()) }
+        }
+        let end = if bx + hsz < 240 { bx + hsz } else { 240 }
+        let xx = bx
+        while xx < end {
+            p.bg_line[base_i + xx.to_u64()] = val
+            xx += 1
+        }
+        bx += hsz
+    }
+}
+
+@overflow(wrap)
+fn ppu_render_bitmap(mut p: Ppu, line: u32, cnt: u16, dispcnt: u16,
+                     pal: [u16], vram: [u8], mosaic: u16, io: [u16], mode: u32) {
+    let c = cnt.to_u32()
+    let mosaic_on = ((c >> 6) & 1) != 0
+    let hsz: u32 = if mosaic_on { (mosaic & 15).to_u32() + 1 } else { 1 }
+    let vsz: u32 = if mosaic_on { ((mosaic >> 4) & 15).to_u32() + 1 } else { 1 }
+    let pa = ppu_sext16(ppu_rdio(io, 16))
+    let pb = ppu_sext16(ppu_rdio(io, 17))
+    let pc = ppu_sext16(ppu_rdio(io, 18))
+    let pd = ppu_sext16(ppu_rdio(io, 19))
+    let yb = line - (line % vsz)
+    let dy_line = (line - yb).to_i32()
+    let base_x = p.ref_x[0] - dy_line * pb
+    let base_y = p.ref_y[0] - dy_line * pd
+    let w: i32 = if mode == 5 { 160 } else { 240 }
+    let h: i32 = if mode == 5 { 128 } else { 160 }
+    let frame_base: u64 = if mode == 3 { 0 }
+        else if ((dispcnt >> 4) & 1) != 0 { 0xA000u64 }
+        else { 0u64 }
+    let base_i = 2u64 * 240u64
+    let bx = 0u32
+    while bx < 240 {
+        let fxp = base_x + bx.to_i32() * pa
+        let fyp = base_y + bx.to_i32() * pc
+        let ix = fxp >> 8
+        let iy = fyp >> 8
+        let val: u16 = 0
+        if ix >= 0 && ix < w && iy >= 0 && iy < h {
+            if mode == 4 {
+                let addr = frame_base + iy.to_u64() * 240u64 + ix.to_u64()
+                let ci = ppu_rd8(vram, addr)
+                if ci != 0 { val = 0x8000 | ppu_rdpal(pal, ci.to_u64()) }
+            } else if mode == 5 {
+                let addr = frame_base + iy.to_u64() * 320u64 + ix.to_u64() * 2u64
+                let lo = ppu_rd8(vram, addr).to_u32()
+                let hi = ppu_rd8(vram, addr + 1).to_u32()
+                let col = (lo | ((hi & 0x7F) << 8)) & 0x7FFF
+                val = 0x8000 | col.to_u16()
+            } else {
+                let addr = iy.to_u64() * 480u64 + ix.to_u64() * 2u64
+                let lo = ppu_rd8(vram, addr).to_u32()
+                let hi = ppu_rd8(vram, addr + 1).to_u32()
+                let col = (lo | ((hi & 0x7F) << 8)) & 0x7FFF
+                val = 0x8000 | col.to_u16()
+            }
+        }
+        let end = if bx + hsz < 240 { bx + hsz } else { 240 }
+        let xx = bx
+        while xx < end {
+            p.bg_line[base_i + xx.to_u64()] = val
+            xx += 1
+        }
+        bx += hsz
+    }
+}
+
+@overflow(wrap)
+priv fn ppu_obj_sample(vram: [u8], pal: [u16], base: u32, color8: bool, map1d: bool,
+                  ncols: u32, lx: u32, ly: u32, pal_bank: u32, bitmap: bool) -> u32 {
+    let row = ly >> 3
+    let col = lx >> 3
+    let base_num = base & 0x3FF
+    if bitmap && base_num < 512 { return 0 }
+    let tile_num: u32 = if color8 {
+        if map1d { base_num + (row * ncols + col) * 2 }
+        else { (base_num & 0xFFFE) + row * 32 + col * 2 }
+    } else {
+        if map1d { base_num + row * ncols + col }
+        else { base_num + row * 32 + col }
+    }
+    if bitmap && (tile_num & 0x3FF) < 512 { return 0 }
+    let intra: u32 = if color8 { (ly & 7) * 8 + (lx & 7) }
+        else { (ly & 7) * 4 + ((lx & 7) >> 1) }
+    let off = ((tile_num * 32 + intra) & 0x7FFF).to_u64()
+    let b = ppu_rd8(vram, 0x10000u64 + off)
+    if color8 {
+        if b == 0 { return 0 }
+        let c = ppu_rdpal(pal, 256u64 + b.to_u64()).to_u32()
+        return 0x10000 | c
+    }
+    let nib: u32 = if (lx & 1) == 0 { (b & 15).to_u32() } else { (b >> 4).to_u32() }
+    if nib == 0 { return 0 }
+    let pidx = 256u64 + (pal_bank * 16 + nib).to_u64()
+    let c = ppu_rdpal(pal, pidx).to_u32()
+    0x10000 | c
+}
+
+@inline
+@overflow(wrap)
+fn ppu_sprite_size(shape: u32, size: u32) -> u32 {
+    let w: u32 = 0
+    let h: u32 = 0
+    if shape == 0 {
+        w = 8u32 << size
+        h = w
+    } else if shape == 1 {
+        if size == 0 { w = 16; h = 8 }
+        else if size == 1 { w = 32; h = 8 }
+        else if size == 2 { w = 32; h = 16 }
+        else { w = 64; h = 32 }
+    } else {
+        if size == 0 { w = 8; h = 16 }
+        else if size == 1 { w = 8; h = 32 }
+        else if size == 2 { w = 16; h = 32 }
+        else { w = 32; h = 64 }
+    }
+    w | (h << 8)
+}
+
+@inline
+@overflow(wrap)
+fn ppu_rdoam(oam: [u16], idx: u64) -> u16 {
+    if idx < oam.len() { oam[idx] } else { 0u16 }
+}
+
+@overflow(wrap)
+fn ppu_render_sprites(mut p: Ppu, line: u32, dispcnt: u16, oam: [u16], pal: [u16],
+                      vram: [u8], mosaic: u16) {
+    for x in 0..240u64 {
+        p.obj_line[x] = 0
+        p.obj_win[x] = 0
+    }
+    if (dispcnt & 0x1000) == 0 { return }
+    let map1d = (dispcnt & 0x40) != 0
+    let mode = (dispcnt & 7).to_u32()
+    let bitmap = mode >= 3 && mode <= 5
+    let budget: u32 = if (dispcnt & 0x20) != 0 { 954 } else { 1210 }
+    let obj_mos_h = ((mosaic >> 8) & 15).to_u32() + 1
+    let obj_mos_v = ((mosaic >> 12) & 15).to_u32() + 1
+    let allow_objwin = (dispcnt & 0x8000) != 0
+    for i in 0..128u64 {
+        let bi = i * 4
+        if bi + 2 >= oam.len() { break }
+        let attr0 = oam[bi]
+        let attr1 = oam[bi + 1]
+        let attr2 = oam[bi + 2]
+        let shape = ((attr0 >> 14) & 3).to_u32()
+        if shape == 3 { continue }
+        let obj_mode = ((attr0 >> 10) & 3).to_u32()
+        if obj_mode == 3 { continue }
+        let rot = ((attr0 >> 8) & 1) != 0
+        if !rot && ((attr0 >> 9) & 1) != 0 { continue }
+        let double = rot && ((attr0 >> 9) & 1) != 0
+        let sz = ((attr1 >> 14) & 3).to_u32()
+        let packed = ppu_sprite_size(shape, sz)
+        let w = packed & 0xFF
+        let h = (packed >> 8) & 0xFF
+        let bw = if double { w * 2 } else { w }
+        let bh = if double { h * 2 } else { h }
+        let mos = ((attr0 >> 12) & 1) != 0
+        let y = (attr0 & 0xFF).to_u32()
+        let ys = if mos { line - (line % obj_mos_v) } else { line }
+        let dy = (ys + 256 - y) & 255
+        if dy >= bh { continue }
+        let cost: u32 = if !rot { w } else { 10 + bw * 2 }
+        if cost > budget { break }
+        budget -= cost
+        let x = (attr1 & 0x1FF).to_u32()
+        if x >= 240 { continue }
+        let color8 = ((attr0 >> 13) & 1) != 0
+        let tile = (attr2 & 0x3FF).to_u32()
+        let pri = ((attr2 >> 10) & 3).to_u32()
+        let pal_bank = ((attr2 >> 12) & 15).to_u32()
+        let ncols = w >> 3
+        let hflip = false
+        let vflip = false
+        let pa2: i32 = 0
+        let pb2: i32 = 0
+        let pc2: i32 = 0
+        let pd2: i32 = 0
+        if rot {
+            let grp = ((attr1 >> 9) & 31).to_u64()
+            let gbase = grp * 16u64
+            pa2 = ppu_sext16(ppu_rdoam(oam, gbase + 3))
+            pb2 = ppu_sext16(ppu_rdoam(oam, gbase + 7))
+            pc2 = ppu_sext16(ppu_rdoam(oam, gbase + 11))
+            pd2 = ppu_sext16(ppu_rdoam(oam, gbase + 15))
+        } else {
+            hflip = ((attr1 >> 12) & 1) != 0
+            vflip = ((attr1 >> 13) & 1) != 0
+        }
+        let xend_raw = x + bw
+        let xend = if xend_raw < 240 { xend_raw } else { 240 }
+        let px = x
+        while px < xend {
+            let xs = if mos { px - (px % obj_mos_h) } else { px }
+            if xs >= x {
+                let dx = xs - x
+                let lx: u32 = 0
+                let ly: u32 = 0
+                let ok = true
+                if rot {
+                    let rx = dx.to_i32() - (bw >> 1).to_i32()
+                    let ry = dy.to_i32() - (bh >> 1).to_i32()
+                    let tx = ((pa2 * rx + pb2 * ry) >> 8) + (w >> 1).to_i32()
+                    let ty = ((pc2 * rx + pd2 * ry) >> 8) + (h >> 1).to_i32()
+                    if tx < 0 || tx >= w.to_i32() || ty < 0 || ty >= h.to_i32() {
+                        ok = false
+                    } else {
+                        lx = tx.to_u32()
+                        ly = ty.to_u32()
+                    }
+                } else {
+                    lx = dx
+                    ly = dy
+                    if hflip { lx = w - 1 - lx }
+                    if vflip { ly = h - 1 - ly }
+                }
+                if ok {
+                    let col = ppu_obj_sample(vram, pal, tile, color8, map1d, ncols, lx, ly, pal_bank, bitmap)
+                    if col != 0 {
+                        if obj_mode == 2 {
+                            if allow_objwin { p.obj_win[px.to_u64()] = 1 }
+                        } else {
+                            if p.obj_line[px.to_u64()] == 0 {
+                                let semi: u32 = if obj_mode == 1 { 1u32 << 18 } else { 0 }
+                                p.obj_line[px.to_u64()] = 0x8000_0000 | (col & 0x7FFF) | (pri << 16) | semi
+                            }
+                        }
+                    }
+                }
+            }
+            px += 1
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+fn ppu_alpha_blend(c1: u32, c2: u32, eva: u32, evb: u32) -> u32 {
+    let r1 = c1 & 31
+    let g1 = (c1 >> 5) & 31
+    let b1 = (c1 >> 10) & 31
+    let r2 = c2 & 31
+    let g2 = (c2 >> 5) & 31
+    let b2 = (c2 >> 10) & 31
+    let r = (r1 * eva + r2 * evb) >> 4
+    let g = (g1 * eva + g2 * evb) >> 4
+    let b = (b1 * eva + b2 * evb) >> 4
+    let rr = if r > 31 { 31 } else { r }
+    let gg = if g > 31 { 31 } else { g }
+    let bb = if b > 31 { 31 } else { b }
+    rr | (gg << 5) | (bb << 10)
+}
+
+@inline
+@overflow(wrap)
+fn ppu_brighten(c: u32, evy: u32) -> u32 {
+    let r = c & 31
+    let g = (c >> 5) & 31
+    let b = (c >> 10) & 31
+    let rr = r + (((31 - r) * evy) >> 4)
+    let gg = g + (((31 - g) * evy) >> 4)
+    let bb = b + (((31 - b) * evy) >> 4)
+    rr | (gg << 5) | (bb << 10)
+}
+
+@inline
+@overflow(wrap)
+fn ppu_darken(c: u32, evy: u32) -> u32 {
+    let r = c & 31
+    let g = (c >> 5) & 31
+    let b = (c >> 10) & 31
+    let rr = r - ((r * evy) >> 4)
+    let gg = g - ((g * evy) >> 4)
+    let bb = b - ((b * evy) >> 4)
+    rr | (gg << 5) | (bb << 10)
+}
+
+@overflow(wrap)
+fn ppu_composite(mut p: Ppu, line: u32, dispcnt: u16, pal: [u16], io: [u16]) {
+    let win0h = ppu_rdio(io, 32).to_u32()
+    let win1h = ppu_rdio(io, 33).to_u32()
+    let win0v = ppu_rdio(io, 34).to_u32()
+    let win1v = ppu_rdio(io, 35).to_u32()
+    let winin = ppu_rdio(io, 36).to_u32()
+    let winout = ppu_rdio(io, 37).to_u32()
+    let bldcnt = ppu_rdio(io, 40).to_u32()
+    let bldalpha = ppu_rdio(io, 41).to_u32()
+    let bldy = ppu_rdio(io, 42).to_u32()
+    let dc = dispcnt.to_u32()
+    let w0e = ((dc >> 13) & 1) != 0
+    let w1e = ((dc >> 14) & 1) != 0
+    let owe = ((dc >> 15) & 1) != 0
+    let windows_active = w0e || w1e || owe
+    let gbits = (dc >> 8) & 0x1F
+    let win0_x1 = (win0h >> 8) & 255
+    let win0_x2a = win0h & 255
+    let win0_x2: u32 = if win0_x2a > 240 || win0_x1 > win0_x2a { 240 } else { win0_x2a }
+    let win0_y1 = (win0v >> 8) & 255
+    let win0_y2a = win0v & 255
+    let win0_y2: u32 = if win0_y2a > 160 || win0_y1 > win0_y2a { 160 } else { win0_y2a }
+    let win1_x1 = (win1h >> 8) & 255
+    let win1_x2a = win1h & 255
+    let win1_x2: u32 = if win1_x2a > 240 || win1_x1 > win1_x2a { 240 } else { win1_x2a }
+    let win1_y1 = (win1v >> 8) & 255
+    let win1_y2a = win1v & 255
+    let win1_y2: u32 = if win1_y2a > 160 || win1_y1 > win1_y2a { 160 } else { win1_y2a }
+    let w0y = w0e && line >= win0_y1 && line < win0_y2
+    let w1y = w1e && line >= win1_y1 && line < win1_y2
+    let objwin_on = owe && ((dc >> 12) & 1) != 0
+    let win0_mask = winin & 0x3F
+    let win1_mask = (winin >> 8) & 0x3F
+    let out_mask = winout & 0x3F
+    let obj_mask = (winout >> 8) & 0x3F
+    let mode = (bldcnt >> 6) & 3
+    let eva_raw = bldalpha & 31
+    let evb_raw = (bldalpha >> 8) & 31
+    let eva: u32 = if eva_raw > 16 { 16 } else { eva_raw }
+    let evb: u32 = if evb_raw > 16 { 16 } else { evb_raw }
+    let evy_raw = bldy & 31
+    let evy: u32 = if evy_raw > 16 { 16 } else { evy_raw }
+    let bd_col = ppu_rdpal(pal, 0).to_u32()
+    let base = line.to_u64() * 240u64
+    for x in 0..240u64 {
+        let xu = x.to_u32()
+        let wmask: u32 = if windows_active {
+            if w0y && xu >= win0_x1 && xu < win0_x2 { win0_mask }
+            else if w1y && xu >= win1_x1 && xu < win1_x2 { win1_mask }
+            else if objwin_on && p.obj_win[x] != 0 { obj_mask }
+            else { out_mask }
+        } else { 0x3Fu32 }
+        let eff = gbits & wmask
+        let eff_on = if windows_active { (wmask & 0x20) != 0 } else { true }
+        let best_key: u32 = 0xFFFF
+        let best_col: u32 = 0
+        let best_layer: u32 = 5
+        let second_key: u32 = 0xFFFF
+        let second_col: u32 = 0
+        let second_layer: u32 = 5
+        for l in 0..4u64 {
+            if (eff & (1u32 << l.to_u32())) != 0 {
+                let v = p.bg_line[l * 240u64 + x].to_u32()
+                if (v & 0x8000) != 0 {
+                    let key = (p.bg_pri[l] << 3) | (1 + l.to_u32())
+                    if key < best_key {
+                        second_key = best_key
+                        second_col = best_col
+                        second_layer = best_layer
+                        best_key = key
+                        best_col = v & 0x7FFF
+                        best_layer = l.to_u32()
+                    } else if key < second_key {
+                        second_key = key
+                        second_col = v & 0x7FFF
+                        second_layer = l.to_u32()
+                    }
+                }
+            }
+        }
+        if (eff & 16) != 0 {
+            let ov = p.obj_line[x]
+            if ov != 0 {
+                let key = ((ov >> 16) & 3) << 3
+                let col = ov & 0x7FFF
+                if key < best_key {
+                    second_key = best_key
+                    second_col = best_col
+                    second_layer = best_layer
+                    best_key = key
+                    best_col = col
+                    best_layer = 4
+                } else if key < second_key {
+                    second_key = key
+                    second_col = col
+                    second_layer = 4
+                }
+            }
+        }
+        if 99 < best_key {
+            second_key = best_key
+            second_col = best_col
+            second_layer = best_layer
+            best_key = 99
+            best_col = bd_col
+            best_layer = 5
+        } else if 99 < second_key {
+            second_key = 99
+            second_col = bd_col
+            second_layer = 5
+        }
+        let top_semi = best_layer == 4 && (p.obj_line[x] & (1u32 << 18)) != 0
+        let first_ok = ((bldcnt >> best_layer) & 1) != 0
+        let second_ok = second_key != 0xFFFF && ((bldcnt >> (8 + second_layer)) & 1) != 0
+        let col: u32 = best_col
+        if eff_on {
+            if top_semi {
+                if second_ok {
+                    col = ppu_alpha_blend(best_col, second_col, eva, evb)
+                } else if mode == 2 {
+                    col = ppu_brighten(best_col, evy)
+                } else if mode == 3 {
+                    col = ppu_darken(best_col, evy)
+                }
+            } else if first_ok {
+                if mode == 1 {
+                    if second_ok { col = ppu_alpha_blend(best_col, second_col, eva, evb) }
+                } else if mode == 2 {
+                    col = ppu_brighten(best_col, evy)
+                } else if mode == 3 {
+                    col = ppu_darken(best_col, evy)
+                }
+            }
+        }
+        p.frame[base + x] = ppu_color15(col, p.color_correct)
+    }
+}
+
+/// Render one visible scanline (0..159) from the current registers. io is
+/// indexed by register address / 2; pal has 512 entries (BG then OBJ); vram is
+/// 96 KiB; oam has 512 halfwords.
+@overflow(wrap)
+pub fn ppu_line(mut p: Ppu, line: u32, io: [u16], pal: [u16], vram: [u8], oam: [u16]) {
+    if line >= 160 { return }
+    let dispcnt = ppu_rdio(io, 0)
+    if (dispcnt & 0x80) != 0 {
+        ppu_fill_row(mut p, line, 0x7FFF)
+        ppu_advance_refs(mut p, io)
+        return
+    }
+    let mode = (dispcnt & 7).to_u32()
+    let mosaic = ppu_rdio(io, 38)
+    let cnt0 = ppu_rdio(io, 4)
+    let cnt1 = ppu_rdio(io, 5)
+    let cnt2 = ppu_rdio(io, 6)
+    let cnt3 = ppu_rdio(io, 7)
+    p.bg_pri[0] = (cnt0 & 3).to_u32()
+    p.bg_pri[1] = (cnt1 & 3).to_u32()
+    p.bg_pri[2] = (cnt2 & 3).to_u32()
+    p.bg_pri[3] = (cnt3 & 3).to_u32()
+    let dc = dispcnt.to_u32()
+    if mode <= 1 {
+        if (dc & 0x100) != 0 {
+            ppu_render_text(mut p, 0, line, cnt0, ppu_rdio(io, 8), ppu_rdio(io, 9), pal, vram, mosaic)
+        }
+        if (dc & 0x200) != 0 {
+            ppu_render_text(mut p, 1, line, cnt1, ppu_rdio(io, 10), ppu_rdio(io, 11), pal, vram, mosaic)
+        }
+    }
+    if mode == 0 {
+        if (dc & 0x400) != 0 {
+            ppu_render_text(mut p, 2, line, cnt2, ppu_rdio(io, 12), ppu_rdio(io, 13), pal, vram, mosaic)
+        }
+        if (dc & 0x800) != 0 {
+            ppu_render_text(mut p, 3, line, cnt3, ppu_rdio(io, 14), ppu_rdio(io, 15), pal, vram, mosaic)
+        }
+    } else if mode == 1 {
+        if (dc & 0x400) != 0 {
+            ppu_render_affine(mut p, 2, 0, line, cnt2, pal, vram, mosaic, io)
+        }
+    } else if mode == 2 {
+        if (dc & 0x400) != 0 {
+            ppu_render_affine(mut p, 2, 0, line, cnt2, pal, vram, mosaic, io)
+        }
+        if (dc & 0x800) != 0 {
+            ppu_render_affine(mut p, 3, 1, line, cnt3, pal, vram, mosaic, io)
+        }
+    } else if mode >= 3 && mode <= 5 {
+        if (dc & 0x400) != 0 {
+            ppu_render_bitmap(mut p, line, cnt2, dispcnt, pal, vram, mosaic, io, mode)
+        }
+    }
+    ppu_render_sprites(mut p, line, dispcnt, oam, pal, vram, mosaic)
+    ppu_composite(mut p, line, dispcnt, pal, io)
+    ppu_advance_refs(mut p, io)
+}

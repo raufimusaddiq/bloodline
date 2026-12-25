@@ -1,0 +1,335 @@
+namespace psx
+
+priv fn sio_t_xfer(mut s: Sio, b: u8, ack: bool) -> u8 {
+    sio_write(mut s, 0x1F80104A, 2, 0x1013)
+    sio_write(mut s, 0x1F801040, 1, b.to_u32())
+    let raised = sio_tick(mut s, 40000)
+    assert raised == ack
+    sio_read(mut s, 0x1F801040, 1).to_u8()
+}
+
+priv fn sio_t_xfer_p1(mut s: Sio, b: u8, ack: bool) -> u8 {
+    sio_write(mut s, 0x1F80104A, 2, 0x3013)
+    sio_write(mut s, 0x1F801040, 1, b.to_u32())
+    let raised = sio_tick(mut s, 40000)
+    assert raised == ack
+    sio_read(mut s, 0x1F801040, 1).to_u8()
+}
+
+priv fn sio_t_init() -> Sio {
+    let s = Sio.new()
+    sio_write(mut s, 0x1F80104E, 2, 0x88)
+    sio_write(mut s, 0x1F80104A, 2, 0x1003)
+    s
+}
+
+test "digital pad reads 0x41 and button bits are active low" {
+    let s = sio_t_init()
+    sio_buttons(mut s, 0, 0x0018)
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x42, true) == 0x41
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0xE7
+    assert sio_t_xfer(mut s, 0x00, false) == 0xFF
+
+    sio_buttons(mut s, 1, 0x8001)
+    assert sio_t_xfer_p1(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer_p1(mut s, 0x42, true) == 0x41
+    assert sio_t_xfer_p1(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer_p1(mut s, 0x00, true) == 0xFE
+    assert sio_t_xfer_p1(mut s, 0x00, false) == 0x7F
+}
+
+test "analog pad 0x73 returns sticks in rx ry lx ly order" {
+    let s = sio_t_init()
+    sio_buttons(mut s, 0, 0xFFFF)
+    sio_analog(mut s, 0, true, 0x11, 0x22, 0x33, 0x44)
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x42, true) == 0x73
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x11
+    assert sio_t_xfer(mut s, 0x00, true) == 0x22
+    assert sio_t_xfer(mut s, 0x00, true) == 0x33
+    assert sio_t_xfer(mut s, 0x00, false) == 0x44
+}
+
+test "config mode commands, LED and rumble protocol" {
+    let s = sio_t_init()
+    // Enter config mode with normal command 43, xx=01.
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x43, true) == 0x41
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x00, false) == 0xFF
+
+    // Config command 45: F3 5A Typ=01 02 Led=00 02 01 00.
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x45, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, true) == 0x02
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x02
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, false) == 0x00
+
+    // Set rumble protocol: M2 on byte 0 bit0, M1 on byte 1.
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x4D, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0xFF, true) == 0xFF
+    assert sio_t_xfer(mut s, 0xFF, true) == 0xFF
+    assert sio_t_xfer(mut s, 0xFF, true) == 0xFF
+    assert sio_t_xfer(mut s, 0xFF, false) == 0xFF
+
+    // Config command 42 with M2=1, M1=0x7f, sticks 10 20 30 40.
+    sio_analog(mut s, 0, false, 0x10, 0x20, 0x30, 0x40)
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x42, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x7F, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x00, true) == 0x10
+    assert sio_t_xfer(mut s, 0x00, true) == 0x20
+    assert sio_t_xfer(mut s, 0x00, true) == 0x30
+    assert sio_t_xfer(mut s, 0x00, false) == 0x40
+    assert sio_rumble(s, 0) == 0x17F
+
+    // Config 44 turns analog LED on; 45 reports Led=1.
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x44, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x01, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, false) == 0x00
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x45, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, true) == 0x02
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, true) == 0x02
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, false) == 0x00
+
+    // Exit config with 43, xx=00.
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x43, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, false) == 0x00
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x42, true) == 0x73
+}
+
+test "config commands 46, 47, 48 and 4c responses" {
+    let s = sio_t_init()
+    // Enter config mode.
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x43, true) == 0x41
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x00, false) == 0xFF
+
+    // 46 ii=0 -> 01 02 00 0a
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x46, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, true) == 0x02
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, false) == 0x0A
+
+    // 47 -> 00 00 02 00 01 00
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x47, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x02
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, false) == 0x00
+
+    // 48 ii=1 -> 00 00 00 00 01 00
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x48, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x01, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x01
+    assert sio_t_xfer(mut s, 0x00, false) == 0x00
+
+    // 4C ii=1 -> 00 00 00 07 00 00
+    assert sio_t_xfer(mut s, 0x01, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x4C, true) == 0xF3
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x01, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x07
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, false) == 0x00
+}
+
+test "ack timing and tx ready status" {
+    let s = sio_t_init()
+    sio_write(mut s, 0x1F801040, 1, 0x01)
+    assert sio_next(s) == 1488
+    assert sio_tick(mut s, 1087) == false
+    assert (sio_read(mut s, 0x1F801044, 2) & 2) == 0
+    assert sio_tick(mut s, 1) == false
+    assert (sio_read(mut s, 0x1F801044, 2) & 2) != 0
+    assert sio_tick(mut s, 399) == false
+    assert sio_tick(mut s, 1) == true
+    let sr = sio_read(mut s, 0x1F801044, 2)
+    assert (sr & 0x80) != 0
+    assert (sr & 0x200) != 0
+    let _x = sio_tick(mut s, 100)
+    assert (sio_read(mut s, 0x1F801044, 2) & 0x80) == 0
+}
+
+test "memory card blank format and read write get id" {
+    let s = sio_t_init()
+    let v = sio_card_view(s, 0)
+    assert v.len() == 131072
+    assert v[0] == 0x4D
+    assert v[1] == 0x43
+    assert v[127] == 0x0E
+    assert v[128] == 0xA0
+    assert v[255] == 0xA0
+    assert sio_card_changed(s) == 0
+
+    // Write sector 0x20 with bytes 0..127.
+    assert sio_t_xfer(mut s, 0x81, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x57, true) == 0x08
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x20, true) == 0x00
+    let chk: u8 = 0x20
+    let i: u32 = 0
+    while i < 128 {
+        let b = (i & 0xFF).to_u8()
+        assert sio_t_xfer(mut s, b, true) == 0x00
+        chk = chk ^ b
+        i += 1
+    }
+    assert sio_t_xfer(mut s, chk, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5C
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, false) == 0x47
+    assert sio_card_changed(s) == 1
+    let v2 = sio_card_view(s, 0)
+    assert v2[0x20 * 128] == 0x00
+    assert v2[0x20 * 128 + 5] == 0x05
+    assert v2[0x20 * 128 + 127] == 0x7F
+
+    // Get ID, flag bit3 cleared by write.
+    assert sio_t_xfer(mut s, 0x81, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x53, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5C
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, true) == 0x04
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, false) == 0x80
+
+    // Read back sector 0x20 and verify checksum.
+    assert sio_t_xfer(mut s, 0x81, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x52, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x20, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5C
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x20
+    let j: u32 = 0
+    while j < 128 {
+        assert sio_t_xfer(mut s, 0x00, true) == (j & 0xFF).to_u8()
+        j += 1
+    }
+    assert sio_t_xfer(mut s, 0x00, true) == chk
+    assert sio_t_xfer(mut s, 0x00, false) == 0x47
+}
+
+test "memory card bad checksum invalid sector and load save" {
+    let s = sio_t_init()
+    // Bad checksum write to sector 1 leaves card unchanged.
+    assert sio_t_xfer(mut s, 0x81, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x57, true) == 0x08
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x01, true) == 0x00
+    let i: u32 = 0
+    while i < 128 {
+        assert sio_t_xfer(mut s, 0xAA, true) == 0x00
+        i += 1
+    }
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5C
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, false) == 0x4E
+    assert sio_card_changed(s) == 0
+    let v = sio_card_view(s, 0)
+    assert v[128] == 0xA0
+
+    // Invalid sector read replies FFFF then aborts.
+    assert sio_t_xfer(mut s, 0x81, true) == 0xFF
+    assert sio_t_xfer(mut s, 0x52, true) == 0x08
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5A
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x04, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x00
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5C
+    assert sio_t_xfer(mut s, 0x00, true) == 0x5D
+    assert sio_t_xfer(mut s, 0x00, false) == 0xFF
+
+    // Load/save round trip through [u8] views and copies.
+    let mut_buf = Vec.with_capacity<u8>(131072)
+    let k: u32 = 0
+    while k < 131072 {
+        mut_buf.push((k & 0xFF).to_u8())
+        k += 1
+    }
+    sio_card_load(mut s, 1, mut_buf.view_of())
+    let v1 = sio_card_view(s, 1)
+    assert v1[0] == 0
+    assert v1[131071] == 0xFF
+    let out = Vec.with_capacity<u8>(131072)
+    let m: u32 = 0
+    while m < 131072 {
+        out.push(0)
+        m += 1
+    }
+    assert sio_card_save(s, 1, mut out.items.slice_mut(0, 131072)) == 131072
+    assert out[0] == 0
+    assert out[1] == 1
+    assert out[131071] == 0xFF
+    let mv = sio_card_view_mut(mut s, 1)
+    mv[5] = 0x5A
+    assert sio_card_view(s, 1)[5] == 0x5A
+    sio_format(mut s, 1)
+    assert sio_card_view(s, 1)[0] == 0x4D
+    assert sio_card_changed(s) == 1
+}

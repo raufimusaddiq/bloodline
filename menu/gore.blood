@@ -1,0 +1,93 @@
+namespace menu
+
+// Blood: dark and glossy, standing on flat things and running down the altar's face.
+
+priv fn halftone(x: i32, y: i32, cell: i32) -> bool {
+    (((x / cell) ^ (y / cell)) & 1) == 0
+}
+
+/// A flat pool seen from above at a slant: dark body, a lit side in fine dither, and a gloss.
+pub fn pool(mut c: Canvas, cx: f32, cy: f32, rx: f32, ry: f32, cell: i32, seed: i32) {
+    if rx < 1.5 || ry < 1.0 { return }
+    let y = std.num.max((cy - ry * 1.25).to_i32(), 0)
+    let y1 = std.num.min((cy + ry * 1.25).to_i32(), c.h - 1)
+    while y <= y1 {
+        let dy = (y.to_f32() + 0.5 - cy) / ry
+        // A ragged rim that stays the same from frame to frame.
+        let band = y / std.num.max(cell * 2, 1)
+        let wob = 1.0 + (jitter(band, seed) % 100 - 50).to_f32() / 700.0
+        let q = 1.0 - dy * dy / (wob * wob)
+        if q > 0.0 {
+            let half = std.f32.sqrt(q) * rx * wob
+            let x = std.num.max((cx - half).to_i32(), 0)
+            let x1 = std.num.min((cx + half).to_i32(), c.w - 1)
+            while x <= x1 {
+                let dx = (x.to_f32() + 0.5 - cx) / rx
+                let r = dx * dx + dy * dy
+                let lit = r > 0.42 && dy > 0.12 && halftone(x, y, cell)
+                c.put(x, y, if lit { C_RED } else if r > 0.82 { C_RED_BLK } else { C_RED_DK })
+                x += 1
+            }
+        }
+        y += 1
+    }
+    c.line(cx - rx * 0.62, cy - ry * 0.28, cx - rx * 0.2, cy - ry * 0.55, std.f32.max(ry * 0.1, 1.0), C_RED_HI, 170)
+    c.line(cx + rx * 0.34, cy + ry * 0.44, cx + rx * 0.52, cy + ry * 0.36, std.f32.max(ry * 0.08, 1.0), C_RED_HI, 110)
+}
+
+/// The blood standing around one altar's foot.
+pub fn floor_pool(mut c: Canvas, st: Station, cell: i32) {
+    pool(mut c, st.cx.to_f32() + st.u, st.base.to_f32() + st.u * 1.5, st.u * 55.0, st.u * 7.0, cell, st.cx)
+}
+
+/// Blood on the slab under the machine.
+pub fn top_pool(mut c: Canvas, st: Station, cell: i32) {
+    pool(mut c, st.cx.to_f32(), st.base.to_f32() - st.u * 50.5, st.u * 42.0, st.u * 4.2, cell, st.base)
+}
+
+/// The area the running streams can touch.
+pub fn stream_box(st: Station) -> Box {
+    let u = st.u
+    Box { x: st.cx - (u * 50.0).to_i32(), y: st.base - (u * 49.0).to_i32(), w: (u * 100.0).to_i32() + 2, h: (u * 58.0).to_i32() + 2 }
+}
+
+priv fn stream(mut c: Canvas, x: f32, top: f32, len: f32, wide: f32, floor: f32, run: f32) {
+    if len < 1.0 { return }
+    let end = std.f32.min(top + len, floor)
+    c.line(x, top, x, end, wide, C_RED_DK, 256)
+    c.line(x - wide * 0.14, top, x - wide * 0.14, end, wide * 0.55, C_RED, 256)
+    c.line(x - wide * 0.24, top, x - wide * 0.24, end - wide, std.f32.max(wide * 0.12, 1.0), C_RED_HI, 110)
+    // The lip it leaves the slab by.
+    c.oval(x, top, wide * 1.1, wide * 0.55, C_RED, 256)
+    if top + len >= floor {
+        c.oval(x, floor, wide * 2.2, wide * 0.6, C_RED, 256)
+    } else {
+        c.oval(x, end, wide * 0.8, wide * 1.0, C_RED_DK, 256)
+        c.oval(x - wide * 0.1, end - wide * 0.1, wide * 0.6, wide * 0.75, C_RED, 256)
+        c.oval(x - wide * 0.3, end - wide * 0.35, wide * 0.16, wide * 0.24, C_RED_HI, 230)
+    }
+    if run >= 0.0 {
+        let y = top + run * (end - top)
+        c.line(x - wide * 0.2, y, x - wide * 0.2, std.f32.min(y + wide * 1.6, end), std.f32.max(wide * 0.22, 1.0), C_RED_HI, 190)
+    }
+}
+
+/// Streams over the front of the slab; `flow` 0 to 1 is how far they have run.
+pub fn streams(mut c: Canvas, st: Station, flow: f32, time: f32, moving: bool) {
+    if flow <= 0.01 || st.u <= 0.0 { return }
+    let u = st.u
+    let at: [f32; 6] = [-40.0, -30.0, -21.0, 19.0, 27.0, 40.0]
+    let reach: [f32; 6] = [15.0, 47.0, 26.0, 33.0, 47.0, 12.0]
+    let wide: [f32; 6] = [1.5, 2.6, 1.3, 1.5, 3.1, 1.6]
+    let top = st.base.to_f32() - u * 47.0
+    let floor = st.base.to_f32() + u * 0.5
+    for i in 0..6u64 {
+        let k = i.to_u32().to_f32()
+        let lag = std.f32.clamp(flow * 1.4 - (i % 3).to_u32().to_f32() * 0.18, 0.0, 1.0)
+        let run = if moving {
+            let turn = time / (2100.0 + k * 260.0) + k * 0.37
+            turn - std.f32.floor(turn)
+        } else { -1.0 }
+        stream(mut c, st.cx.to_f32() + at[i] * u, top, reach[i] * u * lag, wide[i] * u, floor, run)
+    }
+}

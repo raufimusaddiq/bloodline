@@ -1,0 +1,893 @@
+namespace psx
+
+// CD-ROM disc images: CUE/BIN parsing, lone images, TOC/LBA helpers, ISO9660 boot lookup.
+// All arithmetic on disc addresses is bounded/clamped: host image data is untrusted.
+
+@derive(Copy, Eq)
+pub enum DiscMode {
+    Audio
+    Mode1_2048
+    Mode1_2352
+    Mode2_2352
+    Mode2_2336
+}
+
+@derive(Copy, Eq)
+pub struct DiscTrack {
+    pub number: u32
+    pub mode: DiscMode
+    pub file: i32
+    pub sector_size: u32
+    pub index0_lba: i32
+    pub index1_lba: i32
+    pub end_lba: i32
+    pub file_offset: u64
+    pub stored_start_lba: i32
+    pub stored_frames: u32
+    pub pregap_frames: u32
+    pub parsed_index0: u32
+    pub parsed_index1: u32
+    pub parsed_pregap: u32
+    pub has_index0: bool
+}
+
+pub struct Disc {
+    pub tracks: Vec<DiscTrack>
+    pub files: Vec<str>
+    pub file_sizes: Vec<u64>
+    pub leadout_lba: i32
+    pub first_track: u32
+    pub last_track: u32
+    pub region_tag: str
+    pub licensed: bool
+}
+
+const DISC_EDC_TABLE: [u32; 256] = [
+    0x00000000, 0x90910101, 0x91210201, 0x01b00300, 0x92410401, 0x02d00500, 0x03600600, 0x93f10701, 
+    0x94810801, 0x04100900, 0x05a00a00, 0x95310b01, 0x06c00c00, 0x96510d01, 0x97e10e01, 0x07700f00, 
+    0x99011001, 0x09901100, 0x08201200, 0x98b11301, 0x0b401400, 0x9bd11501, 0x9a611601, 0x0af01700, 
+    0x0d801800, 0x9d111901, 0x9ca11a01, 0x0c301b00, 0x9fc11c01, 0x0f501d00, 0x0ee01e00, 0x9e711f01, 
+    0x82012001, 0x12902100, 0x13202200, 0x83b12301, 0x10402400, 0x80d12501, 0x81612601, 0x11f02700, 
+    0x16802800, 0x86112901, 0x87a12a01, 0x17302b00, 0x84c12c01, 0x14502d00, 0x15e02e00, 0x85712f01, 
+    0x1b003000, 0x8b913101, 0x8a213201, 0x1ab03300, 0x89413401, 0x19d03500, 0x18603600, 0x88f13701, 
+    0x8f813801, 0x1f103900, 0x1ea03a00, 0x8e313b01, 0x1dc03c00, 0x8d513d01, 0x8ce13e01, 0x1c703f00, 
+    0xb4014001, 0x24904100, 0x25204200, 0xb5b14301, 0x26404400, 0xb6d14501, 0xb7614601, 0x27f04700, 
+    0x20804800, 0xb0114901, 0xb1a14a01, 0x21304b00, 0xb2c14c01, 0x22504d00, 0x23e04e00, 0xb3714f01, 
+    0x2d005000, 0xbd915101, 0xbc215201, 0x2cb05300, 0xbf415401, 0x2fd05500, 0x2e605600, 0xbef15701, 
+    0xb9815801, 0x29105900, 0x28a05a00, 0xb8315b01, 0x2bc05c00, 0xbb515d01, 0xbae15e01, 0x2a705f00, 
+    0x36006000, 0xa6916101, 0xa7216201, 0x37b06300, 0xa4416401, 0x34d06500, 0x35606600, 0xa5f16701, 
+    0xa2816801, 0x32106900, 0x33a06a00, 0xa3316b01, 0x30c06c00, 0xa0516d01, 0xa1e16e01, 0x31706f00, 
+    0xaf017001, 0x3f907100, 0x3e207200, 0xaeb17301, 0x3d407400, 0xadd17501, 0xac617601, 0x3cf07700, 
+    0x3b807800, 0xab117901, 0xaaa17a01, 0x3a307b00, 0xa9c17c01, 0x39507d00, 0x38e07e00, 0xa8717f01, 
+    0xd8018001, 0x48908100, 0x49208200, 0xd9b18301, 0x4a408400, 0xdad18501, 0xdb618601, 0x4bf08700, 
+    0x4c808800, 0xdc118901, 0xdda18a01, 0x4d308b00, 0xdec18c01, 0x4e508d00, 0x4fe08e00, 0xdf718f01, 
+    0x41009000, 0xd1919101, 0xd0219201, 0x40b09300, 0xd3419401, 0x43d09500, 0x42609600, 0xd2f19701, 
+    0xd5819801, 0x45109900, 0x44a09a00, 0xd4319b01, 0x47c09c00, 0xd7519d01, 0xd6e19e01, 0x46709f00, 
+    0x5a00a000, 0xca91a101, 0xcb21a201, 0x5bb0a300, 0xc841a401, 0x58d0a500, 0x5960a600, 0xc9f1a701, 
+    0xce81a801, 0x5e10a900, 0x5fa0aa00, 0xcf31ab01, 0x5cc0ac00, 0xcc51ad01, 0xcde1ae01, 0x5d70af00, 
+    0xc301b001, 0x5390b100, 0x5220b200, 0xc2b1b301, 0x5140b400, 0xc1d1b501, 0xc061b601, 0x50f0b700, 
+    0x5780b800, 0xc711b901, 0xc6a1ba01, 0x5630bb00, 0xc5c1bc01, 0x5550bd00, 0x54e0be00, 0xc471bf01, 
+    0x6c00c000, 0xfc91c101, 0xfd21c201, 0x6db0c300, 0xfe41c401, 0x6ed0c500, 0x6f60c600, 0xfff1c701, 
+    0xf881c801, 0x6810c900, 0x69a0ca00, 0xf931cb01, 0x6ac0cc00, 0xfa51cd01, 0xfbe1ce01, 0x6b70cf00, 
+    0xf501d001, 0x6590d100, 0x6420d200, 0xf4b1d301, 0x6740d400, 0xf7d1d501, 0xf661d601, 0x66f0d700, 
+    0x6180d800, 0xf111d901, 0xf0a1da01, 0x6030db00, 0xf3c1dc01, 0x6350dd00, 0x62e0de00, 0xf271df01, 
+    0xee01e001, 0x7e90e100, 0x7f20e200, 0xefb1e301, 0x7c40e400, 0xecd1e501, 0xed61e601, 0x7df0e700, 
+    0x7a80e800, 0xea11e901, 0xeba1ea01, 0x7b30eb00, 0xe8c1ec01, 0x7850ed00, 0x79e0ee00, 0xe971ef01, 
+    0x7700f000, 0xe791f101, 0xe621f201, 0x76b0f300, 0xe541f401, 0x75d0f500, 0x7460f600, 0xe4f1f701, 
+    0xe381f801, 0x7310f900, 0x72a0fa00, 0xe231fb01, 0x71c0fc00, 0xe151fd01, 0xe0e1fe01, 0x7070ff00, 
+]
+
+const DISC_SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0]
+
+@overflow(wrap)
+pub fn disc_bin_to_bcd(v: u32) -> u8 {
+    let n = v % 100
+    (((n / 10) << 4) | (n % 10)).to_u8()
+}
+
+pub fn disc_bcd_to_bin(b: u8) -> u32 {
+    (b >> 4).to_u32() * 10 + (b & 15).to_u32()
+}
+
+pub fn disc_is_bcd(b: u8) -> bool {
+    (b & 15) <= 9 && (b >> 4) <= 9
+}
+
+pub fn disc_msf_from_lba(lba: i32) -> (u32, u32, u32) {
+    if lba <= 0 { return (0, 0, 0) }
+    let f = lba.to_u32()
+    let sec = f / 75
+    (sec / 60, sec % 60, f % 75)
+}
+
+pub fn disc_lba_from_msf(m: u32, s: u32, f: u32) -> i32 {
+    let mm = std.num.min(m, 999)
+    let ss = std.num.min(s, 59)
+    let ff = std.num.min(f, 74)
+    ((mm * 60 + ss) * 75 + ff).to_i32()
+}
+
+pub fn disc_msf_bcd(lba: i32) -> (u8, u8, u8) {
+    let (m, s, f) = disc_msf_from_lba(lba)
+    (disc_bin_to_bcd(m), disc_bin_to_bcd(s), disc_bin_to_bcd(f))
+}
+
+pub fn disc_lba_from_bcd(m: u8, s: u8, f: u8) -> i32 {
+    if !disc_is_bcd(m) || !disc_is_bcd(s) || !disc_is_bcd(f) { return -1 }
+    let mm = disc_bcd_to_bin(m)
+    let ss = disc_bcd_to_bin(s)
+    let ff = disc_bcd_to_bin(f)
+    if ss >= 60 || ff >= 75 { return -1 }
+    ((mm * 60 + ss) * 75 + ff).to_i32()
+}
+
+pub fn disc_mode_size(mode: DiscMode) -> u32 {
+    match mode {
+        .Audio => 2352
+        .Mode1_2048 => 2048
+        .Mode1_2352 => 2352
+        .Mode2_2352 => 2352
+        .Mode2_2336 => 2336
+    }
+}
+
+priv fn disc_is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r'
+}
+
+priv fn disc_trim_range(data: [u8], start: u64, end: u64) -> (u64, u64) {
+    let a = start
+    let b = end
+    while a < b && disc_is_space(data[a]) { a += 1 }
+    while b > a && disc_is_space(data[b - 1]) { b -= 1 }
+    (a, b)
+}
+
+priv fn disc_upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32 } else { b }
+}
+
+priv fn disc_eq_ci(data: [u8], start: u64, end: u64, word: str) -> bool {
+    let w: [u8] = word
+    if end - start != w.len() { return false }
+    for i in 0..w.len() {
+        if disc_upper(data[start + i]) != disc_upper(w[i]) { return false }
+    }
+    true
+}
+
+// Matches `word` at the start of [start,end), followed by end or whitespace.
+priv fn disc_starts_ci(data: [u8], start: u64, end: u64, word: str) -> bool {
+    let w: [u8] = word
+    if end - start < w.len() { return false }
+    for i in 0..w.len() {
+        if disc_upper(data[start + i]) != disc_upper(w[i]) { return false }
+    }
+    if end - start == w.len() { return true }
+    let d = data[start + w.len()]
+    disc_is_space(d) || d == '='
+}
+
+priv fn disc_parse_dec(data: [u8], start: u64, end: u64) -> u32 {
+    let a = start
+    while a < end && disc_is_space(data[a]) { a += 1 }
+    let v: u32 = 0
+    let any = false
+    while a < end {
+        let b = data[a]
+        if b >= '0' && b <= '9' {
+            let d = (b - '0').to_u32()
+            if v > 1000000 { return v }
+            v = v * 10 + d
+            any = true
+            a += 1
+        } else { break }
+    }
+    if any { v } else { 0 }
+}
+
+priv fn disc_skip_token(data: [u8], start: u64, end: u64) -> u64 {
+    let a = start
+    while a < end && disc_is_space(data[a]) { a += 1 }
+    while a < end && !disc_is_space(data[a]) { a += 1 }
+    a
+}
+
+// Parses a CUE decimal MM:SS:FF time into frames.
+@overflow(wrap)
+priv fn disc_parse_msf(data: [u8], start: u64, end: u64) -> u32 {
+    let a = start
+    while a < end && disc_is_space(data[a]) { a += 1 }
+    let m = disc_parse_dec(data, a, end)
+    while a < end && data[a] != ':' { a += 1 }
+    if a < end { a += 1 }
+    let s = disc_parse_dec(data, a, end)
+    while a < end && data[a] != ':' { a += 1 }
+    if a < end { a += 1 }
+    let f = disc_parse_dec(data, a, end)
+    // A damaged sheet may hold any numbers; no disc is longer than 100 minutes.
+    std.num.min(m, 99) * 60 * 75 + std.num.min(s, 59) * 75 + std.num.min(f, 74)
+}
+
+priv fn disc_parse_name(data: [u8], start: u64, end: u64) -> str {
+    let a = start
+    while a < end && disc_is_space(data[a]) { a += 1 }
+    let b = std.bytes.Bytes.new()
+    if a < end && data[a] == '"' {
+        a += 1
+        while a < end && data[a] != '"' {
+            b.push_byte(data[a])
+            a += 1
+        }
+    } else {
+        while a < end && !disc_is_space(data[a]) {
+            b.push_byte(data[a])
+            a += 1
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn disc_parse_track_mode(data: [u8], start: u64, end: u64) -> DiscMode {
+    let a = start
+    while a < end && disc_is_space(data[a]) { a += 1 }
+    let w = a
+    while w < end && !disc_is_space(data[w]) { w += 1 }
+    if disc_eq_ci(data, a, w, "AUDIO") { return .Audio }
+    if disc_eq_ci(data, a, w, "MODE1/2048") { return .Mode1_2048 }
+    if disc_eq_ci(data, a, w, "MODE1/2352") { return .Mode1_2352 }
+    if disc_eq_ci(data, a, w, "MODE2/2352") { return .Mode2_2352 }
+    if disc_eq_ci(data, a, w, "MODE2/2336") { return .Mode2_2336 }
+    .Mode2_2352
+}
+
+pub fn disc_parse_cue(text: str) -> Disc {
+    let d = Disc {
+        tracks: Vec.new<DiscTrack>(),
+        files: Vec.new<str>(),
+        file_sizes: Vec.new<u64>(),
+        leadout_lba: 150,
+        first_track: 1,
+        last_track: 1,
+        region_tag: "SCEI",
+        licensed: true,
+    }
+    let data: [u8] = text
+    let n = data.len()
+    let pos: u64 = 0
+    let current_file: i32 = -1
+    let current_track: i32 = -1
+    while pos <= n {
+        let line_end = pos
+        while line_end < n && data[line_end] != '\n' { line_end += 1 }
+        let (s, e) = disc_trim_range(data, pos, line_end)
+        if e > s {
+            if disc_starts_ci(data, s, e, "FILE") {
+                let a = s + 4
+                let name = disc_parse_name(data, a, e)
+                d.files.push(move name)
+                d.file_sizes.push(0)
+                current_file = (d.files.len() - 1).to_i32()
+                current_track = -1
+            } else if disc_starts_ci(data, s, e, "TRACK") {
+                let a = s + 5
+                let num = disc_parse_dec(data, a, e)
+                let b = disc_skip_token(data, a, e)
+                let mode = disc_parse_track_mode(data, b, e)
+                let t = DiscTrack {
+                    number: num,
+                    mode,
+                    file: current_file,
+                    sector_size: disc_mode_size(mode),
+                    index0_lba: 0,
+                    index1_lba: 0,
+                    end_lba: 0,
+                    file_offset: 0,
+                    stored_start_lba: 0,
+                    stored_frames: 0,
+                    pregap_frames: 0,
+                    parsed_index0: 0,
+                    parsed_index1: 0,
+                    parsed_pregap: 0,
+                    has_index0: false,
+                }
+                d.tracks.push(move t)
+                current_track = (d.tracks.len() - 1).to_i32()
+            } else if current_track >= 0 && disc_starts_ci(data, s, e, "INDEX") {
+                let a = s + 5
+                let idx = disc_parse_dec(data, a, e)
+                let b = disc_skip_token(data, a, e)
+                let frames = disc_parse_msf(data, b, e)
+                let ti = current_track.to_u64()
+                if ti < d.tracks.len() {
+                    if idx == 0 {
+                        d.tracks[ti].parsed_index0 = frames
+                        d.tracks[ti].has_index0 = true
+                    } else if idx == 1 {
+                        d.tracks[ti].parsed_index1 = frames
+                    }
+                }
+            } else if current_track >= 0 && disc_starts_ci(data, s, e, "PREGAP") {
+                let a = s + 6
+                let frames = disc_parse_msf(data, a, e)
+                let ti = current_track.to_u64()
+                if ti < d.tracks.len() {
+                    d.tracks[ti].parsed_pregap = d.tracks[ti].parsed_pregap.wrapping_add(frames)
+                }
+            }
+        }
+        if line_end >= n { break }
+        pos = line_end + 1
+    }
+    disc_finalize(mut d)
+    d
+}
+
+pub fn disc_parse_cue_with_sizes(text: str, sizes: [u64]) -> Disc {
+    let d = disc_parse_cue(text)
+    disc_set_sizes(mut d, sizes)
+    d
+}
+
+pub fn disc_set_sizes(mut d: Disc, sizes: [u64]) {
+    for i in 0..sizes.len() {
+        if i < d.file_sizes.len() { d.file_sizes[i] = sizes[i] }
+    }
+    disc_finalize(mut d)
+}
+
+pub fn disc_set_file_size(mut d: Disc, file_index: u64, bytes: u64) {
+    if file_index < d.file_sizes.len() {
+        d.file_sizes[file_index] = bytes
+        disc_finalize(mut d)
+    }
+}
+
+priv fn disc_stored_frame(t: DiscTrack) -> u32 {
+    if t.has_index0 { t.parsed_index0 } else { t.parsed_index1 }
+}
+
+pub fn disc_finalize(mut d: Disc) {
+    disc_layout_physical(mut d)
+}
+
+// Second pass: place files sequentially, accounting for stored sizes and virtual pregaps.
+priv fn disc_layout_physical(mut d: Disc) {
+    let phys: i64 = 150
+    let file_count = d.files.len()
+    let fi: u64 = 0
+    while fi < file_count {
+        let has_file = false
+        for ti in 0..d.tracks.len() {
+            if d.tracks[ti].file == fi.to_i32() { has_file = true }
+        }
+        if has_file {
+            let sector_size: u32 = 2352
+            for ti in 0..d.tracks.len() {
+                if d.tracks[ti].file == fi.to_i32() {
+                    sector_size = d.tracks[ti].sector_size
+                    break
+                }
+            }
+            let sz = d.file_sizes[fi]
+            let file_frames = if sector_size > 0 { std.num.min(sz / sector_size.to_u64(), 0x7FFFFFFF) } else { 0 }
+            // Pass 1: assign starts using the cumulative virtual pregap of this file.
+            let cum_pregap: i64 = 0
+            for ti in 0..d.tracks.len() {
+                if d.tracks[ti].file != fi.to_i32() { continue }
+                let t = d.tracks[ti]
+                let s_frame = disc_stored_frame(t).to_i64()
+                let p = t.parsed_pregap.to_i64()
+                let stored_start = phys + cum_pregap + p + s_frame
+                let idx0 = if t.has_index0 { stored_start } else { stored_start - p }
+                let idx1 = if t.has_index0 {
+                    stored_start + (t.parsed_index1.to_i64() - t.parsed_index0.to_i64())
+                } else { stored_start }
+                if idx1 < idx0 { idx1 = idx0 }
+                d.tracks[ti].index0_lba = idx0.to_i32()
+                d.tracks[ti].index1_lba = idx1.to_i32()
+                d.tracks[ti].stored_start_lba = stored_start.to_i32()
+                d.tracks[ti].file_offset = (s_frame * sector_size.to_i64()).to_u64()
+                d.tracks[ti].pregap_frames = std.num.min(idx1 - idx0, 0x7FFFFFFF).to_u32()
+                cum_pregap += p
+            }
+            // Pass 2: lengths and end LBAs.
+            let file_end_lba = phys + cum_pregap + file_frames.to_i64()
+            let max_end: i64 = phys
+            for ti in 0..d.tracks.len() {
+                if d.tracks[ti].file != fi.to_i32() { continue }
+                let t = d.tracks[ti]
+                let s_frame = disc_stored_frame(t).to_i64()
+                let next_frame: i64 = file_frames.to_i64()
+                let next_idx0: i64 = file_end_lba
+                let found = for tj in (ti + 1)..d.tracks.len() {
+                    if d.tracks[tj].file == fi.to_i32() {
+                        next_frame = disc_stored_frame(d.tracks[tj]).to_i64()
+                        next_idx0 = d.tracks[tj].index0_lba.to_i64()
+                        break true
+                    }
+                } else { false }
+                if !found { next_frame = file_frames.to_i64() }
+                let frames = next_frame - s_frame
+                if frames < 0 { frames = 0 }
+                if found && next_idx0 < t.index0_lba.to_i64() { next_idx0 = t.index0_lba.to_i64() }
+                if file_frames == 0 && !found { frames = 0 }
+                d.tracks[ti].stored_frames = std.num.min(frames, 0x7FFFFFFF).to_u32()
+                let end_lba = if found { next_idx0 } else { file_end_lba }
+                d.tracks[ti].end_lba = std.num.min(end_lba, 0x7FFFFFFF).to_i32()
+                let e2 = t.stored_start_lba.to_i64() + frames
+                if e2 > max_end { max_end = e2 }
+                if found && next_idx0 > max_end { max_end = next_idx0 }
+            }
+            phys = if file_frames > 0 { file_end_lba } else { max_end }
+        }
+        fi += 1
+    }
+    let first: u32 = 999
+    let last: u32 = 0
+    for ti in 0..d.tracks.len() {
+        let num = d.tracks[ti].number
+        if num < first { first = num }
+        if num > last { last = num }
+    }
+    if first == 999 { first = 1 }
+    d.first_track = first
+    d.last_track = last
+    if d.tracks.len() > 0 {
+        d.leadout_lba = d.tracks[d.tracks.len() - 1].end_lba
+    } else {
+        d.leadout_lba = 150
+    }
+}
+
+pub fn disc_detect_mode(bytes: u64, head: [u8]) -> DiscMode {
+    let has_sync = false
+    if head.len() >= 16 {
+        if head[0] == 0 && head[11] == 0 {
+            has_sync = true
+            for i in 1..11 {
+                if head[i] != 255 { has_sync = false }
+            }
+        }
+    }
+    if has_sync {
+        if head[15] == 2 { return .Mode2_2352 }
+        return .Mode1_2352
+    }
+    if bytes % 2352 == 0 && bytes % 2048 != 0 { return .Mode2_2352 }
+    if bytes % 2048 == 0 { return .Mode1_2048 }
+    if bytes % 2352 == 0 { return .Mode2_2352 }
+    .Mode1_2048
+}
+
+pub fn disc_from_size(bytes: u64, head: [u8]) -> Disc {
+    let mode = disc_detect_mode(bytes, head)
+    let size = disc_mode_size(mode)
+    let frames = if size > 0 { std.num.min(bytes / size.to_u64(), 0x7FFFFFFF).to_i32() } else { 0 }
+    let track = DiscTrack {
+        number: 1,
+        mode,
+        file: 0,
+        sector_size: size,
+        index0_lba: 150,
+        index1_lba: 150,
+        end_lba: 150 + frames,
+        file_offset: 0,
+        stored_start_lba: 150,
+        stored_frames: frames.to_u32(),
+        pregap_frames: 0,
+        parsed_index0: 0,
+        parsed_index1: 0,
+        parsed_pregap: 0,
+        has_index0: false,
+    }
+    let d = Disc {
+        tracks: Vec.new<DiscTrack>(),
+        files: Vec.new<str>(),
+        file_sizes: Vec.new<u64>(),
+        leadout_lba: 150 + frames,
+        first_track: 1,
+        last_track: 1,
+        region_tag: "SCEI",
+        licensed: true,
+    }
+    d.tracks.push(track)
+    d.files.push("image.bin")
+    d.file_sizes.push(bytes)
+    d
+}
+
+pub fn disc_set_region(mut d: Disc, tag: str) {
+    d.region_tag = tag.clone()
+}
+
+pub fn disc_track_count(d: Disc) -> u32 {
+    d.tracks.len().to_u32()
+}
+
+pub fn disc_locate(d: Disc, lba: i32) -> (i32, u64, u32) {
+    if lba < 150 { return (-1, 0, 0) }
+    for ti in 0..d.tracks.len() {
+        let t = d.tracks[ti]
+        if lba >= t.index0_lba && lba < t.end_lba {
+            if lba < t.stored_start_lba { return (-1, 0, 0) }
+            let delta = (lba - t.stored_start_lba).to_u64()
+            if delta >= t.stored_frames.to_u64() { return (-1, 0, 0) }
+            let off = t.file_offset + delta * t.sector_size.to_u64()
+            return (t.file, off, t.sector_size)
+        }
+    }
+    (-1, 0, 0)
+}
+
+priv fn disc_gf_sub(a: u8, b: i32, log: [u8], ilog: [u8]) -> u8 {
+    if a == 0 { return 0 }
+    let v = log[a.to_u64()].to_i32() - b
+    if v < 0 { v += 255 }
+    ilog[(v & 0xFF).to_u64() & 255]
+}
+
+priv fn disc_gf_prod16(b: u8, xl: u8, yl: u8, log: [u8], ilog: [u8]) -> u32 {
+    if b == 0 { return 0 }
+    let lb = log[b.to_u64()].to_i32()
+    let ix = xl.to_i32() + lb
+    if ix >= 255 { ix -= 255 }
+    let iy = yl.to_i32() + lb
+    if iy >= 255 { iy -= 255 }
+    let lo = ilog[(ix & 255).to_u64() & 255].to_u32()
+    let hi = ilog[(iy & 255).to_u64() & 255].to_u32()
+    lo | (hi << 8)
+}
+
+@overflow(wrap)
+priv fn disc_ecc_parity(
+    mut sec: [u8],
+    dst_base: i64,
+    len: i64,
+    j_first: i64,
+    step1: i64,
+    step2: i64,
+    srcmax: i64,
+    do_wrap: bool,
+    log: [u8],
+    ilog: [u8],
+    xxlog: [u8],
+    yylog: [u8],
+) {
+    let src: i64 = 12
+    let dst: i64 = dst_base
+    let i: i64 = 0
+    while i < len {
+        let base = src
+        let x: u32 = 0
+        let y: u32 = 0
+        let j: i64 = j_first
+        while j <= 42 {
+            let ju = (j & 63).to_u64()
+            let b0 = sec[(src & 0xfff).to_u64() & 4095]
+            let b1 = sec[((src + 1) & 0xfff).to_u64() & 4095]
+            x ^= disc_gf_prod16(b0, xxlog[ju], yylog[ju], log, ilog)
+            y ^= disc_gf_prod16(b1, xxlog[ju], yylog[ju], log, ilog)
+            src += step1
+            if do_wrap && src >= srcmax { src -= 2236 }
+            j += 1
+        }
+        let du = (dst & 4095).to_u64()
+        let lu = (dst + 2 * len).to_u64() & 4095
+        sec[du] = ((x >> 8) & 0xFF).to_u8()
+        sec[(du + 1) & 4095] = ((y >> 8) & 0xFF).to_u8()
+        sec[lu] = (x & 0xFF).to_u8()
+        sec[(lu + 1) & 4095] = (y & 0xFF).to_u8()
+        dst += 2
+        src = base + step2
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn disc_ecc(mut sec: [u8]) {
+    let log: [u8; 256] = [0; 256]
+    let ilog: [u8; 256] = [0; 256]
+    let xxlog: [u8; 43] = [0; 43]
+    let yylog: [u8; 43] = [0; 43]
+    let x: u32 = 1
+    for i in 0..255 {
+        log[(x & 255).to_u64()] = i.to_u8()
+        ilog[i] = (x & 255).to_u8()
+        x = x << 1
+        if (x & 0x100) != 0 { x = x ^ 0x11d }
+    }
+    for j in 0..43 {
+        let xx0 = ilog[44 - j]
+        let yy0 = disc_gf_sub(xx0 ^ 1, 0x19, log, ilog)
+        let xx1 = disc_gf_sub(xx0, 0x01, log, ilog)
+        let xx2 = disc_gf_sub(xx1 ^ 1, 0x18, log, ilog)
+        xxlog[j] = log[xx2.to_u64()]
+        yylog[j] = log[yy0.to_u64()]
+    }
+    // P parity (43 columns, 24 terms), then Q parity (26 diagonals, 43 terms).
+    disc_ecc_parity(mut sec, 0x81c, 43, 19, 86, 2, 0x81c, false, log, ilog, xxlog, yylog)
+    disc_ecc_parity(mut sec, 0x81c + 172, 26, 0, 88, 86, 0x81c + 172, true, log, ilog, xxlog, yylog)
+}
+
+/// Builds a full raw 2352-byte Mode 1 sector (sync, header, 2048 data, EDC, ECC) from 2048 data bytes.
+pub fn disc_build_raw_2048(lba: i32, data: [u8], mut out: [u8]) -> bool {
+    if out.len() < 2352 { return false }
+    for i in 0..2352 { out[i] = 0 }
+    for i in 0..12 { out[i] = DISC_SYNC[i] }
+    let (bm, bs, bf) = disc_msf_bcd(lba)
+    out[12] = bm
+    out[13] = bs
+    out[14] = bf
+    out[15] = 1
+    let n = if data.len() < 2048 { data.len() } else { 2048 }
+    for i in 0..n { out[16 + i] = data[i] }
+    let edc = disc_edc(out, 0x810)
+    out[0x810] = (edc & 0xFF).to_u8()
+    out[0x811] = ((edc >> 8) & 0xFF).to_u8()
+    out[0x812] = ((edc >> 16) & 0xFF).to_u8()
+    out[0x813] = ((edc >> 24) & 0xFF).to_u8()
+    disc_ecc(mut out)
+    true
+}
+
+@overflow(wrap)
+priv fn disc_edc(data: [u8], len: u64) -> u32 {
+    let x: u32 = 0
+    for i in 0..len {
+        let idx = ((x ^ data[i].to_u32()) & 0xFF).to_u64()
+        x = (x >> 8) ^ DISC_EDC_TABLE[idx]
+    }
+    x
+}
+
+/// Copies or rebuilds a raw 2352-byte sector from a located chunk (2048, 2336 or 2352).
+pub fn disc_raw_from_located(lba: i32, data: [u8], mut out: [u8]) -> bool {
+    if out.len() < 2352 { return false }
+    if data.len() >= 2352 {
+        for i in 0..2352 { out[i] = data[i] }
+        return true
+    }
+    if data.len() == 2048 {
+        return disc_build_raw_2048(lba, data, mut out)
+    }
+    if data.len() == 2336 {
+        for i in 0..2352 { out[i] = 0 }
+        for i in 0..12 { out[i] = DISC_SYNC[i] }
+        let (bm, bs, bf) = disc_msf_bcd(lba)
+        out[12] = bm
+        out[13] = bs
+        out[14] = bf
+        out[15] = 2
+        for i in 0..2336 { out[16 + i] = data[i] }
+        return true
+    }
+    false
+}
+
+priv fn disc_contains_ascii(data: [u8], start: u64, end: u64, word: str) -> bool {
+    let w: [u8] = word
+    if w.len() == 0 || end < start || end - start < w.len() { return false }
+    for p in start..(end - w.len() + 1) {
+        let ok = for i in 0..w.len() {
+            if disc_upper(data[p + i]) != disc_upper(w[i]) { break false }
+        } else { true }
+        if ok { return true }
+    }
+    false
+}
+
+/// Finds the region string ("SCEI", "SCEA", "SCEE") in a license sector (2048 data or raw 2352 bytes).
+pub fn disc_region_string(sector: [u8]) -> str {
+    if sector.len() < 2048 { return "" }
+    let base: u64 = if sector.len() >= 2352 { 24 } else { 0 }
+    let end = base + 2048
+    if disc_contains_ascii(sector, base, end, "Japan") { return "SCEI" }
+    if disc_contains_ascii(sector, base, end, "Europe") { return "SCEE" }
+    if disc_contains_ascii(sector, base, end, "America") { return "SCEA" }
+    if disc_contains_ascii(sector, base, end, "Inc.") { return "SCEI" }
+    ""
+}
+
+pub fn disc_region_from_exe_header(header: [u8]) -> str {
+    if header.len() < 0x4C { return "" }
+    let end = if header.len() > 0x200 { 0x200 } else { header.len() }
+    if disc_contains_ascii(header, 0x4C, end, "Japan") { return "SCEI" }
+    if disc_contains_ascii(header, 0x4C, end, "Europe") { return "SCEE" }
+    if disc_contains_ascii(header, 0x4C, end, "America") { return "SCEA" }
+    if disc_contains_ascii(header, 0x4C, end, "Inc.") { return "SCEI" }
+    ""
+}
+
+/// Parses BOOT from SYSTEM.CNF text bytes, returning the executable path without "cdrom:\\" or ";1".
+pub fn disc_parse_system_cnf(bytes: [u8]) -> str {
+    let n = bytes.len()
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    while pos < n {
+        let line_end = pos
+        while line_end < n && bytes[line_end] != '\n' && bytes[line_end] != '\r' { line_end += 1 }
+        let (s, e) = disc_trim_range(bytes, pos, line_end)
+        if e > s && disc_starts_ci(bytes, s, e, "BOOT") {
+            let p = s + 4
+            while p < e && disc_is_space(bytes[p]) { p += 1 }
+            if p < e && bytes[p] == '=' {
+                p += 1
+                while p < e && disc_is_space(bytes[p]) { p += 1 }
+                // optional cdrom:
+                if p + 6 <= e && disc_eq_ci(bytes, p, p + 6, "cdrom:") { p += 6 }
+                while p < e && (bytes[p] == '\\' || bytes[p] == '/') { p += 1 }
+                let q = p
+                while q < e && !disc_is_space(bytes[q]) && bytes[q] != ';' && bytes[q] != '\r' { q += 1 }
+                for i in p..q {
+                    let c = bytes[i]
+                    out.push_byte(if c == '\\' { '/' } else { c })
+                }
+                return out.to_str() ?? ""
+            }
+        }
+        if line_end < n && bytes[line_end] == '\r' && line_end + 1 < n && bytes[line_end + 1] == '\n' {
+            pos = line_end + 2
+        } else {
+            pos = line_end + 1
+        }
+    }
+    ""
+}
+
+pub struct DiscBoot {
+    pub base_lba: i32
+    pub state: u32
+    pub want_lba: i32
+    pub root_lba: i32
+    pub root_size: u32
+    pub dir_pos: u32
+    pub cnf_lba: i32
+    pub cnf_size: u32,
+    pub config: Vec<u8>,
+    pub boot_name: str,
+    pub found_boot: bool,
+}
+
+pub fn disc_boot_new(base_lba: i32) -> DiscBoot {
+    DiscBoot {
+        base_lba,
+        state: 0,
+        want_lba: base_lba + 16,
+        root_lba: 0,
+        root_size: 0,
+        dir_pos: 0,
+        cnf_lba: 0,
+        cnf_size: 0,
+        config: Vec.with_capacity<u8>(4096),
+        boot_name: "",
+        found_boot: false,
+    }
+}
+
+pub fn disc_boot_want(b: DiscBoot) -> i32 {
+    if b.state >= 3 { -1 } else { b.want_lba }
+}
+
+pub fn disc_boot_done(b: DiscBoot) -> bool {
+    b.state >= 3
+}
+
+pub fn disc_boot_name(b: DiscBoot) -> str {
+    if b.boot_name.len() > 0 { b.boot_name.clone() } else { "PSX.EXE" }
+}
+
+priv fn disc_le32(data: [u8], off: u64) -> u32 {
+    if off + 4 > data.len() { return 0 }
+    data[off].to_u32() | (data[off + 1].to_u32() << 8) | (data[off + 2].to_u32() << 16) | (data[off + 3].to_u32() << 24)
+}
+
+priv fn disc_iso_name_is(data: [u8], start: u64, len: u64, want: str) -> bool {
+    let w: [u8] = want
+    let end = start + len
+    while end > start && data[end - 1] == ' ' { end -= 1 }
+    let semi = end
+    for i in start..end {
+        if data[i] == ';' { semi = i; break }
+    }
+    let name_len = semi - start
+    if name_len != w.len() { return false }
+    for i in 0..w.len() {
+        if disc_upper(data[start + i]) != disc_upper(w[i]) { return false }
+    }
+    true
+}
+
+pub fn disc_boot_feed(mut b: DiscBoot, lba: i32, data: [u8]) {
+    if b.state == 0 {
+        if lba != b.want_lba || data.len() < 2048 { return }
+        if !(data[0] == 1 && disc_eq_ci_slice(data, 1, "CD001")) {
+            b.state = 3
+            b.want_lba = -1
+            return
+        }
+        let extent = disc_le32(data, 0x9C + 2)
+        let size = disc_le32(data, 0x9C + 10)
+        b.root_lba = b.base_lba + extent.to_i32()
+        b.root_size = size
+        b.dir_pos = 0
+        b.state = 1
+        b.want_lba = b.root_lba
+    } else if b.state == 1 {
+        if data.len() < 2048 { return }
+        let p: u64 = 0
+        while p + 33 <= 2048 {
+            let rec_len = data[p].to_u64()
+            if rec_len == 0 { break }
+            if p + rec_len > 2048 || rec_len < 33 { break }
+            let name_len = data[p + 32].to_u64()
+            if 33 + name_len <= rec_len {
+                if disc_iso_name_is(data, p + 33, name_len, "SYSTEM.CNF") {
+                    let extent = disc_le32(data, p + 2)
+                    let size = disc_le32(data, p + 10)
+                    b.cnf_lba = b.base_lba + extent.to_i32()
+                    b.cnf_size = size
+                    b.config.clear()
+                    b.state = 2
+                    b.want_lba = b.cnf_lba
+                    return
+                }
+            }
+            p += rec_len
+        }
+        b.dir_pos += 2048
+        if b.dir_pos < b.root_size {
+            b.want_lba = b.root_lba + (b.dir_pos / 2048).to_i32()
+        } else {
+            // No SYSTEM.CNF: default boot executable is PSX.EXE.
+            b.boot_name = ""
+            b.found_boot = false
+            b.state = 3
+            b.want_lba = -1
+        }
+    } else if b.state == 2 {
+        if data.len() < 2048 { return }
+        let take = if b.config.len() + 2048 <= 4096 { 2048 } else { 4096 - b.config.len() }
+        b.config.push_bytes(data[0..take])
+        let name = disc_parse_system_cnf(b.config.view_of())
+        if name.len() > 0 {
+            b.boot_name = move name
+            b.found_boot = true
+            b.state = 3
+            b.want_lba = -1
+        } else if b.config.len() < b.cnf_size.to_u64() && b.config.len() < 4096 {
+            b.want_lba += 1
+        } else {
+            b.boot_name = ""
+            b.found_boot = false
+            b.state = 3
+            b.want_lba = -1
+        }
+    }
+}
+
+priv fn disc_eq_ci_slice(data: [u8], start: u64, word: str) -> bool {
+    let w: [u8] = word
+    if start + w.len() > data.len() { return false }
+    for i in 0..w.len() {
+        if disc_upper(data[start + i]) != disc_upper(w[i]) { return false }
+    }
+    true
+}
+
+/// Convenience wrapper: drives the boot state machine with a sector-reading callback.
+/// The callback receives the physical LBA and must fill 2048 data bytes.
+pub fn disc_boot_read(read: fn(i32, mut [u8]) -> bool, base_lba: i32) -> DiscBoot {
+    let b = disc_boot_new(base_lba)
+    let buf: Vec<u8> = Vec.with_capacity<u8>(2048)
+    for _ in 0..2048 { buf.push(0) }
+    let steps: u32 = 0
+    while !disc_boot_done(b) && steps < 64 {
+        let lba = disc_boot_want(b)
+        if lba < 0 { break }
+        if !read(lba, mut buf) { break }
+        disc_boot_feed(mut b, lba, buf.view_of())
+        steps += 1
+    }
+    b
+}

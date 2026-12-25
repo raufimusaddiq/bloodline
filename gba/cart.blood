@@ -1,0 +1,733 @@
+namespace gba
+
+pub const CART_SAVE_NONE: u32 = 0
+pub const CART_SAVE_SRAM: u32 = 1
+pub const CART_SAVE_FLASH64: u32 = 2
+pub const CART_SAVE_FLASH128: u32 = 3
+pub const CART_SAVE_EEPROM512: u32 = 4
+pub const CART_SAVE_EEPROM8K: u32 = 5
+
+@derive(Copy)
+priv struct CartRtcParts {
+    year: i64
+    month: i64
+    day: i64
+    dow: i64
+    hour: i64
+    minute: i64
+    second: i64
+}
+
+pub struct Cart {
+    kind: u32
+    data: Vec<u8>
+    save_len: u32
+    changed: u64
+    f_state: u32
+    f_erase: u32
+    f_id: bool
+    f_prog: bool
+    f_bank_sel: bool
+    f_bank: u32
+    e_pos: u32
+    e_read: bool
+    e_addr: u32
+    e_addr_bits: u32
+    e_data: u64
+    e_read_buf: u64
+    e_have_read: bool
+    gpio_data: u16
+    gpio_dir: u16
+    gpio_ctrl: u16
+    rtc_prev_sck: bool
+    rtc_prev_cs: bool
+    rtc_bits: u32
+    rtc_byte: u32
+    rtc_byte_idx: u32
+    rtc_cmd: u32
+    rtc_read: bool
+    rtc_params: u32
+    rtc_in: [u8; 8]
+    rtc_out: [u8; 8]
+    rtc_out_len: u32
+    rtc_out_bit: u32
+    rtc_out_active: bool
+    rtc_control: u8
+    rtc_unix: u64
+    rtc_dow_zero: bool
+    rtc_force_irq: bool
+}
+
+pub fn Cart.new() -> Cart {
+    let data = Vec.zeroed_u8(131072)
+    Cart {
+        kind: CART_SAVE_NONE
+        data: data
+        save_len: 0
+        changed: 0
+        f_state: 0
+        f_erase: 0
+        f_id: false
+        f_prog: false
+        f_bank_sel: false
+        f_bank: 0
+        e_pos: 0
+        e_read: false
+        e_addr: 0
+        e_addr_bits: 6
+        e_data: 0
+        e_read_buf: 0
+        e_have_read: false
+        gpio_data: 0
+        gpio_dir: 0
+        gpio_ctrl: 0
+        rtc_prev_sck: false
+        rtc_prev_cs: false
+        rtc_bits: 0
+        rtc_byte: 0
+        rtc_byte_idx: 0
+        rtc_cmd: 0
+        rtc_read: false
+        rtc_params: 0
+        rtc_in: [0; 8]
+        rtc_out: [0; 8]
+        rtc_out_len: 0
+        rtc_out_bit: 0
+        rtc_out_active: false
+        rtc_control: 0x40
+        rtc_unix: 0
+        rtc_dow_zero: false
+        rtc_force_irq: false
+    }
+}
+
+pub fn cart_has(rom: [u8], pat: [u8]) -> bool {
+    let n = rom.len()
+    let m = pat.len()
+    if m == 0 || m > n { return false }
+    let first = pat[0]
+    let limit = n - m + 1
+    let i: u64 = 0
+    while i < limit {
+        if rom[i] == first {
+            let j: u64 = 1
+            let ok = true
+            while j < m && ok {
+                if rom[i + j] != pat[j] { ok = false } else { j += 1 }
+            }
+            if ok { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn cart_detect(rom: [u8]) -> u32 {
+    if cart_has(rom, b"EEPROM_V") { return CART_SAVE_EEPROM512 }
+    if cart_has(rom, b"SRAM_V") { return CART_SAVE_SRAM }
+    if cart_has(rom, b"FLASH1M_V") { return CART_SAVE_FLASH128 }
+    if cart_has(rom, b"FLASH512_V") { return CART_SAVE_FLASH64 }
+    if cart_has(rom, b"FLASH_V") { return CART_SAVE_FLASH64 }
+    CART_SAVE_NONE
+}
+
+priv fn cart_fill_ff(mut c: Cart, from: u32, len: u32) {
+    for i in 0..len.to_u64() {
+        let idx = from.to_u64() + i
+        if idx < c.data.len() { c.data[idx] = 0xFF }
+    }
+}
+
+pub fn cart_set_type(mut c: Cart, kind: u32) {
+    c.kind = kind
+    let len: u32 = if kind == CART_SAVE_SRAM { 32768 }
+        else if kind == CART_SAVE_FLASH64 { 65536 }
+        else if kind == CART_SAVE_FLASH128 { 131072 }
+        else if kind == CART_SAVE_EEPROM512 { 512 }
+        else if kind == CART_SAVE_EEPROM8K { 8192 }
+        else { 0 }
+    c.save_len = len
+    if len > 0 { cart_fill_ff(mut c, 0, len) }
+    c.changed = 0
+    c.f_state = 0
+    c.f_erase = 0
+    c.f_id = false
+    c.f_prog = false
+    c.f_bank_sel = false
+    c.f_bank = 0
+    c.e_pos = 0
+    c.e_read = false
+    c.e_addr = 0
+    c.e_data = 0
+    c.e_have_read = false
+    c.e_addr_bits = if kind == CART_SAVE_EEPROM8K { 14 } else { 6 }
+}
+
+pub fn cart_kind(c: Cart) -> u32 { c.kind }
+
+/// Forget any command in progress, as a console reset does. The save stays.
+pub fn cart_reset(mut c: Cart) {
+    c.f_state = 0
+    c.f_erase = 0
+    c.f_id = false
+    c.f_prog = false
+    c.f_bank_sel = false
+    c.f_bank = 0
+    c.e_pos = 0
+    c.e_read = false
+    c.e_addr = 0
+    c.e_data = 0
+    c.e_have_read = false
+    c.gpio_data = 0
+    c.gpio_dir = 0
+    c.gpio_ctrl = 0
+    c.rtc_prev_sck = false
+    c.rtc_prev_cs = false
+    c.rtc_bits = 0
+    c.rtc_byte = 0
+    c.rtc_byte_idx = 0
+    c.rtc_out_active = false
+}
+
+pub fn cart_changed(c: Cart) -> u64 { c.changed }
+
+pub fn cart_clear_changed(mut c: Cart) { c.changed = 0 }
+
+pub fn cart_save(c: Cart) -> [u8] {
+    c.data.view_of()[0..c.save_len.to_u64()]
+}
+
+pub fn cart_load(mut c: Cart, src: [u8]) -> u32 {
+    let limit = c.save_len.to_u64()
+    let n = if src.len() < limit { src.len() } else { limit }
+    for i in 0..n { c.data[i] = src[i] }
+    c.changed = 0
+    n.to_u32()
+}
+
+priv fn cart_flash_bank_base(c: Cart) -> u32 {
+    if c.kind == CART_SAVE_FLASH128 { (c.f_bank & 1) * 65536 } else { 0 }
+}
+
+priv fn cart_flash_read(c: Cart, off: u32) -> u8 {
+    let o = off & 0xFFFF
+    if c.f_id {
+        if o == 0 { return if c.kind == CART_SAVE_FLASH128 { 0x62 } else { 0xBF } }
+        if o == 1 { return if c.kind == CART_SAVE_FLASH128 { 0x13 } else { 0xD4 } }
+        return 0xFF
+    }
+    let idx = (cart_flash_bank_base(c) + o).to_u64()
+    if idx < c.data.len() { c.data[idx] } else { 0xFF }
+}
+
+priv fn cart_flash_erase_sector(mut c: Cart, off: u32) {
+    let sector = (off & 0xFFFF) & 0xF000
+    let base = cart_flash_bank_base(c) + sector
+    if base.to_u64() + 4096 <= c.data.len() {
+        cart_fill_ff(mut c, base, 4096)
+        c.changed += 1
+    }
+}
+
+priv fn cart_flash_erase_chip(mut c: Cart) {
+    cart_fill_ff(mut c, 0, c.save_len)
+    c.changed += 1
+}
+
+priv fn cart_flash_write(mut c: Cart, off_in: u32, val: u8) {
+    let off = off_in & 0xFFFF
+    if c.f_bank_sel {
+        if off == 0 { c.f_bank = (val & 1).to_u32() }
+        c.f_bank_sel = false
+        return
+    }
+    if c.f_erase != 0 {
+        if c.f_erase == 1 {
+            if off == 0x5555 && val == 0xAA { c.f_erase = 2 } else { c.f_erase = 0 }
+        } else if c.f_erase == 2 {
+            if off == 0x2AAA && val == 0x55 { c.f_erase = 3 } else { c.f_erase = 0 }
+        } else {
+            if val == 0x30 {
+                cart_flash_erase_sector(mut c, off)
+            } else if off == 0x5555 && val == 0x10 {
+                cart_flash_erase_chip(mut c)
+            }
+            c.f_erase = 0
+        }
+        return
+    }
+    if c.f_prog {
+        let idx = (cart_flash_bank_base(c) + off).to_u64()
+        if idx < c.data.len() {
+            c.data[idx] = c.data[idx] & val
+            c.changed += 1
+        }
+        c.f_prog = false
+        return
+    }
+    if c.f_state == 0 {
+        if off == 0x5555 && val == 0xAA { c.f_state = 1 }
+    } else if c.f_state == 1 {
+        if off == 0x2AAA && val == 0x55 { c.f_state = 2 }
+        else if off == 0x5555 && val == 0xAA { c.f_state = 1 }
+        else { c.f_state = 0 }
+    } else {
+        c.f_state = 0
+        if off == 0x5555 {
+            if val == 0x90 { c.f_id = true }
+            else if val == 0xF0 { c.f_id = false }
+            else if val == 0xA0 { c.f_prog = true }
+            else if val == 0x80 { c.f_erase = 1 }
+            else if val == 0xB0 { c.f_bank_sel = true }
+        }
+    }
+}
+
+priv fn cart_eeprom_upgrade(mut c: Cart) {
+    if c.kind == CART_SAVE_EEPROM512 {
+        c.kind = CART_SAVE_EEPROM8K
+        c.save_len = 8192
+        c.e_addr_bits = 14
+        cart_fill_ff(mut c, 512, 8192 - 512)
+    }
+}
+
+priv fn cart_eeprom_latch(mut c: Cart) {
+    let mask: u32 = if c.e_addr_bits == 14 { 0x3FF } else { 0x3F }
+    let page = c.e_addr & mask
+    let base = page * 8
+    let acc: u64 = 0
+    for k in 0..8u64 {
+        let idx = base.to_u64() + k
+        let b = if idx < c.data.len() { c.data[idx].to_u64() } else { 0xFF }
+        acc = (acc << 8) | b
+    }
+    c.e_read_buf = acc
+    c.e_have_read = true
+}
+
+priv fn cart_eeprom_commit(mut c: Cart) {
+    let mask: u32 = if c.e_addr_bits == 14 { 0x3FF } else { 0x3F }
+    let page = c.e_addr & mask
+    let base = page * 8
+    let d = c.e_data
+    for k in 0..8u32 {
+        let idx = base.to_u64() + k.to_u64()
+        if idx < c.data.len() {
+            let sh = 56 - k * 8
+            c.data[idx] = ((d >> sh) & 0xFF).to_u8()
+        }
+    }
+    c.changed += 1
+}
+
+@overflow(wrap)
+priv fn cart_eeprom_bit(mut c: Cart, bit: u32) {
+    let b = bit & 1
+    let addr_end = 2 + c.e_addr_bits
+    if c.e_pos == 0 {
+        if b == 1 { c.e_pos = 1 }
+    } else if c.e_pos == 1 {
+        c.e_read = b == 1
+        c.e_pos = 2
+        c.e_addr = 0
+        c.e_data = 0
+    } else if c.e_pos < addr_end {
+        c.e_addr = (c.e_addr << 1) | b
+        c.e_pos += 1
+    } else if c.e_read {
+        if c.e_pos == addr_end {
+            cart_eeprom_latch(mut c)
+            c.e_pos = 0
+        }
+    } else {
+        let dbits = c.e_pos - addr_end
+        if dbits < 64 {
+            c.e_data = (c.e_data << 1) | b.to_u64()
+            c.e_pos += 1
+        } else {
+            cart_eeprom_commit(mut c)
+            c.e_pos = 0
+        }
+    }
+}
+
+pub fn cart_eeprom_write(mut c: Cart, words: [u16]) -> u32 {
+    let n = words.len()
+    if c.kind != CART_SAVE_EEPROM512 && c.kind != CART_SAVE_EEPROM8K {
+        if c.kind == CART_SAVE_NONE {
+            if n == 9 || n == 73 { cart_set_type(mut c, CART_SAVE_EEPROM512) }
+            else if n == 17 || n == 81 { cart_set_type(mut c, CART_SAVE_EEPROM8K) }
+            else { return 0 }
+        } else { return 0 }
+    }
+    if n == 17 || n == 81 { cart_eeprom_upgrade(mut c) }
+    c.e_pos = 0
+    c.e_read = false
+    c.e_addr = 0
+    c.e_data = 0
+    c.e_have_read = false
+    for i in 0..n {
+        let w = words[i]
+        cart_eeprom_bit(mut c, (w & 1).to_u32())
+    }
+    n.to_u32()
+}
+
+pub fn cart_eeprom_read(mut c: Cart, mut out: [u16]) -> u32 {
+    if c.kind != CART_SAVE_EEPROM512 && c.kind != CART_SAVE_EEPROM8K { return 0 }
+    let n = out.len()
+    for i in 0..n {
+        let bit: u16 = if c.e_have_read && i >= 4 && i < 68 {
+            let sh = (67 - i).to_u32()
+            ((c.e_read_buf >> sh) & 1).to_u16()
+        } else { 0 }
+        out[i] = bit
+    }
+    n.to_u32()
+}
+
+pub fn cart_eeprom_ready(c: Cart) -> bool {
+    if c.kind == CART_SAVE_EEPROM512 || c.kind == CART_SAVE_EEPROM8K { true } else { false }
+}
+
+pub fn cart_set_time(mut c: Cart, unix_secs: u64) {
+    c.rtc_unix = if unix_secs > 253402300799 { 253402300799 } else { unix_secs }
+    c.rtc_dow_zero = false
+}
+
+pub fn cart_rtc_take_irq(mut c: Cart) -> bool {
+    let v = c.rtc_force_irq
+    c.rtc_force_irq = false
+    v
+}
+
+priv fn cart_bcd(v: u32) -> u8 {
+    (((v / 10) << 4) | (v % 10)).to_u8()
+}
+
+@overflow(wrap)
+priv fn cart_rtc_parts(c: Cart) -> CartRtcParts {
+    let secs = if c.rtc_unix > 253402300799 { 253402300799 } else { c.rtc_unix }
+    let days = (secs / 86400).to_i64()
+    let rem = (secs % 86400).to_i64()
+    let hour = rem / 3600
+    let minute = (rem % 3600) / 60
+    let second = rem % 60
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    let dow = if c.rtc_dow_zero { 0 } else { (days + 3) % 7 }
+    CartRtcParts { year: year, month: m, day: d, dow: dow, hour: hour, minute: minute, second: second }
+}
+
+priv fn cart_unbcd(b: u8) -> i64 {
+    ((b >> 4) & 15).to_i64() * 10 + (b & 15).to_i64()
+}
+
+priv fn cart_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@overflow(wrap)
+priv fn cart_days_from_civil(y_in: i64, m: i64, d: i64) -> i64 {
+    let y = y_in - (if m <= 2 { 1 } else { 0 })
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+priv fn cart_rtc_decode_hour(c: Cart, b: u8) -> i64 {
+    let raw = (b & 0x3F).to_i64()
+    let pm = (b & 0x80) != 0
+    if (c.rtc_control & 0x40) != 0 {
+        cart_clamp_i64(cart_unbcd(raw.to_u8()), 0, 23)
+    } else {
+        let h12 = cart_clamp_i64(cart_unbcd(raw.to_u8()), 0, 11)
+        h12 + (if pm { 12 } else { 0 })
+    }
+}
+
+priv fn cart_rtc_hour_byte(c: Cart, hour: i64) -> u8 {
+    let use24 = (c.rtc_control & 0x40) != 0
+    let h = hour.to_u32()
+    let pm = h >= 12
+    let hv = if use24 { h } else { h % 12 }
+    cart_bcd(hv) | (if pm { 0x80 } else { 0 })
+}
+
+priv fn cart_rtc_len(cmd: u32) -> u32 {
+    if cmd == 0 || cmd == 3 { 0 } else if cmd == 2 { 7 } else if cmd == 5 || cmd == 6 { 3 } else { 1 }
+}
+
+priv fn cart_rtc_fill_out(mut c: Cart) {
+    let cmd = c.rtc_cmd
+    let len = c.rtc_params
+    if cmd == 2 {
+        let p = cart_rtc_parts(c)
+        c.rtc_out[0] = cart_bcd((p.year % 100).to_u32())
+        c.rtc_out[1] = cart_bcd(p.month.to_u32())
+        c.rtc_out[2] = cart_bcd(p.day.to_u32())
+        c.rtc_out[3] = (p.dow & 7).to_u8()
+        c.rtc_out[4] = cart_rtc_hour_byte(c, p.hour)
+        c.rtc_out[5] = cart_bcd(p.minute.to_u32())
+        c.rtc_out[6] = cart_bcd(p.second.to_u32())
+    } else if cmd == 6 {
+        let p = cart_rtc_parts(c)
+        c.rtc_out[0] = cart_rtc_hour_byte(c, p.hour)
+        c.rtc_out[1] = cart_bcd(p.minute.to_u32())
+        c.rtc_out[2] = cart_bcd(p.second.to_u32())
+    } else if cmd == 4 {
+        c.rtc_out[0] = c.rtc_control & 0x6A
+    } else {
+        for i in 0..len.to_u64() { if i < 8 { c.rtc_out[i] = 0xFF } }
+    }
+}
+
+priv fn cart_rtc_force_reset(mut c: Cart) {
+    c.rtc_control = 0
+    c.rtc_unix = 946684800
+    c.rtc_dow_zero = true
+    c.rtc_force_irq = false
+}
+
+priv fn cart_rtc_commit(mut c: Cart) {
+    let cmd = c.rtc_cmd
+    if cmd == 4 {
+        c.rtc_control = c.rtc_in[0] & 0x6A
+    } else if cmd == 2 {
+        let year = 2000 + cart_unbcd(c.rtc_in[0])
+        let month = cart_clamp_i64(cart_unbcd(c.rtc_in[1]), 1, 12)
+        let day = cart_clamp_i64(cart_unbcd(c.rtc_in[2]), 1, 31)
+        let hour = cart_rtc_decode_hour(c, c.rtc_in[4])
+        let minute = cart_clamp_i64(cart_unbcd(c.rtc_in[5]), 0, 59)
+        let second = cart_clamp_i64(cart_unbcd(c.rtc_in[6]), 0, 59)
+        let days = cart_days_from_civil(year, month, day)
+        c.rtc_unix = (days * 86400 + hour * 3600 + minute * 60 + second).to_u64()
+        c.rtc_dow_zero = false
+    } else if cmd == 6 {
+        let hour = cart_rtc_decode_hour(c, c.rtc_in[0])
+        let minute = cart_clamp_i64(cart_unbcd(c.rtc_in[1]), 0, 59)
+        let second = cart_clamp_i64(cart_unbcd(c.rtc_in[2]), 0, 59)
+        let days = (c.rtc_unix / 86400).to_i64()
+        c.rtc_unix = (days * 86400 + hour * 3600 + minute * 60 + second).to_u64()
+    }
+}
+
+priv fn cart_rtc_byte(mut c: Cart, byte: u32) {
+    if c.rtc_byte_idx == 0 {
+        let cmd = (byte >> 4) & 7
+        let rd = (byte & 0x80) != 0
+        c.rtc_cmd = cmd
+        c.rtc_read = rd
+        c.rtc_params = cart_rtc_len(cmd)
+        c.rtc_byte_idx = 1
+        if cmd == 0 {
+            cart_rtc_force_reset(mut c)
+            c.rtc_out_active = false
+            c.rtc_byte_idx = 100
+            return
+        }
+        if cmd == 3 {
+            c.rtc_force_irq = true
+            c.rtc_out_active = false
+            c.rtc_byte_idx = 100
+            return
+        }
+        if rd {
+            cart_rtc_fill_out(mut c)
+            c.rtc_out_len = c.rtc_params
+            c.rtc_out_bit = 0
+            c.rtc_out_active = true
+            c.rtc_byte_idx = 100
+        } else {
+            c.rtc_out_active = false
+        }
+    } else {
+        let pi = c.rtc_byte_idx - 1
+        if pi < 8 { c.rtc_in[pi.to_u64()] = byte.to_u8() }
+        c.rtc_byte_idx += 1
+        if c.rtc_byte_idx > c.rtc_params { cart_rtc_commit(mut c) }
+    }
+}
+
+priv fn cart_rtc_process(mut c: Cart) {
+    let sck = (c.gpio_data & 1) != 0
+    let cs = (c.gpio_data & 4) != 0
+    let sio = (c.gpio_data & 2) != 0
+    if !cs {
+        c.rtc_byte_idx = 0
+        c.rtc_bits = 0
+        c.rtc_byte = 0
+        c.rtc_out_active = false
+    } else {
+        if !c.rtc_prev_cs {
+            c.rtc_byte_idx = 0
+            c.rtc_bits = 0
+            c.rtc_byte = 0
+            c.rtc_out_active = false
+        }
+        if sck && !c.rtc_prev_sck {
+            if !c.rtc_out_active {
+                let bit_val: u32 = if sio { 1 } else { 0 }
+                c.rtc_byte = c.rtc_byte | (bit_val << c.rtc_bits)
+                c.rtc_bits += 1
+                if c.rtc_bits >= 8 {
+                    c.rtc_bits = 0
+                    let byte = c.rtc_byte & 0xFF
+                    c.rtc_byte = 0
+                    cart_rtc_byte(mut c, byte)
+                }
+            }
+        }
+        if !sck && c.rtc_prev_sck {
+            if c.rtc_out_active {
+                let total = c.rtc_out_len * 8
+                let out_bit: u32 = if c.rtc_out_bit < total {
+                    let bi = (c.rtc_out_bit >> 3) & 7
+                    let sh = c.rtc_out_bit & 7
+                    let b = (c.rtc_out[bi.to_u64()].to_u32() >> sh) & 1
+                    c.rtc_out_bit += 1
+                    b
+                } else { 0 }
+                c.gpio_data = (c.gpio_data & 0xFFFD) | if out_bit == 1 { 2 } else { 0 }
+            }
+        }
+    }
+    c.rtc_prev_sck = sck
+    c.rtc_prev_cs = cs
+}
+
+priv fn cart_gpio_peek(c: Cart, reg: u32) -> u16 {
+    if reg == 0 { c.gpio_data } else if reg == 1 { c.gpio_dir } else { c.gpio_ctrl }
+}
+
+pub fn cart_gpio_read(c: Cart, reg_in: u32) -> u16 {
+    let reg = reg_in & 3
+    if reg == 0 {
+        if (c.gpio_ctrl & 1) != 0 { c.gpio_data & 0xF } else { 0 }
+    } else if reg == 1 {
+        if (c.gpio_ctrl & 1) != 0 { c.gpio_dir & 0xF } else { 0 }
+    } else if reg == 2 {
+        c.gpio_ctrl & 1
+    } else { 0 }
+}
+
+pub fn cart_gpio_write(mut c: Cart, reg_in: u32, v: u16) {
+    let reg = reg_in & 3
+    if reg == 0 { c.gpio_data = v & 0xF }
+    else if reg == 1 { c.gpio_dir = v & 0xF }
+    else if reg == 2 { c.gpio_ctrl = v & 1 }
+    cart_rtc_process(mut c)
+}
+
+priv fn cart_is_gpio(addr: u32) -> bool {
+    let a = addr & 0x0FFFFFFF
+    a >= 0x080000C4 && a <= 0x080000C9
+}
+
+priv fn cart_is_save(addr: u32) -> bool {
+    (addr & 0xFE000000) == 0x0E000000
+}
+
+pub fn cart_read8(c: Cart, addr: u32) -> u8 {
+    if cart_is_gpio(addr) {
+        let low = (addr & 0xFFFF) - 0xC4
+        let reg = low >> 1
+        let v = cart_gpio_read(c, reg)
+        if (low & 1) != 0 { ((v >> 8) & 0xFF).to_u8() } else { (v & 0xFF).to_u8() }
+    } else if cart_is_save(addr) {
+        let off = addr & 0xFFFF
+        if c.kind == CART_SAVE_SRAM {
+            let idx = (addr & 0x7FFF).to_u64()
+            if idx < c.data.len() { c.data[idx] } else { 0xFF }
+        } else if c.kind == CART_SAVE_FLASH64 || c.kind == CART_SAVE_FLASH128 {
+            cart_flash_read(c, off)
+        } else { 0xFF }
+    } else if (addr & 0xFFFFFF00) == 0x0DFFFF00 && (c.kind == CART_SAVE_EEPROM512 || c.kind == CART_SAVE_EEPROM8K) {
+        1
+    } else { 0xFF }
+}
+
+pub fn cart_write8(mut c: Cart, addr: u32, v: u8) {
+    if cart_is_gpio(addr) {
+        let low = (addr & 0xFFFF) - 0xC4
+        let reg = low >> 1
+        let old = cart_gpio_peek(c, reg)
+        let nv = if (low & 1) != 0 { (old & 0xFF) | (v.to_u16() << 8) } else { (old & 0xFF00) | v.to_u16() }
+        cart_gpio_write(mut c, reg, nv)
+    } else if cart_is_save(addr) {
+        let off = addr & 0xFFFF
+        if c.kind == CART_SAVE_SRAM {
+            let idx = (addr & 0x7FFF).to_u64()
+            if idx < c.data.len() {
+                c.data[idx] = v
+                c.changed += 1
+            }
+        } else if c.kind == CART_SAVE_FLASH64 || c.kind == CART_SAVE_FLASH128 {
+            cart_flash_write(mut c, off, v)
+        }
+    }
+}
+
+pub fn cart_read16(c: Cart, addr: u32) -> u16 {
+    if cart_is_gpio(addr) {
+        let low = (addr & 0xFFFF) - 0xC4
+        let reg = low >> 1
+        if (low & 1) == 0 { cart_gpio_read(c, reg) } else {
+            let a = cart_read8(c, addr)
+            let b = cart_read8(c, addr + 1)
+            a.to_u16() | (b.to_u16() << 8)
+        }
+    } else if cart_is_save(addr) {
+        let b = cart_read8(c, addr)
+        b.to_u16() * 0x0101
+    } else {
+        let b = cart_read8(c, addr)
+        b.to_u16()
+    }
+}
+
+pub fn cart_read32(c: Cart, addr: u32) -> u32 {
+    if cart_is_gpio(addr) {
+        let lo = cart_read16(c, addr)
+        let hi = cart_read16(c, addr + 2)
+        lo.to_u32() | (hi.to_u32() << 16)
+    } else if cart_is_save(addr) {
+        let b = cart_read8(c, addr)
+        b.to_u32() * 0x01010101
+    } else {
+        cart_read8(c, addr).to_u32()
+    }
+}
+
+pub fn cart_write16(mut c: Cart, addr: u32, v: u16) {
+    if cart_is_gpio(addr) {
+        let low = (addr & 0xFFFF) - 0xC4
+        let reg = low >> 1
+        if (low & 1) == 0 { cart_gpio_write(mut c, reg, v) } else { cart_write8(mut c, addr, (v & 0xFF).to_u8()) }
+    } else {
+        let sh = (addr & 1) * 8
+        cart_write8(mut c, addr, ((v.to_u32() >> sh) & 0xFF).to_u8())
+    }
+}
+
+pub fn cart_write32(mut c: Cart, addr: u32, v: u32) {
+    if cart_is_gpio(addr) {
+        cart_write16(mut c, addr, (v & 0xFFFF).to_u16())
+        cart_write16(mut c, addr + 2, (v >> 16).to_u16())
+    } else {
+        let sh = (addr & 3) * 8
+        cart_write8(mut c, addr, ((v >> sh) & 0xFF).to_u8())
+    }
+}

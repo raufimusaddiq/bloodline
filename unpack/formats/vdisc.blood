@@ -1,0 +1,85 @@
+/// What the page sees of any container: files with a size that can be read at any offset,
+/// and a cue sheet laying tracks over them.
+namespace unpack
+
+pub const SECTOR: u64 = 2352
+/// No PSX disc image is larger.
+pub const DISC_MAX: u64 = 943_718_400
+
+/// Where a virtual file's bytes come from.
+@derive(Copy)
+pub enum Body {
+    /// Bytes of an input, as they are.
+    Raw { file: u32, start: u64 }
+    /// 2352 byte sectors stored every 2448 bytes, the subchannel between them.
+    Stride { file: u32, start: u64 }
+    /// Frames of a CHD from `first`, each giving its leading `sector` bytes.
+    Chd { first: u64, sector: u64, swap: bool }
+    Pbp
+    Ecm { which: u64 }
+    /// A .toc track, put together from stretches.
+    Toc { which: u64 }
+}
+
+pub struct VFile {
+    pub name: str
+    pub size: u64
+    pub body: Body
+}
+
+/// One track of the cue sheet, each in its file from its start.
+pub struct Track {
+    pub file: u64
+    pub mode: str
+    /// Silent frames before the track that no file holds.
+    pub pregap: u64
+    /// Frames of pregap at the start of the file, before index 1.
+    pub index0: Option<u64>
+    pub index1: u64
+}
+
+priv fn two(mut s: str, v: u64) {
+    if v < 10 { s.push("0") }
+    std.text.push_u64(mut s, v)
+}
+
+priv fn msf(mut s: str, frames: u64) {
+    two(mut s, frames / 4500)
+    s.push(":")
+    two(mut s, (frames / 75) % 60)
+    s.push(":")
+    two(mut s, frames % 75)
+}
+
+/// The cue sheet of `tracks`, which are in disc order. Tracks of one file follow each other.
+pub fn cue_text(files: Vec<VFile>, tracks: Vec<Track>) -> str {
+    let s = ""
+    let open: u64 = files.len()
+    for n in 0..tracks.len() {
+        if tracks[n].file != open && tracks[n].file < files.len() {
+            open = tracks[n].file
+            s.push("FILE \"")
+            s.push(files[open].name)
+            s.push("\" BINARY\n")
+        }
+        s.push("  TRACK ")
+        two(mut s, n + 1)
+        s.push(" ")
+        s.push(tracks[n].mode)
+        s.push("\n")
+        if tracks[n].pregap > 0 {
+            s.push("    PREGAP ")
+            msf(mut s, tracks[n].pregap)
+            s.push("\n")
+        }
+        if tracks[n].index0 is .Some(at) {
+            s.push("    INDEX 00 ")
+            msf(mut s, at)
+            s.push("\n")
+        }
+        s.push("    INDEX 01 ")
+        msf(mut s, tracks[n].index1)
+        s.push("\n")
+    }
+    s
+}

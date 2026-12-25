@@ -1,0 +1,98 @@
+namespace psx
+
+fn ras_t_ctx() -> RasCtx {
+    RasCtx {
+        clip_x1: 0,
+        clip_y1: 0,
+        clip_x2: 1023,
+        clip_y2: 511,
+        texpage: 0,
+        texwin: 0,
+        mask_set: false,
+        mask_check: false,
+        abr: 0,
+        dither: false,
+        depth: 2,
+        clut: 0,
+        abe: false,
+        raw: false,
+        flip_x: false,
+        flip_y: false,
+    }
+}
+
+fn ras_t_v(x: i32, y: i32, c: u32) -> RasVert {
+    RasVert { x: x, y: y, c: c, u: 0, v: 0 }
+}
+
+test "raster pack5 dither and clamp" {
+    assert ras_pack5(255, 128, 7, 0, 0, false) == (31 | (16 << 5))
+    assert ras_pack5(128, 0, 255, 0, 0, true) == (15 | (31 << 10))
+    assert ras_pack5(255, 7, 0, 3, 0, true) == (31 | (1 << 5))
+}
+
+test "raster size limits" {
+    assert !ras_too_big(0, 0, 1023, 0)
+    assert ras_too_big(0, 0, 1024, 0)
+    assert !ras_too_big(0, 0, 0, 511)
+    assert ras_too_big(0, 0, 0, 512)
+    assert ras_too_big(0, 0, -1024, 0)
+    assert !ras_too_big(0, 0, -1023, 0)
+}
+
+test "raster flat triangle top-left fill rule" {
+    let g = Gpu.new()
+    let ctx = ras_t_ctx()
+    ras_tri(mut g, ctx, ras_t_v(0, 0, 0x0000ff), ras_t_v(4, 0, 0x0000ff), ras_t_v(0, 4, 0x0000ff), false, false)
+    let red: u32 = 31
+    assert g.vram[0].to_u32() == red
+    assert g.vram[3].to_u32() == red
+    assert g.vram[3 * 1024].to_u32() == red
+    assert g.vram[1 * 1024 + 2].to_u32() == red
+    assert g.vram[2 * 1024 + 2].to_u32() == 0
+    assert g.vram[1 * 1024 + 3].to_u32() == 0
+    assert g.vram[4].to_u32() == 0
+    assert g.vram[4 * 1024].to_u32() == 0
+}
+
+test "raster flat triangle ignores dither" {
+    let g = Gpu.new()
+    let ctx = ras_t_ctx()
+    let c = ras_pack5(0x80, 0x40, 0, 0, 0, false)
+    ras_tri(mut g, ctx, ras_t_v(0, 0, 0x4080), ras_t_v(4, 0, 0x4080), ras_t_v(0, 4, 0x4080), false, false)
+    assert g.vram[0].to_u32() == c
+}
+
+test "raster line ties follow hardware direction" {
+    let g = Gpu.new()
+    let ctx = ras_t_ctx()
+    ras_line(mut g, ctx, 174, 16, 0xffffff, 182, 96, 0xffffff, false)
+    assert g.vram[21 * 1024 + 174].to_u32() == 0x7fff
+    assert g.vram[21 * 1024 + 175].to_u32() == 0
+    ras_line(mut g, ctx, 200, 132, 0xffffff, 204, 133, 0xffffff, false)
+    assert g.vram[133 * 1024 + 202].to_u32() == 0x7fff
+    assert g.vram[132 * 1024 + 202].to_u32() == 0
+}
+
+test "raster rect clip mask and flip" {
+    let g = Gpu.new()
+    let ctx = ras_t_ctx()
+    ctx.clip_x1 = 2
+    ctx.clip_y1 = 3
+    ctx.clip_x2 = 5
+    ctx.clip_y2 = 4
+    ras_rect(mut g, ctx, 0, 0, 10, 10, 0x0000ff, 0, 0, false)
+    assert g.vram[3 * 1024 + 2].to_u32() == 31
+    assert g.vram[4 * 1024 + 5].to_u32() == 31
+    assert g.vram[3 * 1024 + 1].to_u32() == 0
+    assert g.vram[5 * 1024 + 2].to_u32() == 0
+    // mask check skips a protected destination
+    g.vram[3 * 1024 + 2] = 0x8000
+    ctx.mask_check = true
+    ras_rect(mut g, ctx, 2, 3, 1, 1, 0x0000ff, 0, 0, false)
+    assert g.vram[3 * 1024 + 2].to_u32() == 0x8000
+    ctx.mask_check = false
+    ctx.mask_set = true
+    ras_rect(mut g, ctx, 3, 3, 1, 1, 0x0000ff, 0, 0, false)
+    assert g.vram[3 * 1024 + 3].to_u32() == 0x801f
+}

@@ -1,0 +1,926 @@
+namespace psx
+
+priv fn cd_t_disc_data(sectors: u64) -> Disc {
+    let head: [u8; 16] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 2, 0, 2]
+    disc_from_size(2352 * sectors, head)
+}
+
+priv fn cd_t_disc_audio(sectors: u64) -> Disc {
+    let cue = "FILE \"a.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n"
+    let sz: [u64; 1] = [2352 * sectors]
+    disc_parse_cue_with_sizes(cue, sz)
+}
+
+priv fn cd_t_raw(lba: i32, mut out: [u8]) {
+    for i in 0..2352 { out[i] = 0 }
+    out[0] = 0
+    for i in 1..11 { out[i] = 255 }
+    out[11] = 0
+    let (bm, bs, bf) = disc_msf_bcd(lba)
+    out[12] = bm
+    out[13] = bs
+    out[14] = bf
+    out[15] = 2
+    out[16] = 0
+    out[17] = 0
+    out[18] = 0x08
+    out[19] = 0
+    out[20] = 0
+    out[21] = 0
+    out[22] = 0x08
+    out[23] = 0
+    let i: u64 = 0
+    while i < 2048 {
+        out[24 + i] = ((lba.to_u64() + i) % 251).to_u8()
+        i += 1
+    }
+}
+
+priv fn cd_t_audio_raw(mut out: [u8], lval: i32, rval: i32) {
+    for i in 0..2352 { out[i] = 0 }
+    let lu = (lval & 0xffff).to_u32()
+    let ru = (rval & 0xffff).to_u32()
+    let fr: u64 = 0
+    while fr < 588 {
+        let p = fr * 4
+        out[p] = (lu & 0xff).to_u8()
+        out[p + 1] = ((lu >> 8) & 0xff).to_u8()
+        out[p + 2] = (ru & 0xff).to_u8()
+        out[p + 3] = ((ru >> 8) & 0xff).to_u8()
+        fr += 1
+    }
+    // audio tracks have no sector header; keep the raw stream at offset 0.
+}
+
+priv fn cd_t_xa_mono_const(lba: i32, file: u8, chan: u8, ci: u8, mut out: [u8]) {
+    for i in 0..2352 { out[i] = 0 }
+    out[0] = 0
+    for i in 1..11 { out[i] = 255 }
+    out[11] = 0
+    let (bm, bs, bf) = disc_msf_bcd(lba)
+    out[12] = bm
+    out[13] = bs
+    out[14] = bf
+    out[15] = 2
+    out[16] = file
+    out[17] = chan
+    out[18] = 0x64
+    out[19] = ci
+    out[20] = file
+    out[21] = chan
+    out[22] = 0x64
+    out[23] = ci
+    let g: u64 = 0
+    while g < 18 {
+        let base = 24 + g * 128
+        for k in 0..16 { out[base + k] = 0 }
+        let j: u64 = 0
+        while j < 28 {
+            out[base + 16 + j * 4] = 0x11
+            out[base + 16 + j * 4 + 1] = 0x11
+            out[base + 16 + j * 4 + 2] = 0x11
+            out[base + 16 + j * 4 + 3] = 0x11
+            j += 1
+        }
+        g += 1
+    }
+}
+
+priv fn cd_t_cmd0(mut c: Cdrom, cmd: u8) {
+    cd_write8(mut c, 0, 0)
+    cd_write8(mut c, 1, cmd)
+}
+
+priv fn cd_t_cmd1(mut c: Cdrom, cmd: u8, p0: u8) {
+    cd_write8(mut c, 0, 0)
+    cd_write8(mut c, 2, p0)
+    cd_write8(mut c, 1, cmd)
+}
+
+priv fn cd_t_cmd2(mut c: Cdrom, cmd: u8, p0: u8, p1: u8) {
+    cd_write8(mut c, 0, 0)
+    cd_write8(mut c, 2, p0)
+    cd_write8(mut c, 2, p1)
+    cd_write8(mut c, 1, cmd)
+}
+
+priv fn cd_t_cmd3(mut c: Cdrom, cmd: u8, p0: u8, p1: u8, p2: u8) {
+    cd_write8(mut c, 0, 0)
+    cd_write8(mut c, 2, p0)
+    cd_write8(mut c, 2, p1)
+    cd_write8(mut c, 2, p2)
+    cd_write8(mut c, 1, cmd)
+}
+
+priv fn cd_t_clear(mut c: Cdrom) {
+    cd_write8(mut c, 0, 1)
+    cd_write8(mut c, 3, 0x07)
+    cd_write8(mut c, 0, 0)
+}
+
+priv fn cd_t_result(mut c: Cdrom, n: u32, mut out: [u8]) {
+    let i: u32 = 0
+    while i < n && i < out.len().to_u32() {
+        out[i.to_u64()] = cd_read8(mut c, 1)
+        i += 1
+    }
+}
+
+priv fn cd_t_service_data(mut c: Cdrom) {
+    let k: u32 = 0
+    while k < 64 {
+        let w = cd_wanted(c)
+        if w < 0 { break }
+        let raw: [u8; 2352] = [0u8; 2352]
+        cd_t_raw(w, mut raw)
+        cd_supply(mut c, w, raw)
+        k += 1
+    }
+}
+
+priv fn cd_t_go(mut c: Cdrom, want: i32, max_cycles: i32, auto: bool) -> bool {
+    let spent: i32 = 0
+    while spent < max_cycles {
+        if auto { cd_t_service_data(mut c) }
+        if cd_tick(mut c, 1000) {
+            if cd_next(c) == want { return true }
+        }
+        spent += 1000
+    }
+    false
+}
+
+priv fn cd_t_signed16(v: u32) -> i32 {
+    let x = (v & 0xffff).to_i32()
+    if x >= 32768 { x - 65536 } else { x }
+}
+
+test "cd ports nop busy timing result and irq mask" {
+    let c = Cdrom.new()
+    assert (cd_read8(mut c, 0) & 0x18) == 0x18
+    assert cd_read8(mut c, 0) == 0x18
+    assert cd_read8(mut c, 3) == 0xFF
+    cd_write8(mut c, 0, 1)
+    assert (cd_read8(mut c, 3) & 0x07) == 0
+    cd_write8(mut c, 0, 0)
+    cd_t_cmd0(mut c, 0x01)
+    let h = cd_read8(mut c, 0)
+    assert (h & 0x80) != 0
+    assert (h & 0x08) != 0
+    assert !cd_tick(mut c, 40000)
+    assert cd_tick(mut c, 20000)
+    assert cd_next(c) == 3
+    assert (cd_read8(mut c, 0) & 0x20) != 0
+    assert cd_read8(mut c, 1) == 0
+    assert (cd_read8(mut c, 0) & 0x20) == 0
+    assert cd_read8(mut c, 1) == 0
+    cd_t_clear(mut c)
+    assert !cd_tick(mut c, 0)
+}
+
+test "cd setmode setfilter getparam getloc and seek ordering" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    cd_t_cmd1(mut c, 0x0e, 0x29)
+    assert cd_t_go(mut c, 3, 200000, false)
+    let r: [u8; 5] = [0u8; 5]
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    cd_t_cmd2(mut c, 0x0d, 1, 2)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x0f)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 5, mut r)
+    assert r[0] == 0x02 && r[1] == 0x29 && r[2] == 0 && r[3] == 1 && r[4] == 2
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x0e, 0x30)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x0A
+    cd_t_clear(mut c)
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x10)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x0A
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x16)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x4A
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 1000000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x0A
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x11)
+    assert cd_t_go(mut c, 3, 200000, false)
+    let p: [u8; 8] = [0u8; 8]
+    cd_t_result(mut c, 8, mut p)
+    assert p[0] == 0x01 && p[1] == 0x01
+    assert p[2] == 0x00 && p[3] == 0x00 && p[4] == 0x10
+    assert p[5] == 0x00 && p[6] == 0x02 && p[7] == 0x10
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x10)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 8, mut p)
+    assert p[0] == 0x00 && p[1] == 0x02 && p[2] == 0x10 && p[3] == 0x02
+    assert p[4] == 0 && p[5] == 0 && p[6] == 8 && p[7] == 0
+}
+
+test "cd gettn gettd getid readtoc and disc variants" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    cd_t_cmd0(mut c, 0x13)
+    assert cd_t_go(mut c, 3, 200000, false)
+    let r: [u8; 8] = [0u8; 8]
+    cd_t_result(mut c, 3, mut r)
+    assert r[0] == 0x02 && r[1] == 0x01 && r[2] == 0x01
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x14, 0x01)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 3, mut r)
+    assert r[0] == 0x02 && r[1] == 0x00 && r[2] == 0x02
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x14, 0x02)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert (r[0] & 1) != 0 && r[1] == 0x10
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x14, 0x60)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert r[1] == 0x10
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x1a)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 200000, false)
+    cd_t_result(mut c, 8, mut r)
+    assert r[0] == 0x02 && r[1] == 0x00 && r[2] == 0x20 && r[3] == 0x00
+    assert r[4] == 'S' && r[5] == 'C' && r[6] == 'E' && r[7] == 'I'
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x1e)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 40000000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    // audio disc GetID
+    let ca = Cdrom.new()
+    cd_insert(mut ca, move cd_t_disc_audio(20))
+    cd_t_cmd0(mut ca, 0x1a)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_result(mut ca, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut ca)
+    assert cd_t_go(mut ca, 5, 200000, false)
+    cd_t_result(mut ca, 8, mut r)
+    assert r[0] == 0x0A && r[1] == 0x90
+    // eject -> no disc GetID
+    cd_eject(mut ca)
+    cd_t_cmd0(mut ca, 0x1a)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_result(mut ca, 1, mut r)
+    assert r[0] == 0x00
+    cd_t_clear(mut ca)
+    assert cd_t_go(mut ca, 5, 200000, false)
+    cd_t_result(mut ca, 8, mut r)
+    assert r[0] == 0x08 && r[1] == 0x40
+}
+
+test "cd read sectors dma getlocl and sequential reads" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    cd_t_cmd1(mut c, 0x0e, 0x00)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x06)
+    assert cd_t_go(mut c, 3, 200000, false)
+    let r: [u8; 8] = [0u8; 8]
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x42
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 1, 2000000, true)
+    cd_t_result(mut c, 1, mut r)
+    assert (r[0] & 0x20) != 0 && (r[0] & 0x02) != 0
+    cd_t_clear(mut c)
+    cd_write8(mut c, 0, 0)
+    cd_write8(mut c, 3, 0x80)
+    assert (cd_read8(mut c, 0) & 0x40) != 0
+    let w = cd_dma_word(mut c)
+    let expect: u32 = 150 | (151 << 8) | (152 << 16) | (153 << 24)
+    assert w == expect
+    let k: u32 = 1
+    while k < 512 {
+        cd_dma_word(mut c)
+        k += 1
+    }
+    assert (cd_read8(mut c, 0) & 0x40) == 0
+    let pad_expected: u8 = ((150u32 + 2040) % 251).to_u8()
+    assert cd_read8(mut c, 2) == pad_expected
+    // GetlocL sees newest buffered sector 150
+    cd_t_cmd0(mut c, 0x10)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 8, mut r)
+    assert r[0] == 0x00 && r[1] == 0x02 && r[2] == 0x00 && r[3] == 0x02
+    assert r[4] == 0 && r[5] == 0 && r[6] == 8 && r[7] == 0
+    cd_t_clear(mut c)
+    // Next INT1 is sector 151
+    assert cd_t_go(mut c, 1, 2000000, true)
+    cd_t_result(mut c, 1, mut r)
+    assert (r[0] & 0x20) != 0
+    cd_t_clear(mut c)
+    cd_write8(mut c, 0, 0)
+    cd_write8(mut c, 3, 0x80)
+    let w2 = cd_dma_word(mut c)
+    let expect2: u32 = 151 | (152 << 8) | (153 << 16) | (154 << 24)
+    assert w2 == expect2
+}
+
+test "cd late sector keeps waiting and resumes when supplied" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x1b)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    assert !cd_tick(mut c, 2000000)
+    assert cd_wanted(c) == 150
+    let raw: [u8; 2352] = [0u8; 2352]
+    cd_t_raw(150, mut raw)
+    cd_supply(mut c, 150, raw)
+    assert cd_tick(mut c, 1)
+    assert cd_next(c) == 1
+    let r: [u8; 1] = [0u8; 1]
+    cd_t_result(mut c, 1, mut r)
+    assert (r[0] & 0x20) != 0
+}
+
+test "cd pause stop and seek error ordering" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x06)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    let raw: [u8; 2352] = [0u8; 2352]
+    cd_t_raw(150, mut raw)
+    cd_supply(mut c, 150, raw)
+    assert cd_t_go(mut c, 1, 2000000, false)
+    let r: [u8; 8] = [0u8; 8]
+    cd_t_result(mut c, 1, mut r)
+    assert (r[0] & 0x20) != 0
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x09)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert (r[0] & 0x20) != 0
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 3000000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert (r[0] & 0x20) == 0 && (r[0] & 0x02) != 0
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x08)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert (r[0] & 0x02) != 0
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 15000000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x00
+    cd_t_clear(mut c)
+    // SeekP ordering on fresh controller
+    let c2 = Cdrom.new()
+    cd_insert(mut c2, move cd_t_disc_data(64))
+    cd_t_cmd3(mut c2, 0x02, 0x00, 0x02, 0x20)
+    assert cd_t_go(mut c2, 3, 200000, false)
+    cd_t_clear(mut c2)
+    cd_t_cmd0(mut c2, 0x16)
+    assert cd_t_go(mut c2, 3, 200000, false)
+    cd_t_result(mut c2, 1, mut r)
+    assert r[0] == 0x42
+    cd_t_clear(mut c2)
+    assert cd_t_go(mut c2, 2, 1000000, false)
+    cd_t_result(mut c2, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c2)
+    cd_t_cmd0(mut c2, 0x11)
+    assert cd_t_go(mut c2, 3, 200000, false)
+    let p: [u8; 8] = [0u8; 8]
+    cd_t_result(mut c2, 8, mut p)
+    assert p[0] == 0x01 && p[1] == 0x01
+    assert p[2] == 0x00 && p[3] == 0x00 && p[4] == 0x20
+    assert p[5] == 0x00 && p[6] == 0x02 && p[7] == 0x20
+    // SeekL on audio gives error 04 on second response
+    let ca = Cdrom.new()
+    cd_insert(mut ca, move cd_t_disc_audio(20))
+    cd_t_cmd3(mut ca, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_clear(mut ca)
+    cd_t_cmd0(mut ca, 0x15)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_result(mut ca, 1, mut r)
+    assert r[0] == 0x42
+    cd_t_clear(mut ca)
+    assert cd_t_go(mut ca, 5, 1000000, false)
+    cd_t_result(mut ca, 2, mut r)
+    assert r[0] == 0x06 && r[1] == 0x04
+    // Read on audio with CDDA off fails 40
+    let ca2 = Cdrom.new()
+    cd_insert(mut ca2, move cd_t_disc_audio(20))
+    cd_t_cmd3(mut ca2, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut ca2, 3, 200000, false)
+    cd_t_clear(mut ca2)
+    cd_t_cmd0(mut ca2, 0x06)
+    assert cd_t_go(mut ca2, 5, 200000, false)
+    cd_t_result(mut ca2, 2, mut r)
+    assert r[0] == 0x03 && r[1] == 0x40
+}
+
+test "cd xa adpcm decode filter and resample" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    cd_t_cmd1(mut c, 0x0e, 0x48)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd2(mut c, 0x0d, 1, 2)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    let xa: [u8; 2352] = [0u8; 2352]
+    cd_t_xa_mono_const(150, 1, 2, 0x00, mut xa)
+    cd_supply(mut c, 150, xa)
+    cd_t_cmd0(mut c, 0x1b)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    let steps: u32 = 0
+    while steps < 20 && (cd_read8(mut c, 0) & 0x04) == 0 {
+        cd_tick(mut c, 100000)
+        steps += 1
+    }
+    assert (cd_read8(mut c, 0) & 0x04) != 0
+    assert !cd_tick(mut c, 0)
+    let s0 = cd_audio(mut c)
+    assert cd_t_signed16(s0) == 4096
+    assert cd_t_signed16(s0 >> 16) == 4096
+    let n: u32 = 0
+    while n < 5200 {
+        cd_audio(mut c)
+        n += 1
+    }
+    assert (cd_read8(mut c, 0) & 0x04) == 0
+    // Filter mismatch: XA sector with file 1 chan 2 is ignored for filter 9/9
+    let c2 = Cdrom.new()
+    cd_insert(mut c2, move cd_t_disc_data(64))
+    cd_t_cmd1(mut c2, 0x0e, 0x48)
+    assert cd_t_go(mut c2, 3, 200000, false)
+    cd_t_clear(mut c2)
+    cd_t_cmd2(mut c2, 0x0d, 9, 9)
+    assert cd_t_go(mut c2, 3, 200000, false)
+    cd_t_clear(mut c2)
+    cd_t_cmd3(mut c2, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut c2, 3, 200000, false)
+    cd_t_clear(mut c2)
+    cd_supply(mut c2, 150, xa)
+    cd_t_cmd0(mut c2, 0x1b)
+    assert cd_t_go(mut c2, 3, 200000, false)
+    cd_t_clear(mut c2)
+    cd_tick(mut c2, 1500000)
+    assert (cd_read8(mut c2, 0) & 0x04) == 0
+    assert !cd_tick(mut c2, 0)
+}
+
+test "cd cdda play volume matrix mute and autopause" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_audio(8))
+    let au: [u8; 2352] = [0u8; 2352]
+    cd_t_audio_raw(mut au, 1000, -1000)
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x03)
+    assert cd_t_go(mut c, 3, 200000, false)
+    let r: [u8; 8] = [0u8; 8]
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x42
+    cd_t_clear(mut c)
+    cd_supply(mut c, 150, au)
+    cd_tick(mut c, 300000)
+    let s1 = cd_audio(mut c)
+    assert cd_t_signed16(s1) == 1000
+    assert cd_t_signed16(s1 >> 16) == -1000
+    // Swap channels via ATV registers and CHNGATV.
+    cd_write8(mut c, 0, 2)
+    cd_write8(mut c, 2, 0)
+    cd_write8(mut c, 3, 0x80)
+    cd_write8(mut c, 0, 3)
+    cd_write8(mut c, 1, 0)
+    cd_write8(mut c, 2, 0x80)
+    cd_write8(mut c, 3, 0x20)
+    cd_write8(mut c, 0, 0)
+    let s2 = cd_audio(mut c)
+    assert cd_t_signed16(s2) == -1000
+    assert cd_t_signed16(s2 >> 16) == 1000
+    cd_t_cmd0(mut c, 0x0b)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    let s3 = cd_audio(mut c)
+    assert s3 == 0
+    cd_t_cmd0(mut c, 0x0c)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    let s4 = cd_audio(mut c)
+    assert cd_t_signed16(s4) == -1000
+    // Autopause at track end (2 audio sectors)
+    let ca = Cdrom.new()
+    cd_insert(mut ca, move cd_t_disc_audio(2))
+    cd_t_cmd1(mut ca, 0x0e, 0x02)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_clear(mut ca)
+    cd_t_cmd3(mut ca, 0x02, 0x00, 0x02, 0x00)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_clear(mut ca)
+    cd_supply(mut ca, 150, au)
+    cd_supply(mut ca, 151, au)
+    cd_t_cmd0(mut ca, 0x03)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_clear(mut ca)
+    assert cd_t_go(mut ca, 4, 3000000, false)
+    cd_t_result(mut ca, 1, mut r)
+    assert (r[0] & 0x80) == 0 && (r[0] & 0x02) != 0
+}
+
+test "cd test command and parameter errors" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    cd_t_cmd1(mut c, 0x19, 0x20)
+    assert cd_t_go(mut c, 3, 200000, false)
+    let r: [u8; 16] = [0u8; 16]
+    cd_t_result(mut c, 4, mut r)
+    assert r[0] == 0x97 && r[1] == 0x01 && r[2] == 0x10 && r[3] == 0xC2
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x19, 0x21)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x01
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x19, 0x22)
+    assert cd_t_go(mut c, 3, 200000, false)
+    let st: [u8] = "for Japan"
+    cd_t_result(mut c, st.len().to_u32(), mut r)
+    for i in 0..st.len() { assert r[i] == st[i] }
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x19, 0x23)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 'C'
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x19, 0x05)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert r[0] == 1 && r[1] == 1
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x19, 0x26)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert r[1] == 0x10
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x01, 0x55)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert r[1] == 0x20
+    cd_t_clear(mut c)
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x60, 0x00)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert r[1] == 0x10
+    cd_t_clear(mut c)
+    // Unsupported command 0x60 returns invalid command 0x40
+    cd_t_cmd0(mut c, 0x60)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert (r[0] & 1) != 0 && r[1] == 0x40
+}
+
+
+priv fn cd_t_disc_audio2() -> Disc {
+    let cue = "FILE \"t1.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nFILE \"t2.bin\" BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n"
+    let sz: [u64; 2] = [2352 * 4, 2352 * 5]
+    disc_parse_cue_with_sizes(cue, sz)
+}
+
+test "cd init motor session reset play track and forward backward" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    let r: [u8; 8] = [0u8; 8]
+    cd_t_cmd0(mut c, 0x07)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert (r[0] & 1) != 0 && r[1] == 0x20
+    cd_t_clear(mut c)
+    // Init first response is late (~80k cycles)
+    cd_t_cmd0(mut c, 0x0a)
+    assert !cd_tick(mut c, 75000)
+    assert cd_tick(mut c, 5000)
+    assert cd_next(c) == 3
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 600000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x0f)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 5, mut r)
+    assert r[0] == 0x02 && r[1] == 0x20 && r[2] == 0 && r[3] == 0 && r[4] == 0
+    cd_t_clear(mut c)
+    // Stop, then MotorOn works and its second response follows
+    cd_t_cmd0(mut c, 0x08)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 15000000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x00
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x07)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 600000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    // SetSession 0 error, 1 ok, 2 seek error
+    cd_t_cmd1(mut c, 0x12, 0x00)
+    assert cd_t_go(mut c, 5, 200000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert r[1] == 0x10
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x12, 0x01)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 600000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    cd_t_cmd1(mut c, 0x12, 0x02)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 5, 600000, false)
+    cd_t_result(mut c, 2, mut r)
+    assert r[0] == 0x06 && r[1] == 0x40
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x1c)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x02
+    cd_t_clear(mut c)
+    // Play track 2 on a two-track audio disc
+    let ca = Cdrom.new()
+    cd_insert(mut ca, move cd_t_disc_audio2())
+    cd_t_cmd1(mut ca, 0x03, 0x02)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_result(mut ca, 1, mut r)
+    assert r[0] == 0x42
+    cd_t_clear(mut ca)
+    cd_tick(mut ca, 400000)
+    cd_t_cmd0(mut ca, 0x11)
+    assert cd_t_go(mut ca, 3, 200000, false)
+    cd_t_result(mut ca, 8, mut r)
+    assert r[0] == 0x02 && r[1] == 0x01
+    assert r[5] == 0x00 && r[6] == 0x02 && r[7] == 0x04
+    // Forward/Backward need play state, then jump the position
+    let cb = Cdrom.new()
+    cd_insert(mut cb, move cd_t_disc_audio(40))
+    cd_t_cmd0(mut cb, 0x04)
+    assert cd_t_go(mut cb, 5, 200000, false)
+    cd_t_clear(mut cb)
+    let au: [u8; 2352] = [0u8; 2352]
+    cd_t_audio_raw(mut au, 500, -500)
+    for lba in 150..190 {
+        cd_supply(mut cb, lba.to_i32(), au)
+    }
+    cd_t_cmd0(mut cb, 0x03)
+    assert cd_t_go(mut cb, 3, 200000, false)
+    cd_t_clear(mut cb)
+    cd_tick(mut cb, 400000)
+    cd_t_cmd0(mut cb, 0x04)
+    assert cd_t_go(mut cb, 3, 200000, false)
+    cd_t_result(mut cb, 1, mut r)
+    assert r[0] == 0x82
+    cd_t_clear(mut cb)
+    cd_tick(mut cb, 1000)
+    cd_t_cmd0(mut cb, 0x11)
+    assert cd_t_go(mut cb, 3, 200000, false)
+    cd_t_result(mut cb, 8, mut r)
+    let fwd_lba = disc_lba_from_bcd(r[5], r[6], r[7])
+    assert fwd_lba > 155
+    cd_t_clear(mut cb)
+    cd_t_cmd0(mut cb, 0x05)
+    assert cd_t_go(mut cb, 3, 200000, false)
+    cd_t_result(mut cb, 1, mut r)
+    assert r[0] == 0x82
+    cd_t_clear(mut cb)
+    cd_tick(mut cb, 1000)
+    cd_t_cmd0(mut cb, 0x11)
+    assert cd_t_go(mut cb, 3, 200000, false)
+    cd_t_result(mut cb, 8, mut r)
+    let back_lba = disc_lba_from_bcd(r[5], r[6], r[7])
+    assert back_lba < fwd_lba
+}
+
+test "cd play report interrupts" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_audio(40))
+    cd_t_cmd1(mut c, 0x0e, 0x04)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    let au: [u8; 2352] = [0u8; 2352]
+    cd_t_audio_raw(mut au, 500, -500)
+    for lba in 150..190 {
+        cd_supply(mut c, lba.to_i32(), au)
+    }
+    cd_t_cmd0(mut c, 0x03)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 1, 6000000, false)
+    let r: [u8; 8] = [0u8; 8]
+    cd_t_result(mut c, 8, mut r)
+    assert (r[0] & 0x80) != 0 && (r[0] & 0x02) != 0
+    assert r[1] == 0x01 && r[2] == 0x01
+    assert r[3] == 0x00 && r[4] == 0x80 && r[5] == 0x10
+}
+
+
+
+pub fn bench_cd_nop_cmd(mut b: std.perf.Bencher) -> u64 {
+    let c = Cdrom.new()
+    let n: u64 = 0
+    while b.step() {
+        cd_t_cmd0(mut c, 0x01)
+        cd_tick(mut c, 50000)
+        cd_read8(mut c, 1)
+        cd_t_clear(mut c)
+        n += 1
+    }
+    n
+}
+
+pub fn bench_cd_read_dma(mut b: std.perf.Bencher) -> u64 {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(100000))
+    cd_t_cmd1(mut c, 0x0e, 0x00)
+    cd_tick(mut c, 50000)
+    cd_t_clear(mut c)
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x00)
+    cd_tick(mut c, 50000)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x06)
+    cd_tick(mut c, 50000)
+    cd_t_clear(mut c)
+    cd_t_service_data(mut c)
+    cd_tick(mut c, 800000)
+    cd_t_clear(mut c)
+    let raw: [u8; 2352] = [0u8; 2352]
+    let next: i32 = 151
+    let n: u64 = 0
+    while b.step() {
+        cd_t_raw(next, mut raw)
+        cd_supply(mut c, next, raw)
+        next += 1
+        if next >= 100000 { next = 150 + 48 }
+        cd_tick(mut c, 451584)
+        cd_t_clear(mut c)
+        cd_write8(mut c, 0, 0)
+        cd_write8(mut c, 3, 0x80)
+        let k: u32 = 0
+        while k < 512 {
+            cd_dma_word(mut c)
+            k += 1
+        }
+        n += 1
+    }
+    n
+}
+
+pub fn bench_cd_audio_sample(mut b: std.perf.Bencher) -> u64 {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_audio(48))
+    let au: [u8; 2352] = [0u8; 2352]
+    cd_t_audio_raw(mut au, 1000, -1000)
+    let lba: i32 = 150
+    while lba < 198 {
+        cd_supply(mut c, lba, au)
+        lba += 1
+    }
+    cd_t_cmd0(mut c, 0x03)
+    cd_tick(mut c, 50000)
+    cd_t_clear(mut c)
+    cd_tick(mut c, 400000)
+    let n: u64 = 0
+    while b.step() {
+        let s = cd_audio(mut c)
+        if s == 0 { cd_tick(mut c, 768) }
+        n += 1
+    }
+    n
+}
+
+
+
+@budget(max_heap_allocs: 0)
+priv fn cd_t_noalloc_run(mut c: Cdrom) -> u32 {
+    let acc: u32 = 0
+    let i: u32 = 0
+    while i < 20 {
+        cd_t_cmd0(mut c, 0x01)
+        cd_tick(mut c, 50000)
+        acc += cd_read8(mut c, 1).to_u32()
+        cd_t_clear(mut c)
+        acc += cd_audio(mut c)
+        i += 1
+    }
+    acc
+}
+
+test "cd running paths allocate zero heap" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(8))
+    let r = cd_t_noalloc_run(mut c)
+    assert r == 40
+}
+
+
+/// Seeks to 00:02:20 (sector 170) and returns what GetlocP then says.
+priv fn cd_t_locp_at_170(mut c: Cdrom) -> [u8; 8] {
+    let r: [u8; 8] = [0u8; 8]
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x20)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x15)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 2, 100000000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x11)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_result(mut c, 8, mut r)
+    cd_t_clear(mut c)
+    r
+}
+
+priv fn cd_t_sbi() -> Vec<u8> {
+    // Two sectors, 00:02:20 and 00:02:19, the first kind with its ten bytes, the second with three.
+    let d: Vec<u8> = []
+    for b in b"SBI\0" { d.push(b) }
+    for b in [0x00u8, 0x02, 0x20, 1, 0x41, 1, 1, 0, 0, 0, 0, 0, 2, 0] { d.push(b) }
+    for b in [0x00u8, 0x02, 0x19, 3, 0, 2, 0] { d.push(b) }
+    d
+}
+
+test "getlocp holds the last good sector over the ones a sbi lists" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    let plain = cd_t_locp_at_170(mut c)
+    assert plain[5] == 0x00 && plain[6] == 0x02 && plain[7] == 0x20
+    assert cd_load_sbi(mut c, cd_t_sbi())
+    let held = cd_t_locp_at_170(mut c)
+    assert held[5] == 0x00 && held[6] == 0x02 && held[7] == 0x18
+    assert held[4] == 0x18
+}
+
+test "a damaged sbi is refused and changes nothing" {
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(64))
+    let good = cd_t_sbi()
+    for n in 5..good.len() {
+        if n == 18 { continue }
+        assert !cd_load_sbi(mut c, good[0..n])
+    }
+    assert !cd_load_sbi(mut c, b"SBX\0")
+    let bad = cd_t_sbi()
+    bad[7] = 9
+    assert !cd_load_sbi(mut c, bad)
+    let kept = cd_t_locp_at_170(mut c)
+    assert kept[7] == 0x20
+}

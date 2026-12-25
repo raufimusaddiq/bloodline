@@ -1,0 +1,418 @@
+namespace psx
+
+// Memory sizes in 32-bit words (little-endian storage).
+pub const BUS_RAM_WORDS: u64 = 524_288
+pub const BUS_SCRATCH_WORDS: u64 = 256
+pub const BUS_BIOS_WORDS: u64 = 131_072
+pub const BUS_IO_WORDS: u64 = 1024
+pub const BUS_TTY_CAP: u64 = 65_536
+
+const BUS_FAULT_NONE: u32 = 0
+const BUS_FAULT_ADEL: u32 = 4
+const BUS_FAULT_ADES: u32 = 5
+const BUS_FAULT_IBE: u32 = 6
+const BUS_FAULT_DBE: u32 = 7
+
+// Region helpers. Physical view ignores the 3 segment bits (KUSEG/KSEG0/KSEG1).
+@overflow(wrap)
+@inline
+priv fn bus_paddr(addr: u32) -> u32 {
+    addr & 0x1FFF_FFFF
+}
+
+@inline
+priv fn bus_is_kseg2(addr: u32) -> bool {
+    (addr & 0xC000_0000) == 0xC000_0000
+}
+
+@inline
+priv fn bus_is_kseg1(addr: u32) -> bool {
+    (addr & 0xE000_0000) == 0xA000_0000
+}
+
+@inline
+priv fn bus_user_mode(m: Machine) -> bool {
+    (m.cpu.sr & 2) != 0
+}
+
+@inline
+priv fn bus_fault_name(mut m: Machine, kind: u32, addr: u32) {
+    // Address errors also latch BadVaddr.
+    if kind == BUS_FAULT_ADEL || kind == BUS_FAULT_ADES {
+        m.cpu.bad_vaddr = addr
+    }
+    m.bus_error = kind
+}
+
+@overflow(wrap)
+@inline
+priv fn bus_sext16(imm: u32) -> u32 {
+    if (imm & 0x8000) != 0 { imm | 0xFFFF_0000 } else { imm & 0xFFFF }
+}
+
+@overflow(wrap)
+@inline
+priv fn bus_ram_addr(addr: u32) -> u64 {
+    ((addr & 0x001F_FFFF) >> 2).to_u64()
+}
+
+@inline
+priv fn bus_in_ram(p: u32) -> bool {
+    p < 0x0080_0000
+}
+
+@inline
+priv fn bus_in_io(p: u32) -> bool {
+    p >= 0x1F80_1000 && p < 0x1F80_2000
+}
+
+@inline
+priv fn bus_in_dev8(p: u32) -> bool {
+    p >= 0x1F80_2000 && p < 0x1F80_4000
+}
+
+@inline
+priv fn bus_in_dev1(p: u32) -> bool {
+    p >= 0x1FA0_0000 && p < 0x1FC0_0000
+}
+
+@inline
+priv fn bus_in_bios(p: u32) -> bool {
+    p >= 0x1FC0_0000 && p < 0x1FC8_0000
+}
+
+// Extra CPU cycles for a load, from the access times hardware shows.
+pub fn bus_load_wait(addr: u32, size: u32) -> u64 {
+    let p = addr & 0x1FFF_FFFF
+    if p < 0x0080_0000 { return 4 }
+    let w: u64 = if size == 4 { 2 } else if size == 2 { 1 } else { 0 }
+    if p >= 0x1FC0_0000 { return if w == 2 { 23 } else if w == 1 { 12 } else { 6 } }
+    if p >= 0x1F80_0000 && p < 0x1F80_0400 { return 0 }
+    if p >= 0x1F80_1C00 && p < 0x1F80_2000 { return if w == 2 { 37 } else { 16 } }
+    if p >= 0x1F80_1800 && p < 0x1F80_1804 { return if w == 2 { 24 } else if w == 1 { 12 } else { 6 } }
+    if p < 0x1F80_0000 { return if w == 2 { 24 } else if w == 1 { 12 } else { 6 } }
+    2
+}
+
+// Hardware registers. Addresses passed here are physical (0x1F80xxxx).
+pub fn bus_io_read8(mut m: Machine, addr: u32) -> u32 {
+    mach_io_read(mut m, addr, 1) & 0xFF
+}
+
+pub fn bus_io_read16(mut m: Machine, addr: u32) -> u32 {
+    mach_io_read(mut m, addr, 2) & 0xFFFF
+}
+
+pub fn bus_io_read32(mut m: Machine, addr: u32) -> u32 {
+    mach_io_read(mut m, addr, 4)
+}
+
+pub fn bus_io_write8(mut m: Machine, addr: u32, val: u32) {
+    mach_io_write(mut m, addr, val, 1)
+}
+
+pub fn bus_io_write16(mut m: Machine, addr: u32, val: u32) {
+    mach_io_write(mut m, addr, val, 2)
+}
+
+pub fn bus_io_write32(mut m: Machine, addr: u32, val: u32) {
+    mach_io_write(mut m, addr, val, 4)
+}
+
+// Cache-control register FFFE0130h and the isolated i-cache model.
+@inline
+priv fn bus_cache_enabled(m: Machine) -> bool {
+    (m.cpu.sr & 0x0001_0000) != 0
+}
+
+@inline
+priv fn bus_cache_tag_mode(m: Machine) -> bool {
+    (m.bcc & 4) != 0
+}
+
+priv fn bus_cache_read(mut m: Machine, addr: u32, width: u32, shift: u32) -> u32 {
+    let idx = ((addr >> 2) & 0x3FF).to_u64()
+    let w = m.icache_data[idx]
+    if bus_cache_tag_mode(m) {
+        let t = m.icache_tags[((addr >> 4) & 0xFF).to_u64()]
+        let hit: u32 = if (t & 0xFFFF_F000) == (addr & 0xFFFF_F000) { 0x10 } else { 0 }
+        let tv = (t & 0xF) | hit
+        if width == 32 { return tv | (w & 0xFFFF_FFE0) }
+        let sh = (addr & 3) * 8
+        return (tv >> sh) & (if width == 8 { 0xFF } else { 0xFFFF })
+    }
+    if width == 32 { return w }
+    (w >> shift) & (if width == 8 { 0xFF } else { 0xFFFF })
+}
+
+priv fn bus_cache_write(mut m: Machine, addr: u32, val: u32, width: u32) {
+    if bus_cache_tag_mode(m) {
+        if width == 32 {
+            let ti = ((addr >> 4) & 0xFF).to_u64()
+            m.icache_tags[ti] = (val & 0xF) | (addr & 0xFFFF_F000)
+        }
+        return
+    }
+    let idx = ((addr >> 2) & 0x3FF).to_u64()
+    if width == 32 {
+        m.icache_data[idx] = val
+        return
+    }
+    let sh = (addr & 3) * 8
+    let mask: u32 = if width == 8 { 0xFF } else { 0xFFFF }
+    let old = m.icache_data[idx]
+    let msk = mask << sh
+    m.icache_data[idx] = (old & ~msk) | ((val & mask) << sh)
+}
+
+// ---- byte reads ----
+pub fn bus_read8(mut m: Machine, addr: u32) -> u32 {
+    m.bus_error = 0
+    if bus_user_mode(m) && addr >= 0x8000_0000 {
+        bus_fault_name(mut m, BUS_FAULT_ADEL, addr)
+        return 0
+    }
+    if bus_is_kseg2(addr) {
+        return 0
+    }
+    let p = bus_paddr(addr)
+    if bus_cache_enabled(m) {
+        return bus_cache_read(mut m, addr, 8, (addr & 3) * 8)
+    }
+    if bus_in_ram(p) {
+        let w = m.ram[bus_ram_addr(addr)]
+        return (w >> ((addr & 3) * 8)) & 0xFF
+    }
+    if p >= 0x1F80_0000 && p < 0x1F80_0400 && !bus_is_kseg1(addr) {
+        let idx = ((p - 0x1F80_0000) >> 2).to_u64()
+        let w = m.scratchpad[idx]
+        return (w >> ((addr & 3) * 8)) & 0xFF
+    }
+    if bus_in_dev8(p) { return 0xFF }
+    if p >= 0x1F00_0000 && p < 0x1F80_0000 { return 0xFF }
+    if bus_in_io(p) { return bus_io_read8(mut m, p) }
+    if bus_in_bios(p) {
+        let idx = ((p - 0x1FC0_0000) >> 2).to_u64()
+        let w = m.bios[idx]
+        return (w >> ((addr & 3) * 8)) & 0xFF
+    }
+    if (addr & 0xFFFF_FF00) == 0xFFFE_0100 {
+        if (addr & 0xFF) == 0x30 {
+            let sh = (addr & 3) * 8
+            return (m.bcc >> sh) & 0xFF
+        }
+    }
+    bus_fault_name(mut m, BUS_FAULT_DBE, addr)
+    0
+}
+
+pub fn bus_read16(mut m: Machine, addr: u32) -> u32 {
+    m.bus_error = 0
+    if bus_user_mode(m) && addr >= 0x8000_0000 {
+        bus_fault_name(mut m, BUS_FAULT_ADEL, addr)
+        return 0
+    }
+    if bus_is_kseg2(addr) { return 0 }
+    let p = bus_paddr(addr)
+    if bus_cache_enabled(m) {
+        return bus_cache_read(mut m, addr, 16, (addr & 2) * 8)
+    }
+    if bus_in_ram(p) {
+        let w = m.ram[bus_ram_addr(addr)]
+        return (w >> ((addr & 2) * 8)) & 0xFFFF
+    }
+    if p >= 0x1F80_0000 && p < 0x1F80_0400 && !bus_is_kseg1(addr) {
+        let idx = ((p - 0x1F80_0000) >> 2).to_u64()
+        let w = m.scratchpad[idx]
+        return (w >> ((addr & 2) * 8)) & 0xFFFF
+    }
+    if bus_in_dev8(p) { return 0xFFFF }
+    if p >= 0x1F00_0000 && p < 0x1F80_0000 { return 0xFFFF }
+    if bus_in_io(p) { return bus_io_read16(mut m, p) }
+    if bus_in_bios(p) {
+        let idx = ((p - 0x1FC0_0000) >> 2).to_u64()
+        let w = m.bios[idx]
+        return (w >> ((addr & 2) * 8)) & 0xFFFF
+    }
+    if (addr & 0xFFFF_FF00) == 0xFFFE_0100 {
+        if (addr & 0xFF) == 0x30 {
+            let sh = (addr & 2) * 8
+            return (m.bcc >> sh) & 0xFFFF
+        }
+    }
+    bus_fault_name(mut m, BUS_FAULT_DBE, addr)
+    0
+}
+
+pub fn bus_read32(mut m: Machine, addr: u32) -> u32 {
+    m.bus_error = 0
+    if bus_user_mode(m) && addr >= 0x8000_0000 {
+        bus_fault_name(mut m, BUS_FAULT_ADEL, addr)
+        return 0
+    }
+    if bus_is_kseg2(addr) {
+        if addr == 0xFFFE_0130 { return m.bcc }
+        return 0
+    }
+    let p = bus_paddr(addr)
+    if bus_cache_enabled(m) {
+        return bus_cache_read(mut m, addr, 32, 0)
+    }
+    if bus_in_ram(p) { return m.ram[bus_ram_addr(addr)] }
+    if p >= 0x1F80_0000 && p < 0x1F80_0400 && !bus_is_kseg1(addr) {
+        return m.scratchpad[((p - 0x1F80_0000) >> 2).to_u64()]
+    }
+    if bus_in_dev8(p) { return 0xFFFF_FFFF }
+    if p >= 0x1F00_0000 && p < 0x1F80_0000 { return 0xFFFF_FFFF }
+    if bus_in_io(p) { return bus_io_read32(mut m, p) }
+    if bus_in_bios(p) {
+        return m.bios[((p - 0x1FC0_0000) >> 2).to_u64()]
+    }
+    if bus_in_dev1(p) { return 0 }
+    bus_fault_name(mut m, BUS_FAULT_DBE, addr)
+    0
+}
+
+// ---- byte writes ----
+pub fn bus_write8(mut m: Machine, addr: u32, val: u32) {
+    m.bus_error = 0
+    if bus_user_mode(m) && addr >= 0x8000_0000 {
+        bus_fault_name(mut m, BUS_FAULT_ADES, addr)
+        return
+    }
+    if bus_is_kseg2(addr) {
+        if addr >= 0xFFFE_0130 && addr < 0xFFFE_0134 {
+            let sh = (addr & 3) * 8
+            let mask = 0xFF << sh
+            m.bcc = (m.bcc & ~mask) | ((val & 0xFF) << sh)
+        }
+        return
+    }
+    let p = bus_paddr(addr)
+    if bus_cache_enabled(m) {
+        bus_cache_write(mut m, addr, val, 8)
+        return
+    }
+    if bus_in_ram(p) {
+        let idx = bus_ram_addr(addr)
+        let sh = (addr & 3) * 8
+        let mask = 0xFF << sh
+        m.ram[idx] = (m.ram[idx] & ~mask) | ((val & 0xFF) << sh)
+        return
+    }
+    if p >= 0x1F80_0000 && p < 0x1F80_0400 && !bus_is_kseg1(addr) {
+        let idx = ((p - 0x1F80_0000) >> 2).to_u64()
+        let sh = (addr & 3) * 8
+        let mask = 0xFF << sh
+        m.scratchpad[idx] = (m.scratchpad[idx] & ~mask) | ((val & 0xFF) << sh)
+        return
+    }
+    if bus_in_io(p) {
+        bus_io_write8(mut m, p, val)
+        return
+    }
+    if bus_in_bios(p) || (p >= 0x1F00_0000 && p < 0x1F80_0000) { return }
+    if bus_in_dev1(p) || bus_in_dev8(p) { return }
+    bus_fault_name(mut m, BUS_FAULT_DBE, addr)
+}
+
+pub fn bus_write16(mut m: Machine, addr: u32, val: u32) {
+    m.bus_error = 0
+    if bus_user_mode(m) && addr >= 0x8000_0000 {
+        bus_fault_name(mut m, BUS_FAULT_ADES, addr)
+        return
+    }
+    if bus_is_kseg2(addr) {
+        if addr >= 0xFFFE_0130 && addr < 0xFFFE_0134 {
+            let sh = (addr & 2) * 8
+            let mask = 0xFFFF << sh
+            m.bcc = (m.bcc & ~mask) | ((val & 0xFFFF) << sh)
+        }
+        return
+    }
+    let p = bus_paddr(addr)
+    if bus_cache_enabled(m) {
+        bus_cache_write(mut m, addr, val, 16)
+        return
+    }
+    if bus_in_ram(p) {
+        let idx = bus_ram_addr(addr)
+        let sh = (addr & 2) * 8
+        let mask = 0xFFFF << sh
+        m.ram[idx] = (m.ram[idx] & ~mask) | ((val & 0xFFFF) << sh)
+        return
+    }
+    if p >= 0x1F80_0000 && p < 0x1F80_0400 && !bus_is_kseg1(addr) {
+        let idx = ((p - 0x1F80_0000) >> 2).to_u64()
+        let sh = (addr & 2) * 8
+        let mask = 0xFFFF << sh
+        m.scratchpad[idx] = (m.scratchpad[idx] & ~mask) | ((val & 0xFFFF) << sh)
+        return
+    }
+    if bus_in_io(p) {
+        bus_io_write16(mut m, p, val)
+        return
+    }
+    if bus_in_bios(p) || (p >= 0x1F00_0000 && p < 0x1F80_0000) { return }
+    if bus_in_dev1(p) || bus_in_dev8(p) { return }
+    bus_fault_name(mut m, BUS_FAULT_DBE, addr)
+}
+
+pub fn bus_write32(mut m: Machine, addr: u32, val: u32) {
+    m.bus_error = 0
+    if bus_user_mode(m) && addr >= 0x8000_0000 {
+        bus_fault_name(mut m, BUS_FAULT_ADES, addr)
+        return
+    }
+    if bus_is_kseg2(addr) {
+        if addr == 0xFFFE_0130 { m.bcc = val }
+        return
+    }
+    let p = bus_paddr(addr)
+    if bus_cache_enabled(m) {
+        bus_cache_write(mut m, addr, val, 32)
+        return
+    }
+    if bus_in_ram(p) {
+        m.ram[bus_ram_addr(addr)] = val
+        return
+    }
+    if p >= 0x1F80_0000 && p < 0x1F80_0400 && !bus_is_kseg1(addr) {
+        m.scratchpad[((p - 0x1F80_0000) >> 2).to_u64()] = val
+        return
+    }
+    if bus_in_io(p) {
+        bus_io_write32(mut m, p, val)
+        return
+    }
+    if bus_in_bios(p) || (p >= 0x1F00_0000 && p < 0x1F80_0000) { return }
+    if bus_in_dev1(p) || bus_in_dev8(p) { return }
+    bus_fault_name(mut m, BUS_FAULT_DBE, addr)
+}
+
+// Instruction fetch: RAM, BIOS and I/O are fetchable; scratchpad is a bus error.
+pub fn bus_fetch32(mut m: Machine, addr: u32) -> u32 {
+    m.bus_error = 0
+    if (addr & 3) != 0 {
+        bus_fault_name(mut m, BUS_FAULT_ADEL, addr)
+        return 0
+    }
+    if bus_user_mode(m) && addr >= 0x8000_0000 {
+        bus_fault_name(mut m, BUS_FAULT_ADEL, addr)
+        return 0
+    }
+    if bus_is_kseg2(addr) {
+        bus_fault_name(mut m, BUS_FAULT_IBE, addr)
+        return 0
+    }
+    let p = bus_paddr(addr)
+    if bus_in_ram(p) {
+        return m.ram[bus_ram_addr(addr)]
+    }
+    if bus_in_bios(p) {
+        return m.bios[((p - 0x1FC0_0000) >> 2).to_u64()]
+    }
+    if bus_in_io(p) { return bus_io_read32(mut m, p) }
+    bus_fault_name(mut m, BUS_FAULT_IBE, addr)
+    0
+}

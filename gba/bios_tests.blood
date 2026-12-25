@@ -1,0 +1,231 @@
+namespace gba
+
+priv fn bios_test_run(mut m: Machine, words: [u32]) -> bool {
+    let rom: Vec<u8> = Vec.filled(words.len() * 4, 0)
+    for i in 0..words.len() { std.bytes.store_u32_le(mut rom.items, i * 4, words[i]) }
+    cpu_load_rom(mut m, rom)
+}
+
+test "bios div and sqrt" {
+    let m = Machine.new()
+    // mov r0,#-1234 not immediate; use -1000 as 0x100..? use 100:7
+    let ok = bios_test_run(mut m, [0xE3A00064, 0xE3A01007, 0xEF060000, 0xEAFFFFFE])
+    assert ok
+    let _c = cpu_run(mut m, 100)
+    assert m.cpu.r[0] == 14
+    assert m.cpu.r[1] == 2
+    assert m.cpu.r[3] == 14
+    let m2 = Machine.new()
+    let ok2 = bios_test_run(mut m2, [0xE3A00090, 0xEF080000, 0xEAFFFFFE])
+    assert ok2
+    let _c2 = cpu_run(mut m2, 100)
+    assert m2.cpu.r[0] == 12
+}
+
+
+test "bios negative div and divarm" {
+    let m = Machine.new()
+    m.cpu.r[0] = (0 - 1234i32).to_u32()
+    m.cpu.r[1] = 10
+    bios_swi(mut m, 6)
+    assert m.cpu.r[0] == (0 - 123i32).to_u32()
+    assert m.cpu.r[1] == (0 - 4i32).to_u32()
+    assert m.cpu.r[3] == 123
+    let m2 = Machine.new()
+    m2.cpu.r[0] = 10
+    m2.cpu.r[1] = (0 - 1234i32).to_u32()
+    bios_swi(mut m2, 7)
+    assert m2.cpu.r[0] == (0 - 123i32).to_u32()
+    assert m2.cpu.r[1] == (0 - 4i32).to_u32()
+    assert m2.cpu.r[3] == 123
+}
+
+test "bios sqrt edge values" {
+    let m = Machine.new()
+    m.cpu.r[0] = 0x40000000
+    bios_swi(mut m, 8)
+    assert m.cpu.r[0] == 0x8000
+    let m2 = Machine.new()
+    m2.cpu.r[0] = 2
+    bios_swi(mut m2, 8)
+    assert m2.cpu.r[0] == 1
+}
+
+test "bios cpuset copy and fill" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x03000100, 0x11223344)
+    bus_write32(mut m, 0x03000104, 0x55667788)
+    m.cpu.r[0] = 0x03000100
+    m.cpu.r[1] = 0x03000200
+    m.cpu.r[2] = 0x04000002
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x03000200) == 0x11223344
+    assert bus_read32(m, 0x03000204) == 0x55667788
+    bus_write16(mut m, 0x03000300, 0xBEEF)
+    m.cpu.r[0] = 0x03000300
+    m.cpu.r[1] = 0x03000400
+    m.cpu.r[2] = 0x01000003
+    bios_swi(mut m, 11)
+    assert bus_read16(m, 0x03000400) == 0xBEEF
+    assert bus_read16(m, 0x03000404) == 0xBEEF
+}
+
+test "bios lz77 rle and huffman" {
+    let m = Machine.new()
+    let src: u32 = 0x03000100
+    let dst: u32 = 0x03000200
+    bus_write32(mut m, src, 0x410)
+    bus_write8(mut m, src + 4, 0)
+    bus_write8(mut m, src + 5, 0x41)
+    bus_write8(mut m, src + 6, 0x42)
+    bus_write8(mut m, src + 7, 0x43)
+    bus_write8(mut m, src + 8, 0x44)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst
+    bios_swi(mut m, 17)
+    assert bus_read32(m, dst) == 0x44434241
+    // compressed block copying a previous byte: A + 3 copies = AAAA
+    bus_write32(mut m, src, 0x410)
+    bus_write8(mut m, src + 4, 0x40)
+    bus_write8(mut m, src + 5, 0x41)
+    bus_write8(mut m, src + 6, 0x00)
+    bus_write8(mut m, src + 7, 0x00)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst + 0x10
+    bios_swi(mut m, 17)
+    assert bus_read32(m, dst + 0x10) == 0x41414141
+    // run-length: 5x 'Z' then 'Q'
+    bus_write32(mut m, src, 0x630)
+    bus_write8(mut m, src + 4, 0x82)
+    bus_write8(mut m, src + 5, 0x5A)
+    bus_write8(mut m, src + 6, 0x00)
+    bus_write8(mut m, src + 7, 0x51)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst + 0x20
+    bios_swi(mut m, 20)
+    assert bus_read32(m, dst + 0x20) == 0x5A5A5A5A
+    assert bus_read8(m, dst + 0x24) == 0x5A
+    assert bus_read8(m, dst + 0x25) == 0x51
+    // huffman: root has both data children 'A' and 'B', bits 0101 -> ABAB
+    bus_write32(mut m, src, 0x428)
+    bus_write8(mut m, src + 4, 1)
+    bus_write8(mut m, src + 5, 0xC0)
+    bus_write8(mut m, src + 6, 0x41)
+    bus_write8(mut m, src + 7, 0x42)
+    bus_write32(mut m, src + 8, 0x50000000)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst + 0x30
+    bios_swi(mut m, 19)
+    assert bus_read32(m, dst + 0x30) == 0x42414241
+}
+
+test "bios bitunpack and diff filters" {
+    let m = Machine.new()
+    let src: u32 = 0x03000100
+    let dst: u32 = 0x03000200
+    let info: u32 = 0x03000300
+    bus_write8(mut m, src, 0xB2)
+    bus_write16(mut m, info, 1)
+    bus_write8(mut m, info + 2, 1)
+    bus_write8(mut m, info + 3, 4)
+    bus_write32(mut m, info + 4, 0)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst
+    m.cpu.r[2] = info
+    bios_swi(mut m, 16)
+    assert bus_read32(m, dst) == 0x01001101
+    // diff8: 10, +1, +1, +1 -> 10,11,12,13
+    bus_write32(mut m, src, 0x480)
+    bus_write8(mut m, src + 4, 10)
+    bus_write8(mut m, src + 5, 1)
+    bus_write8(mut m, src + 6, 1)
+    bus_write8(mut m, src + 7, 1)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst + 0x10
+    bios_swi(mut m, 22)
+    assert bus_read32(m, dst + 0x10) == 0x0D0C0B0A
+    // diff16: type 8, unit 2, size 4 bytes: 0x0100, +1 -> 0x0101
+    bus_write32(mut m, src, 0x482)
+    bus_write16(mut m, src + 4, 0x0100)
+    bus_write16(mut m, src + 6, 0x0001)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst + 0x20
+    bios_swi(mut m, 24)
+    assert bus_read32(m, dst + 0x20) == 0x01010100
+}
+
+test "bios affine, sound and midikey" {
+    let m = Machine.new()
+    let src: u32 = 0x03000100
+    let dst: u32 = 0x03000200
+    // BgAffineSet: center (0x1400, 0x1000), display center (0,0), scale 1.0, angle 0
+    bus_write32(mut m, src, 0x1400)
+    bus_write32(mut m, src + 4, 0x1000)
+    bus_write16(mut m, src + 8, 0)
+    bus_write16(mut m, src + 10, 0)
+    bus_write16(mut m, src + 12, 0x100)
+    bus_write16(mut m, src + 14, 0x100)
+    bus_write16(mut m, src + 16, 0)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst
+    m.cpu.r[2] = 1
+    bios_swi(mut m, 14)
+    assert bus_read16(m, dst) == 0x100
+    assert bus_read16(m, dst + 2) == 0
+    assert bus_read16(m, dst + 4) == 0
+    assert bus_read16(m, dst + 6) == 0x100
+    assert bus_read32(m, dst + 8) == 0x1400
+    assert bus_read32(m, dst + 12) == 0x1000
+    // ObjAffineSet offset 8
+    bus_write16(mut m, src, 0x100)
+    bus_write16(mut m, src + 2, 0x200)
+    bus_write16(mut m, src + 4, 0)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst + 0x20
+    m.cpu.r[2] = 1
+    m.cpu.r[3] = 8
+    bios_swi(mut m, 15)
+    assert bus_read16(m, dst + 0x20) == 0x100
+    assert bus_read16(m, dst + 0x28) == 0
+    assert bus_read16(m, dst + 0x30) == 0
+    assert bus_read16(m, dst + 0x38) == 0x200
+    // SoundBias
+    bus_write16(mut m, 0x04000088, 0x0200)
+    m.cpu.r[0] = 0
+    bios_swi(mut m, 25)
+    assert (bus_read16(m, 0x04000088) & 0x3FE) == 0
+    m.cpu.r[0] = 1
+    bios_swi(mut m, 25)
+    assert (bus_read16(m, 0x04000088) & 0x3FE) == 0x200
+    // MidiKey2Freq: key 180 returns wave freq; key 168 halves it
+    bus_write32(mut m, src, 0)
+    bus_write32(mut m, src + 4, 0x00100000)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = 180
+    m.cpu.r[2] = 0
+    bios_swi(mut m, 31)
+    assert m.cpu.r[0] == 0x00100000
+    m.cpu.r[0] = src
+    m.cpu.r[1] = 168
+    bios_swi(mut m, 31)
+    assert m.cpu.r[0] == 0x00080000
+}
+
+test "bios arctan2 quadrants" {
+    let m = Machine.new()
+    m.cpu.r[0] = 0x4000
+    m.cpu.r[1] = 0
+    bios_swi(mut m, 10)
+    let a0: u32 = m.cpu.r[0]
+    assert a0 < 64 || a0 > 0xFFC0
+    m.cpu.r[0] = 0
+    m.cpu.r[1] = 0x4000
+    bios_swi(mut m, 10)
+    let a1: i32 = m.cpu.r[0].to_i32()
+    assert a1 > 0x4000 - 100 && a1 < 0x4000 + 100
+    m.cpu.r[0] = 0x4000
+    m.cpu.r[1] = 0x4000
+    bios_swi(mut m, 10)
+    let a2: i32 = m.cpu.r[0].to_i32()
+    assert a2 > 0x2000 - 100 && a2 < 0x2000 + 100
+}

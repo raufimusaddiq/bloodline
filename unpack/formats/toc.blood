@@ -1,0 +1,252 @@
+/// cdrdao's .toc: each track is put together from stretches of data files and silence.
+namespace unpack
+
+/// One stretch of a track: `sectors` sectors of `sector` bytes, silent or from an input.
+@derive(Copy)
+pub struct Run {
+    pub silent: bool
+    pub file: u32
+    /// Where the first sector starts in the input, and the bytes from one to the next.
+    pub start: u64
+    pub step: u64
+    pub sector: u64
+    pub sectors: u64
+    /// cdrdao keeps audio big endian; the emulator wants it little endian.
+    pub swap: bool
+}
+
+pub struct TocTrack {
+    pub mode: str
+    /// Bytes of a sector, and of it with any subchannel behind it in the file.
+    pub sector: u64
+    pub step: u64
+    /// Frames before index 1.
+    pub index1: u64
+    pub frames: u64
+    pub runs: Vec<Run>
+}
+
+/// The words of one line: a quoted string is one word, a // comment ends it.
+priv fn toc_words(line: str, mut depth: u64) -> Vec<str> {
+    let d: [u8] = line
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < d.len() && words.len() < 8 {
+        let c = d[i]
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+        } else if c == '/' && i + 1 < d.len() && d[i + 1] == '/' {
+            break
+        } else if c == '{' {
+            depth += 1
+            i += 1
+        } else if c == '}' {
+            if depth > 0 { depth -= 1 }
+            i += 1
+        } else if c == '"' {
+            let b = i + 1
+            while b < d.len() && d[b] != '"' { b += if d[b] == '\\' { 2 } else { 1 } }
+            let end = std.num.min(b, d.len())
+            if depth == 0 {
+                let w = "\""
+                w.push(std.text.from_utf8_lossy(d[i + 1..end]))
+                words.push(move w)
+            }
+            i = end + 1
+        } else {
+            let b = i
+            while b < d.len() && d[b] != ' ' && d[b] != '\t' && d[b] != '\r' && d[b] != '{' && d[b] != '"' { b += 1 }
+            if depth == 0 { words.push(std.text.from_utf8_lossy(d[i..b])) }
+            i = b
+        }
+    }
+    words
+}
+
+priv fn toc_number(s: str) -> u64 fails { Bad } {
+    let d: [u8] = s
+    if d.len() == 0 || d.len() > 12 { fail damaged() }
+    let v: u64 = 0
+    for c in d {
+        if c < '0' || c > '9' { fail damaged() }
+        v = v * 10 + (c - '0').to_u64()
+    }
+    v
+}
+
+priv fn toc_is_msf(s: str) -> bool {
+    let d: [u8] = s
+    for c in d {
+        if c == ':' { return true }
+    }
+    false
+}
+
+priv fn toc_msf(s: str) -> u64 fails { Bad } {
+    let d: [u8] = s
+    let parts: Vec<u64> = []
+    let from: u64 = 0
+    for i in 0..=d.len() {
+        if i == d.len() || d[i] == ':' {
+            if parts.len() >= 3 { fail damaged() }
+            parts.push(toc_number(std.text.from_utf8_lossy(d[from..i]))?)
+            from = i + 1
+        }
+    }
+    if parts.len() != 3 || parts[0] > 99 || parts[1] >= 60 || parts[2] >= 75 { fail damaged() }
+    parts[0] * 4500 + parts[1] * 75 + parts[2]
+}
+
+/// A length or start position as bytes of the file: MSF counts sectors, a bare number counts
+/// audio samples (4 bytes) in an audio track and bytes in a data track.
+priv fn toc_bytes(s: str, audio: bool, step: u64) -> u64 fails { Bad } {
+    if toc_is_msf(s) { return toc_msf(s)? * step }
+    let v = toc_number(s)?
+    if v > DISC_MAX * 2 { fail damaged() }
+    if audio { v * 4 } else { v }
+}
+
+priv fn toc_push(mut t: TocTrack, run: Run) fails { Bad } {
+    if t.runs.len() >= 200 || run.sectors > 450_000 || t.frames + run.sectors > 450_000 { fail damaged() }
+    t.frames += run.sectors
+    t.runs.push(run)
+}
+
+priv fn toc_silence(mut t: TocTrack, frames: u64) fails { Bad } {
+    toc_push(mut t, Run { silent: true, file: 0, start: 0, step: t.sector, sector: t.sector, sectors: frames, swap: false })?
+}
+
+/// `find` gives the input and size for a file name.
+pub fn toc_tracks(text: str, find: str -> Option<(u32, u64)>) -> Vec<TocTrack> fails { Bad } {
+    let tracks: Vec<TocTrack> = []
+    let depth: u64 = 0
+    let missing = ""
+    for line in text.lines() {
+        let words = toc_words(line, mut depth)
+        if words.len() == 0 { continue }
+        let key = words[0].clone()
+        if key == "TRACK" {
+            if words.len() < 2 || tracks.len() >= 99 { fail damaged() }
+            let kind = words[1].clone()
+            let (mode, sector) = if kind == "AUDIO" {
+                ("AUDIO", 2352u64)
+            } else if kind == "MODE1_RAW" {
+                ("MODE1/2352", 2352u64)
+            } else if kind == "MODE2_RAW" {
+                ("MODE2/2352", 2352u64)
+            } else if kind == "MODE1" {
+                ("MODE1/2048", 2048u64)
+            } else if kind == "MODE2" || kind == "MODE2_FORM_MIX" {
+                ("MODE2/2336", 2336u64)
+            } else {
+                fail bad("This .toc has a kind of track that is not supported.")
+            }
+            let sub: u64 = if words.len() > 2 && (words[2] == "RW" || words[2] == "RW_RAW") { 96 } else { 0 }
+            tracks.push(TocTrack { mode: mode.clone(), sector, step: sector + sub, index1: 0, frames: 0, runs: [] })
+            continue
+        }
+        if tracks.len() == 0 { continue }
+        let last = tracks.len() - 1
+        let audio = tracks[last].mode == "AUDIO"
+        let sector = tracks[last].sector
+        let step = tracks[last].step
+        if key == "SILENCE" || key == "ZERO" || key == "PREGAP" {
+            if words.len() < 2 { fail damaged() }
+            // ZERO may name a mode first; the length is the last word.
+            let bytes = toc_bytes(words[words.len() - 1], audio, sector)?
+            toc_silence(mut tracks[last], bytes / sector)?
+            if key == "PREGAP" { tracks[last].index1 = tracks[last].frames }
+        } else if key == "START" {
+            tracks[last].index1 = if words.len() > 1 { toc_msf(words[1])? } else { tracks[last].frames }
+        } else if key == "FILE" || key == "AUDIOFILE" || key == "DATAFILE" {
+            if words.len() < 2 || !words[1].starts_with("\"") { fail damaged() }
+            let d: [u8] = words[1]
+            let name = base_name(std.text.from_utf8_lossy(d[1..d.len()]))
+            if extension(name) == "wav" { fail bad("A .toc with .wav audio is not supported.") }
+            let at: u64 = 2
+            let offset: u64 = 0
+            let swapped = false
+            if at < words.len() && words[at] == "SWAP" {
+                swapped = true
+                at += 1
+            }
+            if at < words.len() && words[at].starts_with("#") {
+                let o: [u8] = words[at]
+                offset = toc_number(std.text.from_utf8_lossy(o[1..o.len()]))?
+                at += 1
+            }
+            // FILE gives a start and perhaps a length; DATAFILE only the length.
+            if key != "DATAFILE" {
+                if at >= words.len() { fail damaged() }
+                offset += toc_bytes(words[at], audio, step)?
+                at += 1
+            }
+            let length: Option<u64> = if at < words.len() { .Some(toc_bytes(words[at], audio, step)?) } else { .None }
+            let .Some((file, size)) = find(name) else {
+                if missing.len() == 0 { missing = move name }
+                continue
+            }
+            if offset > size { fail bad("$name is shorter than the .toc says.") }
+            let bytes = length ?? (size - offset)
+            let sectors = bytes / step
+            // The last sector needs no subchannel behind it.
+            if sectors > 0 && (sectors > 450_000 || offset + (sectors - 1) * step + sector > size) {
+                fail bad("$name is shorter than the .toc says.")
+            }
+            toc_push(mut tracks[last], Run { silent: false, file, start: offset, step, sector, sectors, swap: audio && !swapped })?
+        }
+    }
+    if missing.len() > 0 { fail bad("Also pick $missing. Select the .toc and its .bin together.") }
+    if tracks.len() == 0 { fail bad("This .toc lists no tracks.") }
+    for i in 0..tracks.len() {
+        if tracks[i].frames == 0 || tracks[i].index1 > tracks[i].frames { fail damaged() }
+    }
+    tracks
+}
+
+/// The names of the data files a .toc refers to.
+pub fn toc_names(text: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let depth: u64 = 0
+    for line in text.lines() {
+        let words = toc_words(line, mut depth)
+        if words.len() < 2 || (words[0] != "FILE" && words[0] != "AUDIOFILE" && words[0] != "DATAFILE") || !words[1].starts_with("\"") { continue }
+        let d: [u8] = words[1]
+        let name = base_name(std.text.from_utf8_lossy(d[1..d.len()]))
+        if names.len() < 100 && !names.contains(name) { names.push(move name) }
+    }
+    names
+}
+
+/// Reads a track made of runs from `at`, filling `out`, which ends within the track.
+pub fn read_runs(runs: Vec<Run>, at: u64, mut out: [u8]) needs { Source } fails { Bad } {
+    let n = out.len()
+    let done: u64 = 0
+    let first: u64 = 0
+    for i in 0..runs.len() {
+        let run = runs[i]
+        let end = first + run.sectors * run.sector
+        while done < n && at + done >= first && at + done < end {
+            let pos = at + done - first
+            let inside = pos % run.sector
+            // Sectors that lie back to back in the file are read in one go.
+            let span = if run.step == run.sector { end - first - pos } else { run.sector - inside }
+            let k = std.num.min(std.num.min(span, n - done), 65536)
+            let from = run.start + pos / run.sector * run.step + inside
+            if run.silent {
+                for j in done..done + k { out[j] = 0 }
+            } else if run.swap {
+                // Byte pairs count from the start of the run.
+                let lo = pos - pos % 2
+                let hi = pos + k + 1 - (pos + k + 1) % 2
+                let pairs = fetch(run.file, from - (pos - lo), hi - lo)?
+                for j in 0..k { out[done + j] = pairs[((pos + j) ^ 1) - lo] }
+            } else {
+                fetch_into(run.file, from, mut out[done..done + k])?
+            }
+            done += k
+        }
+        first = end
+    }
+    if done != n { fail damaged() }
+}

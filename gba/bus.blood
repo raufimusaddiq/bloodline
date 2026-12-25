@@ -1,0 +1,353 @@
+namespace gba
+
+// Memory map, I/O registers and the parts of a Machine every device shares.
+
+const bus_ROM_MAX: u32 = 0x2000000
+
+pub struct Machine {
+    pub cpu: Cpu
+    pub ewram: Vec<u8>
+    pub iwram: Vec<u8>
+    pub pal: Vec<u16>
+    pub vram: Vec<u8>
+    pub oam: Vec<u16>
+    pub io: Vec<u16>
+    pub rom: Vec<u8>
+    pub rom_len: u32
+    pub ppu: Ppu
+    pub apu: Apu
+    pub cart: Cart
+    pub dma: Dma
+    pub timers: Timers
+    pub cycles: u64
+    /// The CPU runs until this cycle, then `sys_handle` looks at everything.
+    pub next_event: u64
+    pub line: u32
+    /// Cycle at which the current scanline started.
+    pub line_start: u64
+    pub in_hblank: bool
+    /// Cycle up to which the timers and the sound unit have been run.
+    pub tim_at: u64
+    pub apu_at: u64
+    pub bios_open: u32
+    pub irq_pending: bool
+    pub halted: bool
+    /// Address of an IntrWait SWI that is waiting, or 0.
+    pub intr_wait_pc: u32
+    /// DMA channels with a transfer due now, one bit each.
+    pub dma_due: u32
+    pub dma_latch: u32
+    pub eeprom_bits: Vec<u16>
+    pub keys: u32
+    pub frame_done: bool
+    pub has_rtc: bool
+    pub prefetch: bool
+    pub wait_n: [u32; 3]
+    pub wait_s: [u32; 3]
+    pub cyc_small_n: [u32; 16]
+    pub cyc_small_s: [u32; 16]
+    pub cyc_word_n: [u32; 16]
+    pub cyc_word_s: [u32; 16]
+}
+
+pub fn Machine.new() -> Machine {
+    Machine {
+        cpu: Cpu.new(),
+        ewram: Vec.filled(0x40000, 0),
+        iwram: Vec.filled(0x8000, 0),
+        pal: Vec.filled(0x200, 0),
+        vram: Vec.filled(0x18000, 0),
+        oam: Vec.filled(0x200, 0),
+        io: Vec.filled(0x200, 0),
+        rom: [],
+        rom_len: 0,
+        ppu: Ppu.new(),
+        apu: Apu.new(),
+        cart: Cart.new(),
+        dma: Dma.new(),
+        timers: Timers.new(),
+        cycles: 0,
+        next_event: 0,
+        line: 0,
+        line_start: 0,
+        in_hblank: false,
+        tim_at: 0,
+        apu_at: 0,
+        bios_open: 0xE129F000,
+        irq_pending: false,
+        halted: false,
+        intr_wait_pc: 0,
+        dma_due: 0,
+        dma_latch: 0,
+        eeprom_bits: Vec.filled(96, 0),
+        keys: 0,
+        frame_done: false,
+        has_rtc: false,
+        prefetch: false,
+        wait_n: [4, 4, 4],
+        wait_s: [2, 4, 8],
+        cyc_small_n: [1; 16],
+        cyc_small_s: [1; 16],
+        cyc_word_n: [1; 16],
+        cyc_word_s: [1; 16],
+    }
+}
+
+@inline(always)
+priv fn bus_vram_index(a: u32) -> u64 {
+    let i: u32 = a & 0x1FFFF
+    if i >= 0x18000 { (i - 0x8000).to_u64() } else { i.to_u64() }
+}
+
+@inline
+priv fn bus_is_eeprom(m: Machine, a: u32) -> bool {
+    let k: u32 = m.cart.kind
+    (a >> 24) == 0x0D && (k == CART_SAVE_EEPROM512 || k == CART_SAVE_EEPROM8K)
+        && (m.rom_len <= 0x1000000 || a >= 0x0DFFFF00)
+}
+
+/// What a read of unused memory returns: the opcode the CPU fetched last.
+@overflow(wrap)
+priv fn bus_open(m: Machine) -> u32 {
+    let pc: u32 = m.cpu.pc
+    let r: u32 = pc >> 24
+    // Only RAM and ROM hold opcodes; anything else would read unused memory again.
+    if r != 2 && r != 3 && (r < 8 || r > 13) { return m.bios_open }
+    if (m.cpu.cpsr & 0x20) != 0 {
+        let h: u32 = bus_read16(m, pc + 4).to_u32()
+        h | (h << 16)
+    } else {
+        bus_read32(m, pc + 8)
+    }
+}
+
+/// ROM reads past the end of the image: each halfword is its own address / 2.
+@overflow(wrap)
+priv fn bus_rom_open16(a: u32) -> u16 { (a >> 1).to_u16() }
+
+@overflow(wrap)
+@inline(always)
+pub fn bus_read8(m: Machine, addr: u32) -> u8 {
+    let reg: u32 = addr >> 24
+    if reg == 3 { return m.iwram[(addr & 0x7FFF).to_u64()] }
+    if reg == 2 { return m.ewram[(addr & 0x3FFFF).to_u64()] }
+    if reg >= 8 && reg <= 13 {
+        let off: u32 = addr & 0x01FFFFFF
+        if off < m.rom_len && !m.has_rtc && reg != 13 { return m.rom[off.to_u64()] }
+        return bus_rom_slow8(m, addr)
+    }
+    bus_read8_other(m, addr)
+}
+
+@overflow(wrap)
+priv fn bus_rom_slow8(m: Machine, addr: u32) -> u8 {
+    let h: u16 = bus_rom_slow16(m, addr & 0xFFFFFFFE)
+    if (addr & 1) == 0 { h.to_u8() } else { (h >> 8).to_u8() }
+}
+
+@overflow(wrap)
+priv fn bus_rom_slow16(m: Machine, a: u32) -> u16 {
+    if bus_is_eeprom(m, a) { return 1 }
+    if m.has_rtc && a >= 0x080000C4 && a <= 0x080000C8 && (m.cart.gpio_ctrl & 1) != 0 {
+        return cart_gpio_read(m.cart, (a - 0x080000C4) >> 1)
+    }
+    let off: u32 = a & 0x01FFFFFF
+    if off < m.rom_len { return std.bytes.load_u16_le(m.rom, off.to_u64()) }
+    bus_rom_open16(a)
+}
+
+@overflow(wrap)
+priv fn bus_read8_other(m: Machine, addr: u32) -> u8 {
+    let reg: u32 = addr >> 24
+    let sh: u32 = (addr & 3) * 8
+    if reg == 4 {
+        let v: u16 = bus_io_read16(m, addr & 0xFFFFFFFE)
+        return if (addr & 1) == 0 { v.to_u8() } else { (v >> 8).to_u8() }
+    }
+    if reg == 5 { return (m.pal[((addr & 0x3FF) >> 1).to_u64()] >> ((addr & 1) * 8).to_u16()).to_u8() }
+    if reg == 6 { return m.vram[bus_vram_index(addr)] }
+    if reg == 7 { return (m.oam[((addr & 0x3FF) >> 1).to_u64()] >> ((addr & 1) * 8).to_u16()).to_u8() }
+    if reg == 14 || reg == 15 { return cart_read8(m.cart, addr & 0x0EFFFFFF) }
+    if reg == 0 && addr < 0x4000 { return (m.bios_open >> sh).to_u8() }
+    (bus_open(m) >> sh).to_u8()
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn bus_read16(m: Machine, addr: u32) -> u16 {
+    let a: u32 = addr & 0xFFFFFFFE
+    let reg: u32 = a >> 24
+    if reg == 3 { return std.bytes.load_u16_le(m.iwram, (a & 0x7FFF).to_u64()) }
+    if reg >= 8 && reg <= 13 {
+        let off: u32 = a & 0x01FFFFFF
+        if off < m.rom_len && !m.has_rtc && reg != 13 { return std.bytes.load_u16_le(m.rom, off.to_u64()) }
+        return bus_rom_slow16(m, a)
+    }
+    if reg == 2 { return std.bytes.load_u16_le(m.ewram, (a & 0x3FFFF).to_u64()) }
+    bus_read16_other(m, a)
+}
+
+@overflow(wrap)
+priv fn bus_read16_other(m: Machine, a: u32) -> u16 {
+    let reg: u32 = a >> 24
+    if reg == 4 { return bus_io_read16(m, a) }
+    if reg == 5 { return m.pal[((a & 0x3FF) >> 1).to_u64()] }
+    if reg == 6 { return std.bytes.load_u16_le(m.vram, bus_vram_index(a)) }
+    if reg == 7 { return m.oam[((a & 0x3FF) >> 1).to_u64()] }
+    if reg == 14 || reg == 15 { return cart_read16(m.cart, a & 0x0EFFFFFF) }
+    let sh: u32 = (a & 2) * 8
+    if reg == 0 && a < 0x4000 { return (m.bios_open >> sh).to_u16() }
+    (bus_open(m) >> sh).to_u16()
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn bus_read32(m: Machine, addr: u32) -> u32 {
+    let a: u32 = addr & 0xFFFFFFFC
+    let reg: u32 = a >> 24
+    if reg == 3 { return std.bytes.load_u32_le(m.iwram, (a & 0x7FFF).to_u64()) }
+    if reg >= 8 && reg <= 13 {
+        let off: u32 = a & 0x01FFFFFF
+        if off < m.rom_len && !m.has_rtc && reg != 13 { return std.bytes.load_u32_le(m.rom, off.to_u64()) }
+        return bus_rom_slow16(m, a).to_u32() | (bus_rom_slow16(m, a + 2).to_u32() << 16)
+    }
+    if reg == 2 { return std.bytes.load_u32_le(m.ewram, (a & 0x3FFFF).to_u64()) }
+    bus_read32_other(m, a)
+}
+
+@overflow(wrap)
+priv fn bus_read32_other(m: Machine, a: u32) -> u32 {
+    let reg: u32 = a >> 24
+    if reg == 4 { return bus_io_read16(m, a).to_u32() | (bus_io_read16(m, a + 2).to_u32() << 16) }
+    if reg == 5 {
+        let i: u64 = ((a & 0x3FF) >> 1).to_u64()
+        return m.pal[i].to_u32() | (m.pal[i + 1].to_u32() << 16)
+    }
+    if reg == 6 { return std.bytes.load_u32_le(m.vram, bus_vram_index(a)) }
+    if reg == 7 {
+        let i: u64 = ((a & 0x3FF) >> 1).to_u64()
+        return m.oam[i].to_u32() | (m.oam[i + 1].to_u32() << 16)
+    }
+    if reg == 14 || reg == 15 { return cart_read32(m.cart, a & 0x0EFFFFFF) }
+    if reg == 0 && a < 0x4000 { return m.bios_open }
+    bus_open(m)
+}
+
+@overflow(wrap)
+pub fn bus_write8(mut m: Machine, addr: u32, v: u8) {
+    cpu_shadow_store(mut m, addr)
+    let reg: u32 = addr >> 24
+    if reg == 3 { m.iwram[(addr & 0x7FFF).to_u64()] = v }
+    else if reg == 2 { m.ewram[(addr & 0x3FFFF).to_u64()] = v }
+    else if reg == 4 { bus_io_write8(mut m, addr, v) }
+    else if reg == 5 {
+        m.pal[((addr & 0x3FF) >> 1).to_u64()] = v.to_u16() * 0x0101
+    } else if reg == 6 {
+        // Byte stores to video memory fill the halfword; to sprite tiles they do nothing.
+        let i: u64 = bus_vram_index(addr) & 0x1FFFE
+        let limit: u64 = if (m.io[0] & 7) >= 3 { 0x14000 } else { 0x10000 }
+        if i < limit {
+            m.vram[i] = v
+            m.vram[i + 1] = v
+        }
+    } else if reg == 14 || reg == 15 {
+        cart_write8(mut m.cart, addr & 0x0EFFFFFF, v)
+    } else if m.has_rtc && addr >= 0x080000C4 && addr < 0x080000CA {
+        cart_write8(mut m.cart, addr, v)
+    }
+}
+
+@overflow(wrap)
+pub fn bus_write16(mut m: Machine, addr: u32, v: u16) {
+    cpu_shadow_store(mut m, addr)
+    let a: u32 = addr & 0xFFFFFFFE
+    let reg: u32 = a >> 24
+    if reg == 3 { std.bytes.store_u16_le(mut m.iwram.items, (a & 0x7FFF).to_u64(), v) }
+    else if reg == 2 { std.bytes.store_u16_le(mut m.ewram.items, (a & 0x3FFFF).to_u64(), v) }
+    else if reg == 4 { bus_io_write16(mut m, a & 0xFFFFFF, v) }
+    else if reg == 5 { m.pal[((a & 0x3FF) >> 1).to_u64()] = v }
+    else if reg == 6 { std.bytes.store_u16_le(mut m.vram.items, bus_vram_index(a), v) }
+    else if reg == 7 { m.oam[((a & 0x3FF) >> 1).to_u64()] = v }
+    else if reg == 14 || reg == 15 {
+        cart_write16(mut m.cart, addr & 0x0EFFFFFF, v)
+    } else if m.has_rtc && a >= 0x080000C4 && a < 0x080000CA {
+        cart_write16(mut m.cart, a, v)
+    }
+}
+
+@overflow(wrap)
+pub fn bus_write32(mut m: Machine, addr: u32, v: u32) {
+    cpu_shadow_store(mut m, addr)
+    let a: u32 = addr & 0xFFFFFFFC
+    let reg: u32 = a >> 24
+    if reg == 3 { std.bytes.store_u32_le(mut m.iwram.items, (a & 0x7FFF).to_u64(), v) }
+    else if reg == 2 { std.bytes.store_u32_le(mut m.ewram.items, (a & 0x3FFFF).to_u64(), v) }
+    else if reg == 4 {
+        bus_io_write16(mut m, a & 0xFFFFFF, v.to_u16())
+        bus_io_write16(mut m, (a + 2) & 0xFFFFFF, (v >> 16).to_u16())
+    } else if reg == 5 {
+        let i: u64 = ((a & 0x3FF) >> 1).to_u64()
+        m.pal[i] = v.to_u16()
+        m.pal[i + 1] = (v >> 16).to_u16()
+    } else if reg == 6 {
+        std.bytes.store_u32_le(mut m.vram.items, bus_vram_index(a), v)
+    } else if reg == 7 {
+        let i: u64 = ((a & 0x3FF) >> 1).to_u64()
+        m.oam[i] = v.to_u16()
+        m.oam[i + 1] = (v >> 16).to_u16()
+    } else if reg == 14 || reg == 15 {
+        cart_write32(mut m.cart, addr & 0x0EFFFFFF, v)
+    } else if m.has_rtc && a >= 0x080000C4 && a < 0x080000CA {
+        cart_write32(mut m.cart, a, v)
+    }
+}
+
+/// Recompute the access-time tables from WAITCNT.
+@overflow(wrap)
+pub fn bus_wait_update(mut m: Machine) {
+    let wc: u32 = m.io[0x102].to_u32()
+    let first: [u32; 4] = [4, 3, 2, 8]
+    for i in 0..3u64 {
+        let sh: u32 = 2 + i.to_u32() * 3
+        m.wait_n[i] = first[((wc >> sh) & 3).to_u64()]
+        let slow: u32 = if i == 0 { 2 } else if i == 1 { 4 } else { 8 }
+        m.wait_s[i] = if ((wc >> (sh + 2)) & 1) != 0 { 1 } else { slow }
+    }
+    m.prefetch = (wc & 0x4000) != 0
+    let sram: u32 = 1 + first[(wc & 3).to_u64()]
+    for r in 0..16u64 {
+        let sn: u32 = 1
+        let ss: u32 = 1
+        let wn: u32 = 1
+        let ws: u32 = 1
+        if r == 2 {
+            sn = 3
+            ss = 3
+            wn = 6
+            ws = 6
+        } else if r >= 5 && r <= 6 {
+            wn = 2
+            ws = 2
+        } else if r >= 8 && r <= 13 {
+            let sel: u64 = (r - 8) >> 1
+            sn = 1 + m.wait_n[sel]
+            ss = 1 + m.wait_s[sel]
+            wn = 2 + m.wait_n[sel] + m.wait_s[sel]
+            ws = 2 + m.wait_s[sel] + m.wait_s[sel]
+            // The prefetch buffer hides most of the wait on straight-line code.
+            if m.prefetch {
+                ss = 1
+                ws = 2
+            }
+        } else if r >= 14 {
+            sn = sram
+            ss = sram
+            wn = sram
+            ws = sram
+        }
+        m.cyc_small_n[r] = sn
+        m.cyc_small_s[r] = ss
+        m.cyc_word_n[r] = wn
+        m.cyc_word_s[r] = ws
+    }
+}

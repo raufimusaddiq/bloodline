@@ -1,0 +1,122 @@
+/// ECM files: a disc image with the error correction bytes taken out. One pass over the
+/// records makes an index, so that any sector can be rebuilt on its own.
+namespace unpack
+
+const RECORDS_MAX: u64 = 4_000_000
+
+@derive(Copy)
+priv struct Record {
+    out: u64
+    at: u64
+    kind: u64
+    count: u64
+}
+
+pub struct Ecm {
+    file: u32
+    records: Vec<Record>
+    ecc: Ecc
+    pub size: u64
+}
+
+/// Bytes a unit of each kind takes in the ECM file and gives back.
+priv fn ecm_in(kind: u64) -> u64 {
+    if kind == 0 { 1 } else if kind == 1 { 2051 } else if kind == 2 { 2052 } else { 2328 }
+}
+
+priv fn ecm_out(kind: u64) -> u64 {
+    if kind == 0 { 1 } else if kind == 1 { 2352 } else { 2336 }
+}
+
+pub fn Ecm.open(file: u32, size: u64) -> Ecm needs { Source } fails { Bad } {
+    if size < 8 { fail damaged() }
+    let f = Feed.file(file, 0, size)
+    if f.byte()? != 'E' || f.byte()? != 'C' || f.byte()? != 'M' || f.byte()? != 0 { fail bad("This is not an ECM file.") }
+    let records: Vec<Record> = []
+    let out: u64 = 0
+    while true {
+        let c = f.byte()?.to_u64()
+        let kind = c & 3
+        let count = (c >> 2) & 31
+        let bits: u64 = 5
+        while (c & 0x80) != 0 {
+            if bits > 26 { fail damaged() }
+            c = f.byte()?.to_u64()
+            count |= (c & 0x7F) << bits
+            bits += 7
+        }
+        if count >= 0xFFFF_FFFF { break }
+        count += 1
+        if count > DISC_MAX || records.len() >= RECORDS_MAX { fail damaged() }
+        records.push(Record { out, at: f.tell(), kind, count })
+        out += count * ecm_out(kind)
+        if out > DISC_MAX { fail bad("This disc is too big for a PSX disc.") }
+        f.skip(count * ecm_in(kind))?
+    }
+    Ecm { file, records, ecc: Ecc.new(), size: out }
+}
+
+/// Builds sector `k` of a record into `sector`.
+priv fn ecm_sector(e: Ecm, r: Record, k: u64, mut sector: [u8]) needs { Source } fails { Bad } {
+    for i in 0..SECTOR { sector[i] = 0 }
+    let at = r.at + k * ecm_in(r.kind)
+    sync_mark(mut sector)
+    if r.kind == 1 {
+        fetch_into(e.file, at, mut sector[12..15])?
+        sector[15] = 1
+        fetch_into(e.file, at + 3, mut sector[16..2064])?
+    } else {
+        sector[15] = 2
+        if r.kind == 2 {
+            fetch_into(e.file, at, mut sector[20..2072])?
+        } else {
+            fetch_into(e.file, at, mut sector[20..2348])?
+        }
+        for i in 0u64..4 { sector[16 + i] = sector[20 + i] }
+    }
+    if r.kind == 1 {
+        put_le32(mut sector, 2064, e.ecc.check(0, sector[0..2064]))
+        e.ecc.parity(mut sector)
+    } else if r.kind == 2 {
+        put_le32(mut sector, 2072, e.ecc.check(0, sector[16..2072]))
+        e.ecc.parity(mut sector)
+    } else {
+        put_le32(mut sector, 2348, e.ecc.check(0, sector[16..2348]))
+    }
+}
+
+pub fn put_le32(mut d: [u8], at: u64, v: u32) {
+    for i in 0u64..4 { d[at + i] = ((v >> (i * 8).to_u32()) & 0xFF).to_u8() }
+}
+
+pub fn Ecm.read(e: Ecm, at: u64, mut out: [u8]) needs { Source } fails { Bad } {
+    let done: u64 = 0
+    let sector = Vec.filled(SECTOR, 0u8)
+    while done < out.len() {
+        let pos = at + done
+        // The last record that starts at or before `pos`.
+        let low: u64 = 0
+        let high = e.records.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if e.records[mid].out <= pos { low = mid + 1 } else { high = mid }
+        }
+        if low == 0 { fail damaged() }
+        let r = e.records[low - 1]
+        let inside = pos - r.out
+        if inside >= r.count * ecm_out(r.kind) { fail damaged() }
+        if r.kind == 0 {
+            let n = std.num.min(r.count - inside, out.len() - done)
+            fetch_into(e.file, r.at + inside, mut out[done..done + n])?
+            done += n
+        } else {
+            let each = ecm_out(r.kind)
+            let skip = SECTOR - each
+            let within = inside % each
+            let n = std.num.min(each - within, out.len() - done)
+            ecm_sector(e, r, inside / each, mut sector.slice_mut(0, SECTOR))?
+            let _ = std.slice.copy_bytes(mut out[done..done + n], sector[skip + within..skip + within + n])
+            done += n
+        }
+    }
+}

@@ -1,0 +1,147 @@
+namespace gba
+
+const TIM_BIG: u64 = 0x003F_FFFF_FFFF
+
+@derive(Copy)
+pub struct Timers {
+    reload: [u16; 4]
+    counter: [u16; 4]
+    control: [u16; 4]
+    frac: [u32; 4]
+}
+
+pub fn Timers.new() -> Timers {
+    Timers { reload: [0; 4], counter: [0; 4], control: [0; 4], frac: [0; 4] }
+}
+
+priv fn tim_div(ctrl: u16) -> u32 {
+    let p = ctrl & 3
+    if p == 0 { 1 } else if p == 1 { 64 } else if p == 2 { 256 } else { 1024 }
+}
+
+priv fn tim_ctrl_mask(idx: u32) -> u16 {
+    if idx == 0 { 0x00C3 } else { 0x00C7 }
+}
+
+pub fn tim_read(t: Timers, addr: u32) -> u16 {
+    let off = addr & 0xFFE
+    if off < 0x100 || off > 0x10E { return 0 }
+    let idx = ((off - 0x100) >> 2) & 3
+    if (off & 2) == 0 { t.counter[idx.to_u64()] } else { t.control[idx.to_u64()] & tim_ctrl_mask(idx) }
+}
+
+pub fn tim_write16(mut t: Timers, addr: u32, v: u16) {
+    let off = addr & 0xFFE
+    if off < 0x100 || off > 0x10E { return }
+    let idx = ((off - 0x100) >> 2) & 3
+    if (off & 2) == 0 {
+        t.reload[idx.to_u64()] = v
+    } else {
+        let mask = tim_ctrl_mask(idx)
+        let old = t.control[idx.to_u64()]
+        let nv = v & mask
+        t.control[idx.to_u64()] = nv
+        let was_on = (old & 0x80) != 0
+        let is_on = (nv & 0x80) != 0
+        if !was_on && is_on {
+            t.counter[idx.to_u64()] = t.reload[idx.to_u64()]
+            t.frac[idx.to_u64()] = 0
+        }
+        if was_on && !is_on { t.frac[idx.to_u64()] = 0 }
+    }
+}
+
+pub fn tim_write32(mut t: Timers, addr: u32, v: u32) {
+    tim_write16(mut t, addr, (v & 0xFFFF).to_u16())
+    tim_write16(mut t, addr + 2, (v >> 16).to_u16())
+}
+
+@overflow(wrap)
+pub fn tim_tick(mut t: Timers, cycles: i32) -> u32 {
+    if cycles <= 0 { return 0 }
+    let total = cycles.to_u64()
+    let prev: u64 = 0
+    let bits: u32 = 0
+    for i in 0..4 {
+        let idx = i.to_u32()
+        let ctrl = t.control[i]
+        if (ctrl & 0x80) == 0 {
+            prev = 0
+        } else {
+            let cascade = idx > 0 && (ctrl & 4) != 0
+            let ticks: u64 = if cascade {
+                prev
+            } else {
+                let div = tim_div(ctrl).to_u64()
+                let acc = t.frac[i].to_u64() + total
+                t.frac[i] = (acc % div).to_u32()
+                acc / div
+            }
+            if ticks == 0 {
+                prev = 0
+            } else {
+                let sum = t.counter[i].to_u64() + ticks
+                if sum > 0xFFFF {
+                    let reload = t.reload[i].to_u64()
+                    let span = 65536 - reload
+                    let over = (sum - 0x10000) / span + 1
+                    let rem = (sum - 0x10000) % span
+                    t.counter[i] = (reload + rem).to_u16()
+                    let flag: u32 = 1
+                    bits |= flag << idx
+                    prev = over
+                } else {
+                    t.counter[i] = sum.to_u16()
+                    prev = 0
+                }
+            }
+        }
+    }
+    bits
+}
+
+priv fn tim_mul_clamp(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 { 0 } else if a > TIM_BIG / b { TIM_BIG } else if a * b > TIM_BIG { TIM_BIG } else { a * b }
+}
+
+priv fn tim_add_clamp(a: u64, b: u64) -> u64 {
+    if a >= TIM_BIG || b >= TIM_BIG || a > TIM_BIG - b { TIM_BIG } else { a + b }
+}
+
+priv fn tim_period(t: Timers, idx: u32) -> u64 {
+    let ctrl = t.control[idx.to_u64()]
+    if (ctrl & 0x80) == 0 { return TIM_BIG }
+    let reload = t.reload[idx.to_u64()].to_u64()
+    let span = 65536 - reload
+    if idx > 0 && (ctrl & 4) != 0 {
+        let p = tim_period(t, idx - 1)
+        return tim_mul_clamp(p, span)
+    }
+    tim_mul_clamp(span, tim_div(ctrl).to_u64())
+}
+
+pub fn tim_next_at(t: Timers, idx: u32) -> u64 {
+    let ctrl = t.control[idx.to_u64()]
+    if (ctrl & 0x80) == 0 { return TIM_BIG }
+    if idx > 0 && (ctrl & 4) != 0 {
+        let need = 65536 - t.counter[idx.to_u64()].to_u64()
+        let prev_next = tim_next_at(t, idx - 1)
+        let prev_period = tim_period(t, idx - 1)
+        let wait = tim_mul_clamp(need - 1, prev_period)
+        return tim_add_clamp(prev_next, wait)
+    }
+    let div = tim_div(ctrl).to_u64()
+    let need = 65536 - t.counter[idx.to_u64()].to_u64()
+    let full = tim_mul_clamp(need, div)
+    let frac = t.frac[idx.to_u64()].to_u64()
+    if full > frac { full - frac } else { 1 }
+}
+
+pub fn tim_next(t: Timers) -> i32 {
+    let best: u64 = TIM_BIG
+    for i in 0..4 {
+        let n = tim_next_at(t, i.to_u32())
+        if n < best { best = n }
+    }
+    if best >= TIM_BIG { -1 } else if best > 2_147_483_647 { 2_147_483_647 } else { best.to_i32() }
+}

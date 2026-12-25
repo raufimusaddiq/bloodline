@@ -1,0 +1,161 @@
+namespace psx
+
+// DMA transfers. Data moves at once; the channel finishes a little later.
+
+const LIST_NODES: u32 = 0x40000
+const LIST_WORDS: u32 = 0x100000
+
+@inline
+priv fn xfer_at(addr: u32) -> u64 {
+    ((addr >> 2) & 0x7FFFF).to_u64()
+}
+
+@overflow(wrap)
+priv fn xfer_due(mut m: Machine, ch: u32, words: u32) {
+    m.dma_due[(ch & 7).to_u64()] = m.cycle + words.to_u64() + 16
+    m.next_event = 0
+}
+
+@overflow(wrap)
+priv fn xfer_list(mut m: Machine, start: u32) -> u32 {
+    let addr = start
+    let nodes: u32 = 0
+    let words: u32 = 0
+    while nodes < LIST_NODES && words < LIST_WORDS {
+        let header = m.ram[xfer_at(addr)]
+        let n = header >> 24
+        let p = addr
+        for _ in 0u32..n {
+            p += 4
+            gpu_gp0(mut m.gpu, m.ram[xfer_at(p)])
+        }
+        words += n + 1
+        nodes += 1
+        if (header & 0x80_0000) != 0 { break }
+        addr = header & 0x1F_FFFC
+    }
+    words
+}
+
+@overflow(wrap)
+pub fn mach_dma_start(mut m: Machine, ch: u32) {
+    let madr = dma_ch_madr(m.dma, ch) & 0x00FF_FFFC
+    let bcr = dma_ch_bcr(m.dma, ch)
+    let chcr = dma_ch_chcr(m.dma, ch)
+    let sync = dma_chcr_sync(chcr)
+    let from_ram = (chcr & 1) != 0
+    let step: u32 = if dma_chcr_decrement(chcr) { 0xFFFF_FFFC } else { 4 }
+    let words: u32 = if sync == 1 {
+        let n = dma_slice_block_words(bcr).to_u64() * dma_slice_blocks(bcr).to_u64()
+        if n > 0x80000 { 0x80000 } else { n.to_u32() }
+    } else {
+        dma_burst_words(bcr)
+    }
+    let addr = madr
+    if ch == 2 {
+        mach_gpu(mut m)
+        if sync == 2 {
+            let n = xfer_list(mut m, madr)
+            dma_ch_set(mut m.dma, ch, 0x00FF_FFFF, bcr)
+            xfer_due(mut m, ch, n)
+            return
+        }
+        if from_ram {
+            for _ in 0u32..words {
+                gpu_gp0(mut m.gpu, m.ram[xfer_at(addr)])
+                addr += step
+            }
+        } else {
+            for _ in 0u32..words {
+                m.ram[xfer_at(addr)] = gpu_read(mut m.gpu)
+                addr += step
+            }
+        }
+    } else if ch == 0 {
+        m.mdec_in_addr = madr
+        m.mdec_in_left = words
+        m.mdec_in_step = step
+        mach_mdec_pump(mut m)
+        return
+    } else if ch == 1 {
+        m.mdec_out_addr = madr
+        m.mdec_out_left = words
+        m.mdec_out_step = step
+        m.mdec_out_pos = 0
+        mach_mdec_pump(mut m)
+        return
+    } else if ch == 3 {
+        mach_cd(mut m)
+        for _ in 0u32..words {
+            m.ram[xfer_at(addr)] = cd_dma_word(mut m.cd)
+            addr += step
+        }
+    } else if ch == 4 {
+        mach_spu(mut m)
+        if from_ram {
+            for _ in 0u32..words {
+                spu_dma_write(mut m.spu, m.ram[xfer_at(addr)])
+                addr += step
+            }
+        } else {
+            for _ in 0u32..words {
+                m.ram[xfer_at(addr)] = spu_dma_read(mut m.spu)
+                addr += step
+            }
+        }
+        if spu_irq(mut m.spu) { mach_raise(mut m, 0x200) }
+    } else if ch == 6 {
+        let n = dma_burst_words(bcr)
+        for i in 0u32..n {
+            m.ram[xfer_at(addr)] = if i + 1 == n { 0x00FF_FFFF } else { (addr - 4) & 0x00FF_FFFF }
+            addr -= 4
+        }
+        // The CPU is stopped for the whole clear, so it is finished on return.
+        m.cycle += n.to_u64()
+        if dma_done(mut m.dma, ch) { mach_raise(mut m, 8) }
+        return
+    }
+    if sync == 1 { dma_ch_set(mut m.dma, ch, addr & 0x00FF_FFFF, bcr & 0xFFFF) }
+    m.cycle += (words >> 4).to_u64()
+    // The sound chip takes a halfword every 16 cycles or so.
+    xfer_due(mut m, ch, if ch == 4 { words * 16 } else { words })
+}
+
+/// MDEC in and out run against each other through small buffers, so both
+/// channels advance as far as they can whenever either side changes.
+@overflow(wrap)
+pub fn mach_mdec_pump(mut m: Machine) {
+    if m.mdec_in_left == 0 && m.mdec_out_left == 0 { return }
+    let had_in = m.mdec_in_left
+    let had_out = m.mdec_out_left
+    let moving = true
+    while moving {
+        moving = false
+        while m.mdec_in_left > 0 && (mdec_can_in(m.mdec) || mdec_idle(m.mdec)) {
+            mdec_write(mut m.mdec, m.ram[xfer_at(m.mdec_in_addr)])
+            m.mdec_in_addr += m.mdec_in_step
+            m.mdec_in_left -= 1
+            moving = true
+        }
+        while m.mdec_out_left > 0 && mdec_can_out(m.mdec) {
+            // In colour, the DMA port hands out two 8x8 blocks side by side,
+            // row by row, rather than one block after the other.
+            let depth = (mdec_stat(m.mdec) >> 25) & 3
+            let at = if depth >= 2 {
+                let row: u32 = if depth == 3 { 4 } else { 6 }
+                let i = m.mdec_out_pos % (row * 16)
+                let blk = i / (row * 8)
+                let line = (i % (row * 8)) / row
+                m.mdec_out_pos - i + line * row * 2 + blk * row + i % row
+            } else {
+                m.mdec_out_pos
+            }
+            m.ram[xfer_at(m.mdec_out_addr + at * m.mdec_out_step)] = mdec_read(mut m.mdec)
+            m.mdec_out_pos += 1
+            m.mdec_out_left -= 1
+            moving = true
+        }
+    }
+    if had_in != 0 && m.mdec_in_left == 0 { xfer_due(mut m, 0, had_in) }
+    if had_out != 0 && m.mdec_out_left == 0 { xfer_due(mut m, 1, had_out) }
+}

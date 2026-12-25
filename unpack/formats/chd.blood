@@ -1,0 +1,518 @@
+/// MAME CHD version 5 CD images, as `chdman createcd` writes them.
+namespace unpack
+
+const FRAME: u64 = 2448
+const SUB: u64 = 96
+const CD_ZLIB: u64 = 0x63647A6C
+const CD_LZMA: u64 = 0x63646C7A
+const CD_FLAC: u64 = 0x6364666C
+const CD_ZSTD: u64 = 0x63647A73
+/// Map entry kinds.
+const KIND_NONE: u64 = 4
+const KIND_SELF: u64 = 5
+const KIND_PARENT: u64 = 6
+const CACHED: u64 = 16
+
+@derive(Copy)
+priv struct Entry {
+    kind: u64
+    len: u64
+    offset: u64
+    crc: u64
+}
+
+priv struct Hunk {
+    n: u64
+    used: u64
+    data: Vec<u8>
+}
+
+pub struct ChdTrack {
+    pub number: u64
+    pub mode: str
+    pub sector: u64
+    pub audio: bool
+    pub frames: u64
+    pub pregap: u64
+    pub stored: bool
+    /// The track's first frame in the CHD.
+    pub first: u64
+}
+
+pub struct Chd {
+    file: u32
+    size: u64
+    hunk_bytes: u64
+    codecs: [u64; 4]
+    map: Vec<Entry>
+    cache: Vec<Hunk>
+    clock: u64
+    lzma: Lzma
+    ecc: Ecc
+    left: Vec<i64>
+    right: Vec<i64>
+    pub tracks: Vec<ChdTrack>
+}
+
+@derive(Copy)
+priv struct BitStream {
+    at: u64
+}
+
+priv fn stream_peek(b: BitStream, d: [u8], n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n {
+        let at = b.at + i
+        let byte = if (at >> 3) < d.len() { d[at >> 3] } else { 0 }
+        v = (v << 1) | ((byte.to_u64() >> (7 - (at & 7))) & 1)
+    }
+    v
+}
+
+priv fn stream_read(mut b: BitStream, d: [u8], n: u64) -> u64 {
+    let v = stream_peek(b, d, n)
+    b.at += n
+    v
+}
+
+/// The map's Huffman code over 16 kinds, at most 8 bits, read as run-length coded lengths.
+priv fn map_tree(mut b: BitStream, d: [u8]) -> Vec<(u64, u64)> fails { Bad } {
+    let lengths: [u64; 16] = [0; 16]
+    let n: u64 = 0
+    while n < 16 {
+        let v = stream_read(mut b, d, 4)
+        if v != 1 {
+            lengths[n] = v
+            n += 1
+        } else {
+            let w = stream_read(mut b, d, 4)
+            if w == 1 {
+                lengths[n] = 1
+                n += 1
+            } else {
+                let count = stream_read(mut b, d, 4) + 3
+                if count > 16 - n { fail damaged() }
+                for _ in 0..count {
+                    lengths[n] = w
+                    n += 1
+                }
+            }
+        }
+    }
+    let histogram: [u64; 9] = [0; 9]
+    for i in 0u64..16 {
+        if lengths[i] > 8 { fail damaged() }
+        histogram[lengths[i]] += 1
+    }
+    let start: u64 = 0
+    loop (len: u64 = 8) {
+        if len == 0 { break }
+        let next = (start + histogram[len]) >> 1
+        if len != 1 && next * 2 != start + histogram[len] { fail damaged() }
+        histogram[len] = start
+        start = next
+        continue(len - 1)
+    }
+    let table = Vec.filled(256, (0u64, 0u64))
+    for code in 0u64..16 {
+        let len = lengths[code]
+        if len == 0 { continue }
+        let bits = histogram[len]
+        histogram[len] += 1
+        if bits >= (1u64 << len) { fail damaged() }
+        for i in (bits << (8 - len))..((bits + 1) << (8 - len)) { table[i] = (code, len) }
+    }
+    table
+}
+
+priv fn map_symbol(mut b: BitStream, d: [u8], table: Vec<(u64, u64)>) -> u64 fails { Bad } {
+    let (code, len) = table[stream_peek(b, d, 8)]
+    if len == 0 { fail damaged() }
+    b.at += len
+    code
+}
+
+@overflow(wrap)
+priv fn crc16(data: [u8]) -> u64 {
+    let c: u16 = 0xFFFF
+    for byte in data {
+        let x = (c >> 8) ^ byte.to_u16()
+        let y = x ^ (x >> 4)
+        c = (c << 8) ^ (y << 12) ^ (y << 5) ^ y
+    }
+    c.to_u64()
+}
+
+priv fn read_map(file: u32, size: u64, at: u64, hunks: u64, hunk_bytes: u64, unit: u64) -> Vec<Entry> needs { Source } fails { Bad } {
+    let head = fetch(file, at, 16)?
+    let bytes = be(head, 0, 4)?
+    let first = be(head, 4, 6)?
+    let crc = be(head, 10, 2)?
+    let length_bits = be(head, 12, 1)?
+    let self_bits = be(head, 13, 1)?
+    let parent_bits = be(head, 14, 1)?
+    if length_bits > 32 || self_bits > 32 || parent_bits > 32 || bytes > size || bytes > 16_777_216 { fail damaged() }
+    let data = fetch(file, at + 16, bytes)?
+    let b = BitStream { at: 0 }
+    let table = map_tree(mut b, data)?
+    let kinds = Vec.with_capacity<u64>(hunks)
+    let last: u64 = 0
+    let repeat: u64 = 0
+    for _ in 0..hunks {
+        if repeat > 0 {
+            repeat -= 1
+        } else {
+            let v = map_symbol(mut b, data, table)?
+            if v == 7 {
+                repeat = 2 + map_symbol(mut b, data, table)?
+            } else if v == 8 {
+                repeat = 18 + (map_symbol(mut b, data, table)? << 4)
+                repeat += map_symbol(mut b, data, table)?
+            } else {
+                last = v
+            }
+        }
+        kinds.push(last)
+    }
+    let map = Vec.with_capacity<Entry>(hunks)
+    let raw = Vec.with_capacity<u8>(hunks * 12)
+    let next = first
+    let last_self: u64 = 0
+    let last_parent: u64 = 0
+    for n in 0..hunks {
+        let kind = kinds[n]
+        let offset = next
+        let len: u64 = 0
+        let check: u64 = 0
+        if kind < 4 {
+            len = stream_read(mut b, data, length_bits)
+            next += len
+            check = stream_read(mut b, data, 16)
+        } else if kind == KIND_NONE {
+            len = hunk_bytes
+            next += len
+            check = stream_read(mut b, data, 16)
+        } else if kind == KIND_SELF {
+            offset = stream_read(mut b, data, self_bits)
+            last_self = offset
+        } else if kind == KIND_PARENT {
+            offset = stream_read(mut b, data, parent_bits)
+            last_parent = offset
+        } else if kind == 9 || kind == 10 {
+            if kind == 10 { last_self += 1 }
+            kind = KIND_SELF
+            offset = last_self
+        } else if kind == 11 {
+            kind = KIND_PARENT
+            offset = n * hunk_bytes / unit
+            last_parent = offset
+        } else if kind == 12 || kind == 13 {
+            if kind == 13 { last_parent += hunk_bytes / unit }
+            kind = KIND_PARENT
+            offset = last_parent
+        } else {
+            fail damaged()
+        }
+        if len > 0xFF_FFFF || offset > 0xFFFF_FFFF_FFFF { fail damaged() }
+        map.push(Entry { kind, len, offset, crc: check })
+        raw.push(kind.to_u8())
+        for k in 0u64..3 { raw.push(((len >> (16 - k * 8)) & 0xFF).to_u8()) }
+        for k in 0u64..6 { raw.push(((offset >> (40 - k * 8)) & 0xFF).to_u8()) }
+        raw.push((check >> 8).to_u8())
+        raw.push((check & 0xFF).to_u8())
+    }
+    if b.at > data.len() * 8 || crc16(raw) != crc { fail damaged() }
+    map
+}
+
+/// The value after `key:` in a metadata line.
+priv fn meta_word(text: str, key: str) -> str {
+    for word in text.split(" ") {
+        if word.starts_with(key) && word.len() > key.len() && word.byte(key.len()) == ':' {
+            return word[key.len() + 1..word.len()].clone()
+        }
+    }
+    ""
+}
+
+priv fn meta_number(text: str, key: str) -> u64 fails { Bad } {
+    let w = meta_word(text, key)
+    let v = try { std.num.parse_u64(w)? } catch { _ => fail damaged() }
+    if v > 1_000_000 { fail damaged() }
+    v
+}
+
+priv fn meta_number_or(text: str, key: str, other: u64) -> u64 fails { Bad } {
+    if meta_word(text, key).len() == 0 { return other }
+    meta_number(text, key)?
+}
+
+priv fn chd_track(text: str) -> ChdTrack fails { Bad } {
+    let kind = meta_word(text, "TYPE")
+    let (mode, sector) = if kind == "AUDIO" {
+        ("AUDIO", 2352u64)
+    } else if kind == "MODE1" || kind == "MODE1/2048" {
+        ("MODE1/2048", 2048u64)
+    } else if kind == "MODE1_RAW" || kind == "MODE1/2352" {
+        ("MODE1/2352", 2352u64)
+    } else if kind == "MODE2" || kind == "MODE2/2336" {
+        ("MODE2/2336", 2336u64)
+    } else if kind == "MODE2_RAW" || kind == "MODE2/2352" || kind == "CDI/2352" {
+        ("MODE2/2352", 2352u64)
+    } else {
+        fail bad("This CHD has a kind of track that is not supported.")
+    }
+    let pregap = meta_number_or(text, "PREGAP", 0)?
+    let stored = meta_word(text, "PGTYPE").starts_with("V")
+    ChdTrack {
+        number: meta_number(text, "TRACK")?,
+        mode: mode.clone(),
+        sector,
+        audio: kind == "AUDIO",
+        frames: meta_number(text, "FRAMES")?,
+        pregap,
+        stored: stored && pregap > 0,
+        first: 0,
+    }
+}
+
+priv fn read_tracks(file: u32, size: u64, start: u64) -> Vec<ChdTrack> needs { Source } fails { Bad } {
+    let found: Vec<ChdTrack> = []
+    let at = start
+    let seen: u64 = 0
+    while at != 0 {
+        seen += 1
+        if seen > 256 || at >= size { fail damaged() }
+        let head = fetch(file, at, 16)?
+        let len = be(head, 5, 3)?
+        let next = be(head, 8, 8)?
+        if starts(head, 0, "CHTR") || starts(head, 0, "CHT2") || starts(head, 0, "CHGD") || starts(head, 0, "CHGT") {
+            if len > 512 { fail damaged() }
+            let data = fetch(file, at + 16, len)?
+            let end = data.len()
+            while end > 0 && data[end - 1] == 0 { end -= 1 }
+            let text = std.text.from_utf8_lossy(data[0..end])
+            found.push(chd_track(text)?)
+        }
+        at = next
+    }
+    // Put them in disc order: numbers must run 1, 2, 3.
+    let ordered: Vec<ChdTrack> = []
+    let count = found.len()
+    if count == 0 { fail bad("This CHD is not a CD image.") }
+    if count > 99 { fail damaged() }
+    for number in 1..=count {
+        let hit = count
+        for i in 0..found.len() {
+            if found[i].number == number { hit = i }
+        }
+        if hit == count { fail damaged() }
+        ordered.push(ChdTrack {
+            number: number,
+            mode: found[hit].mode.clone(),
+            sector: found[hit].sector,
+            audio: found[hit].audio,
+            frames: found[hit].frames,
+            pregap: found[hit].pregap,
+            stored: found[hit].stored,
+            first: 0,
+        })
+    }
+    ordered
+}
+
+pub fn Chd.open(file: u32, size: u64) -> Chd needs { Source } fails { Bad } {
+    if size < 124 { fail damaged() }
+    let head = fetch(file, 0, 124)?
+    if !starts(head, 0, "MComprHD") { fail bad("This is not a CHD file.") }
+    let version = be(head, 12, 4)?
+    if version != 5 {
+        fail bad("This is an old kind of CHD (version $version). Convert it with a current chdman.")
+    }
+    let codecs: [u64; 4] = [0; 4]
+    for i in 0u64..4 { codecs[i] = be(head, 16 + i * 4, 4)? }
+    let logical = be(head, 32, 8)?
+    let map_at = be(head, 40, 8)?
+    let meta_at = be(head, 48, 8)?
+    let hunk_bytes = be(head, 56, 4)?
+    let unit = be(head, 60, 4)?
+    for i in 104u64..124 {
+        if head[i] != 0 { fail bad("This CHD needs a parent CHD, which is not supported.") }
+    }
+    if unit != FRAME { fail bad("This CHD is not a CD image.") }
+    if hunk_bytes == 0 || hunk_bytes % FRAME != 0 || hunk_bytes > 524_288 { fail damaged() }
+    if logical > DISC_MAX * FRAME / SECTOR { fail bad("This disc is too big for a PSX disc.") }
+    if map_at >= size || meta_at >= size { fail damaged() }
+    let hunks = (logical + hunk_bytes - 1) / hunk_bytes
+    if hunks == 0 || hunks > 400_000 { fail damaged() }
+    let map: Vec<Entry> = []
+    if codecs[0] == 0 {
+        let raw = fetch(file, map_at, hunks * 4)?
+        for n in 0..hunks {
+            let offset = be(raw, n * 4, 4)? * hunk_bytes
+            map.push(Entry { kind: KIND_NONE, len: hunk_bytes, offset, crc: 0x1_0000 })
+        }
+    } else {
+        for i in 0u64..4 {
+            let c = codecs[i]
+            if c != 0 && c != CD_ZLIB && c != CD_LZMA && c != CD_FLAC && c != CD_ZSTD {
+                fail bad("This CHD uses a compression that is not for CDs.")
+            }
+        }
+        map = read_map(file, size, map_at, hunks, hunk_bytes, unit)?
+    }
+    let tracks = read_tracks(file, size, meta_at)?
+    let room = hunks * (hunk_bytes / FRAME)
+    let first: u64 = 0
+    for i in 0..tracks.len() {
+        let frames = tracks[i].frames
+        if frames > room || first > room - frames || (tracks[i].stored && tracks[i].pregap > frames) { fail damaged() }
+        tracks[i].first = first
+        first += (frames + 3) / 4 * 4
+    }
+    Chd {
+        file,
+        size,
+        hunk_bytes,
+        codecs,
+        map,
+        cache: [],
+        clock: 0,
+        lzma: Lzma.new(hunk_bytes, hunk_bytes)?,
+        ecc: Ecc.new(),
+        left: [],
+        right: [],
+        tracks,
+    }
+}
+
+priv fn chd_inflate(data: [u8], want: u64) -> Vec<u8> fails { Bad } {
+    let out = Vec.with_capacity<u8>(want)
+    let got = try {
+        std.compress.deflate.inflate_consumed_into(data, std.compress.deflate.Options { max_out: want }, 32768, mut out)?.written
+    } catch { _ => fail damaged() }
+    if got != want { fail damaged() }
+    out
+}
+
+priv fn chd_zstd(data: [u8], want: u64) -> Vec<u8> fails { Bad } {
+    let out = Vec.with_capacity<u8>(want)
+    let got = try { std.compress.zstd.decompress_into(data, want, mut out)? } catch { _ => fail damaged() }
+    if got != want { fail damaged() }
+    out
+}
+
+/// Turns one compressed CD hunk back into sectors and their subcode.
+priv fn chd_cd(mut c: Chd, codec: u64, move comp: Vec<u8>) -> Vec<u8> needs { Source } fails { Bad } {
+    let frames = c.hunk_bytes / FRAME
+    let sectors = frames * SECTOR
+    let sub_bytes = frames * SUB
+    let flags = (frames + 7) / 8
+    let base: Vec<u8> = []
+    let sub: Vec<u8> = []
+    if codec == CD_FLAC {
+        base = Vec.filled(sectors, 0u8)
+        let used: u64 = 0
+        let done: u64 = 0
+        while done < sectors {
+            let (took, wrote) = flac_frame(comp, used, mut c.left, mut c.right, mut base.slice_mut(done, sectors))?
+            used += took
+            done += wrote
+        }
+        sub = chd_inflate(comp[used..comp.len()], sub_bytes)?
+    } else {
+        let width: u64 = if c.hunk_bytes < 65536 { 2 } else { 3 }
+        let head = flags + width
+        let length = be(comp, flags, width)?
+        if head > comp.len() || length > comp.len() - head { fail damaged() }
+        let tail = comp[head + length..comp.len()]
+        if codec == CD_ZLIB {
+            base = chd_inflate(comp[head..head + length], sectors)?
+            sub = chd_inflate(tail, sub_bytes)?
+        } else if codec == CD_ZSTD {
+            base = chd_zstd(comp[head..head + length], sectors)?
+            sub = chd_zstd(tail, sub_bytes)?
+        } else {
+            base = Vec.filled(sectors, 0u8)
+            lzma_exact(mut c.lzma, comp.slice(head, head + length), mut base.slice_mut(0, sectors))?
+            sub = chd_inflate(tail, sub_bytes)?
+        }
+    }
+    let out = Vec.filled(c.hunk_bytes, 0u8)
+    for i in 0..frames {
+        let at = i * FRAME
+        let _ = std.slice.copy_bytes(mut out[at..at + SECTOR], base[i * SECTOR..(i + 1) * SECTOR])
+        let _ = std.slice.copy_bytes(mut out[at + SECTOR..at + FRAME], sub[i * SUB..(i + 1) * SUB])
+        if codec != CD_FLAC && (comp[i / 8] & (1u8 << (i % 8).to_u8())) != 0 {
+            sync_mark(mut out[at..at + SECTOR])
+            c.ecc.parity(mut out[at..at + SECTOR])
+        }
+    }
+    out
+}
+
+priv fn chd_decode(mut c: Chd, hunk: u64) -> Vec<u8> needs { Source } fails { Bad } {
+    if hunk >= c.map.len() { fail damaged() }
+    let n = hunk
+    // A copy refers to an earlier hunk, so this ends.
+    while c.map[n].kind == KIND_SELF {
+        if c.map[n].offset >= n { fail damaged() }
+        n = c.map[n].offset
+    }
+    let e = c.map[n]
+    if e.kind == KIND_PARENT { fail bad("This CHD needs a parent CHD, which is not supported.") }
+    if e.offset > c.size || e.len > c.size - e.offset || e.len > c.hunk_bytes * 2 { fail damaged() }
+    let data: Vec<u8> = []
+    if e.kind == KIND_NONE {
+        // In an uncompressed CHD a hunk at offset 0 was never written.
+        data = if c.codecs[0] == 0 && e.offset == 0 { Vec.filled(c.hunk_bytes, 0u8) } else { fetch(c.file, e.offset, c.hunk_bytes)? }
+    } else {
+        let codec = c.codecs[e.kind]
+        if codec == 0 { fail damaged() }
+        let comp = fetch(c.file, e.offset, e.len)?
+        data = chd_cd(mut c, codec, move comp)?
+    }
+    if e.crc < 0x1_0000 && crc16(data) != e.crc { fail damaged() }
+    data
+}
+
+/// Where hunk `n` is in the cache, decoding it if it is not.
+priv fn chd_hunk(mut c: Chd, n: u64) -> u64 needs { Source } fails { Bad } {
+    c.clock += 1
+    let oldest: u64 = 0
+    for i in 0..c.cache.len() {
+        if c.cache[i].n == n {
+            c.cache[i].used = c.clock
+            return i
+        }
+        if c.cache[i].used < c.cache[oldest].used { oldest = i }
+    }
+    let data = chd_decode(mut c, n)?
+    let h = Hunk { n, used: c.clock, data }
+    if c.cache.len() < CACHED {
+        c.cache.push(move h)
+        return c.cache.len() - 1
+    }
+    c.cache[oldest] = move h
+    oldest
+}
+
+/// Reads from a track: frames from `first`, `sector` bytes of each, audio turned back to little-endian.
+pub fn Chd.read(mut c: Chd, first: u64, sector: u64, swap: bool, at: u64, mut out: [u8]) needs { Source } fails { Bad } {
+    let per = c.hunk_bytes / FRAME
+    let done: u64 = 0
+    while done < out.len() {
+        let pos = at + done
+        let frame = first + pos / sector
+        let inside = pos % sector
+        let n = std.num.min(sector - inside, out.len() - done)
+        let slot = chd_hunk(mut c, frame / per)?
+        let start = (frame % per) * FRAME
+        if swap {
+            for i in 0..n { out[done + i] = c.cache[slot].data[start + ((inside + i) ^ 1)] }
+        } else {
+            let _ = std.slice.copy_bytes(mut out[done..done + n], c.cache[slot].data[start + inside..start + inside + n])
+        }
+        done += n
+    }
+}

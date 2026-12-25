@@ -1,0 +1,146 @@
+/// Reading the player's files: the host copies bytes on request and nothing more.
+/// Every byte that comes through here is untrusted.
+namespace unpack
+
+/// The one failure: a short, plain sentence shown to the player.
+pub struct Bad {
+    pub why: str
+}
+
+pub fn bad(why: str) -> Bad {
+    Bad { why: why.clone() }
+}
+
+pub fn damaged() -> Bad {
+    bad("This file is damaged.")
+}
+
+pub service Source {
+    /// Copies bytes of input `file` from `at` into `out` and returns how many.
+    fn read(file: u32, at: u64, mut out: [u8]) -> u64
+}
+
+/// A file the player picked.
+pub struct Input {
+    pub name: str
+    pub size: u64
+}
+
+/// The most one request may bring into memory.
+pub const FETCH_MAX: u64 = 67_108_864
+
+/// Fills `out` from `file` at `at`, or fails.
+pub fn fetch_into(file: u32, at: u64, mut out: [u8]) needs { Source } fails { Bad } {
+    let got: u64 = 0
+    let n = out.len()
+    while got < n {
+        let k = Source.read(file, at + got, mut out[got..n])
+        if k == 0 || k > n - got { fail bad("Could not read the file. It may be cut short; pick it again.") }
+        got += k
+    }
+}
+
+pub fn fetch(file: u32, at: u64, n: u64) -> Vec<u8> needs { Source } fails { Bad } {
+    if n > FETCH_MAX || at > 0x0100_0000_0000 { fail damaged() }
+    let v = Vec.filled(n, 0u8)
+    fetch_into(file, at, mut v.slice_mut(0, n))?
+    v
+}
+
+/// Little and big endian numbers, checked against the end of the data.
+pub fn le(d: [u8], at: u64, bytes: u64) -> u64 fails { Bad } {
+    if at > d.len() || bytes > d.len() - at { fail damaged() }
+    let v: u64 = 0
+    loop (i: u64 = bytes) {
+        if i == 0 { break v }
+        v = (v << 8) | d[at + i - 1].to_u64()
+        continue(i - 1)
+    }
+}
+
+pub fn be(d: [u8], at: u64, bytes: u64) -> u64 fails { Bad } {
+    if at > d.len() || bytes > d.len() - at { fail damaged() }
+    let v: u64 = 0
+    for i in 0..bytes { v = (v << 8) | d[at + i].to_u64() }
+    v
+}
+
+pub fn starts(d: [u8], at: u64, word: str) -> bool {
+    let w: [u8] = word
+    if at > d.len() || w.len() > d.len() - at { return false }
+    for i in 0..w.len() {
+        if d[at + i] != w[i] { return false }
+    }
+    true
+}
+
+/// Input read in order, from memory or a file through a small buffer.
+pub struct Feed {
+    file: u32
+    next: u64
+    end: u64
+    buf: Vec<u8>
+    at: u64
+}
+
+const FEED_CHUNK: u64 = 65536
+
+pub fn Feed.memory(move data: Vec<u8>) -> Feed {
+    Feed { file: 0, next: 0, end: 0, buf: data, at: 0 }
+}
+
+pub fn Feed.file(file: u32, start: u64, end: u64) -> Feed {
+    Feed { file, next: start, end, buf: [], at: 0 }
+}
+
+priv fn feed_fill(mut f: Feed) needs { Source } fails { Bad } {
+    if f.next >= f.end { fail damaged() }
+    let n = std.num.min(FEED_CHUNK, f.end - f.next)
+    f.buf.clear()
+    f.buf.resize_u8(n, 0)
+    fetch_into(f.file, f.next, mut f.buf.slice_mut(0, n))?
+    f.next += n
+    f.at = 0
+}
+
+@inline
+pub fn Feed.byte(mut f: Feed) -> u8 needs { Source } fails { Bad } {
+    if f.at >= f.buf.len() { feed_fill(mut f)? }
+    let b = f.buf[f.at]
+    f.at += 1
+    b
+}
+
+/// Copies exactly `out.len()` bytes.
+pub fn Feed.take(mut f: Feed, mut out: [u8]) needs { Source } fails { Bad } {
+    let n = out.len()
+    let got: u64 = 0
+    while got < n {
+        if f.at >= f.buf.len() { feed_fill(mut f)? }
+        let k = std.num.min(n - got, f.buf.len() - f.at)
+        let _ = std.slice.copy_bytes(mut out[got..got + k], f.buf[f.at..f.at + k])
+        f.at += k
+        got += k
+    }
+}
+
+/// Bytes not yet taken.
+pub fn Feed.left(f: Feed) -> u64 {
+    (f.buf.len() - f.at) + (f.end - f.next)
+}
+
+/// Where the next byte comes from in the file (file feeds only).
+pub fn Feed.tell(f: Feed) -> u64 {
+    f.next - (f.buf.len() - f.at)
+}
+
+pub fn Feed.skip(mut f: Feed, n: u64) fails { Bad } {
+    let held = f.buf.len() - f.at
+    if n <= held {
+        f.at += n
+        return
+    }
+    if n - held > f.end - f.next { fail damaged() }
+    f.next += n - held
+    f.at = f.buf.len()
+}

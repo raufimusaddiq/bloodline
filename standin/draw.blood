@@ -1,0 +1,90 @@
+/// The test picture: a moving bar, the frame count, the pads, the save counter and the disc checks.
+namespace standin
+
+priv const BG: u32 = 0xFF0A0A0A
+priv const DITHER: u32 = 0xFF1C1C1C
+priv const GREY: u32 = 0xFF686868
+priv const WHITE: u32 = 0xFFF2F2F2
+priv const CRIMSON: u32 = 0xFF3A1FDC
+
+/// 3x5 glyphs for 0-9 then A-Z, row by row.
+priv const FONT: str = "111101101101111010110010010111111001111100111111001011001111101101111001001111100111001111111100111101111111001001001001111101111101111111101111001111010101111101101110101110101110011100100100011110101101101110111100110100111111100110100100011100101101011101101111101101111010010010111001001001101010101101110101101100100100100111101111111101101110101101101101010101101101010110101110100100010101101111011110101110101101011100010001110111010010010010101101101101111101101101101010101101111111101101101010101101101101010010010111001010100111"
+
+@derive(Copy)
+priv struct Canvas {
+    w: u32
+    h: u32
+}
+
+priv fn rect(cv: Canvas, mut out: [u32], x: u32, y: u32, w: u32, h: u32, color: u32) {
+    for row in y..std.num.min(y + h, cv.h) {
+        for col in x..std.num.min(x + w, cv.w) {
+            out[(row * cv.w + col).to_u64()] = color
+        }
+    }
+}
+
+priv fn glyph(b: u8) -> Option<u64> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u64()) }
+    if b >= 'A' && b <= 'Z' { return .Some((b - 'A').to_u64() + 10) }
+    .None
+}
+
+priv fn text(cv: Canvas, mut out: [u32], x: u32, y: u32, s: u32, value: str, color: u32) {
+    for i in 0..value.len() {
+        if glyph(value.byte(i)) is .Some(g) {
+            for cell in 0..15u32 {
+                if FONT.byte(g * 15 + cell.to_u64()) == '1' {
+                    rect(cv, mut out, x + i.to_u32() * 4 * s + cell % 3 * s, y + cell / 3 * s, s, s, color)
+                }
+            }
+        }
+    }
+}
+
+/// Where each button bit sits on the pad display.
+priv fn pad_row(cv: Canvas, mut out: [u32], mask: u32, bits: u32, y: u32, s: u32) {
+    for i in 0..bits {
+        let lit = (mask >> i) & 1 == 1
+        rect(cv, mut out, 8 * s + i * 10 * s, y, 8 * s, 8 * s, if lit { CRIMSON } else { DITHER })
+    }
+}
+
+pub fn draw(c: Core, mut out: [u32]) {
+    let cv = Canvas { w: c.width(), h: c.height() }
+    let s: u32 = if cv.w >= 640 { 2 } else { 1 }
+    for y in 0..cv.h {
+        for x in 0..cv.w {
+            out[(y * cv.w + x).to_u64()] = if (x + y * 2) % 4 == 0 { DITHER } else { BG }
+        }
+    }
+    let t = c.frame.to_u32()
+    let bar = t * 2 % cv.w
+    rect(cv, mut out, bar, 0, 3 * s, cv.h, GREY)
+    rect(cv, mut out, 0, 0, cv.w, s, WHITE)
+    rect(cv, mut out, 0, cv.h - s, cv.w, s, WHITE)
+    rect(cv, mut out, 0, 0, s, cv.h, WHITE)
+    rect(cv, mut out, cv.w - s, 0, s, cv.h, WHITE)
+
+    text(cv, mut out, 8 * s, 8 * s, 3 * s, "STANDIN", CRIMSON)
+    text(cv, mut out, 8 * s, 28 * s, 2 * s, if c.is_gba() { "GBA" } else { "PSX" }, WHITE)
+    text(cv, mut out, 40 * s, 28 * s, 2 * s, "FRAME ${c.frame}", GREY)
+    text(cv, mut out, 8 * s, 44 * s, 2 * s, "SAVE ${c.counter()}", WHITE)
+    if c.files_count() > 0 {
+        text(cv, mut out, 8 * s, 60 * s, 2 * s, "DISC ${c.good} BAD ${c.bad}", if c.bad == 0 { WHITE } else { CRIMSON })
+    }
+    if c.has_bios() { text(cv, mut out, 8 * s, 76 * s, 2 * s, "BIOS", WHITE) }
+
+    let bits: u32 = if c.is_gba() { 10 } else { 16 }
+    pad_row(cv, mut out, c.held(0), bits, cv.h - 34 * s, s)
+    pad_row(cv, mut out, c.held(1), bits, cv.h - 22 * s, s)
+    if !c.is_gba() {
+        for i in 0..2u32 {
+            let cx = cv.w - 60 * s + i * 30 * s
+            let cy = 34 * s
+            rect(cv, mut out, cx - 12 * s, cy - 12 * s, 24 * s, 24 * s, DITHER)
+            let (sx, sy) = c.stick(i)
+            rect(cv, mut out, cx - 12 * s + sx * 22 * s / 255, cy - 12 * s + sy * 22 * s / 255, 3 * s, 3 * s, CRIMSON)
+        }
+    }
+}

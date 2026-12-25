@@ -1,0 +1,280 @@
+namespace psx
+
+priv const dma_BASE: u32 = 0x1F801080
+priv const dma_DPCR: u32 = 0x1F8010F0
+priv const dma_DICR: u32 = 0x1F8010F4
+priv const dma_CHCR_MASK: u32 = 0x7177_0703
+priv const dma_OTC_CHCR_MASK: u32 = 0x5100_0000
+priv const dma_LL_LIMIT: u32 = 4096
+
+@derive(Copy)
+priv struct dma_Channel {
+    madr: u32 = 0
+    bcr: u32 = 0
+    chcr: u32 = 0
+    active: bool = false
+}
+
+pub struct Dma {
+    priv ch: [dma_Channel; 7]
+    priv dpcr: u32
+    priv dicr_lo: u32
+    priv flags: u32
+    priv irq_prev: bool
+    priv irq_edge: bool
+}
+
+pub fn Dma.new() -> Dma {
+    Dma {
+        ch: [dma_Channel {}, dma_Channel {}, dma_Channel {}, dma_Channel {}, dma_Channel {}, dma_Channel {}, dma_Channel {}]
+        dpcr: 0x0765_4321
+        dicr_lo: 0
+        flags: 0
+        irq_prev: false
+        irq_edge: false
+    }
+}
+
+pub fn dma_addr_mask(addr: u32) -> u32 { addr & 0x00FF_FFFC }
+
+pub fn dma_madr_mask(v: u32) -> u32 { v & 0x00FF_FFFF }
+
+@overflow(wrap)
+pub fn dma_step_addr(addr: u32, words: u32, decrement: bool) -> u32 {
+    let delta = words << 2
+    let base = addr & 0x00FF_FFFC
+    let r = if decrement { base - delta } else { base + delta }
+    r & 0x00FF_FFFC
+}
+
+pub fn dma_burst_words(bcr: u32) -> u32 {
+    let w = bcr & 0xFFFF
+    if w == 0 { 0x10000 } else { w }
+}
+
+pub fn dma_slice_block_words(bcr: u32) -> u32 {
+    let w = bcr & 0xFFFF
+    if w == 0 { 0x10000 } else { w }
+}
+
+pub fn dma_slice_blocks(bcr: u32) -> u32 {
+    let w = (bcr >> 16) & 0xFFFF
+    if w == 0 { 0x10000 } else { w }
+}
+
+pub fn dma_chcr_decrement(chcr: u32) -> bool { (chcr & 2) != 0 }
+pub fn dma_chcr_sync(chcr: u32) -> u32 { (chcr >> 9) & 3 }
+pub fn dma_chcr_chopping(chcr: u32) -> bool { (chcr & 0x100) != 0 }
+
+pub fn dma_chopping_words(chcr: u32) -> u32 {
+    let n = (chcr >> 16) & 7
+    1 << n
+}
+
+pub fn dma_chopping_cycles(chcr: u32) -> u32 {
+    let n = (chcr >> 20) & 7
+    1 << n
+}
+
+pub fn dma_burst_next(madr: u32, bcr: u32, chcr: u32) -> u32 {
+    dma_step_addr(madr, dma_burst_words(bcr), dma_chcr_decrement(chcr))
+}
+
+pub fn dma_slice_next(madr: u32, bcr: u32, chcr: u32) -> u32 {
+    dma_step_addr(madr, dma_slice_block_words(bcr), dma_chcr_decrement(chcr))
+}
+
+pub fn dma_ll_words(header: u32) -> u32 { (header >> 24) & 0xFF }
+
+pub fn dma_ll_is_end(addr: u32) -> bool { (addr & 0x00FF_FFFF) == 0x00FF_FFFF }
+
+pub fn dma_ll_next(header: u32) -> u32 {
+    let n = header & 0x00FF_FFFF
+    if n == 0x00FF_FFFF { n } else { n & 0x00FF_FFFC }
+}
+
+pub fn dma_ll_is_loop(cur: u32, next: u32, first: u32, prev: u32) -> bool {
+    let n = next & 0x00FF_FFFC
+    let c = cur & 0x00FF_FFFC
+    if n == c { return true }
+    if first != 0 && n == (first & 0x00FF_FFFC) { return true }
+    if prev != 0 && n == (prev & 0x00FF_FFFC) { return true }
+    false
+}
+
+pub fn dma_ll_safe_next(cur: u32, header: u32, first: u32, prev: u32, nodes: u32) -> u32 {
+    let n = dma_ll_next(header)
+    if n == 0x00FF_FFFF { return n }
+    if nodes >= dma_LL_LIMIT { return 0x00FF_FFFF }
+    if dma_ll_is_loop(cur, n, first, prev) { return 0x00FF_FFFF }
+    n
+}
+
+priv fn dma_master_flag(d: Dma) -> bool {
+    if (d.dicr_lo & 0x8000) != 0 { return true }
+    (d.dicr_lo & 0x0080_0000) != 0 && d.flags != 0
+}
+
+priv fn dma_dicr_read(d: Dma) -> u32 {
+    let v = (d.dicr_lo & 0x00FF_807F) | ((d.flags & 0x7F) << 24)
+    if dma_master_flag(d) { v |= 0x8000_0000 }
+    v
+}
+
+priv fn dma_ch_master_enabled(d: Dma, ch: u32) -> bool {
+    let bit: u32 = 8 << ((ch & 7) * 4)
+    (d.dpcr & bit) != 0
+}
+
+pub fn dma_read(d: Dma, addr: u32) -> u32 {
+    if addr < dma_BASE || addr >= dma_BASE + 0x80 { return 0 }
+    let off = (addr - dma_BASE) & ~3
+    let shift = (addr & 3) * 8
+    let word: u32 = 0
+    if off < 0x70 {
+        let ch = (off >> 4) & 7
+        if ch > 6 { return 0 }
+        let i = ch.to_u64()
+        let reg = (off >> 2) & 3
+        if reg == 0 { word = d.ch[i].madr & 0x00FF_FFFF }
+        else if reg == 1 { word = d.ch[i].bcr }
+        else if reg == 2 {
+            word = if ch == 6 { (d.ch[i].chcr & dma_OTC_CHCR_MASK) | 2 } else { d.ch[i].chcr & dma_CHCR_MASK }
+        } else { word = 0 }
+    } else if off == 0x70 {
+        word = d.dpcr
+    } else if off == 0x74 {
+        word = dma_dicr_read(d)
+    } else {
+        word = 0
+    }
+    if shift == 0 { word } else { word >> shift }
+}
+
+@overflow(wrap)
+priv fn dma_write_chcr(mut d: Dma, ch: u32, mask: u32, data: u32) -> u32 {
+    let i = ch.to_u64()
+    let old = d.ch[i]
+    let start_bits: u32 = 0
+    if ch == 6 {
+        let wmask = mask & dma_OTC_CHCR_MASK
+        let nv = (old.chcr & ~wmask) | (data & wmask)
+        nv = nv & dma_OTC_CHCR_MASK
+        d.ch[i].chcr = nv
+        if (nv & 0x0100_0000) == 0 { d.ch[i].active = false }
+        let master = dma_ch_master_enabled(d, 6)
+        if master && (nv & 0x0100_0000) != 0 && (nv & 0x1000_0000) != 0 && !d.ch[i].active {
+            d.ch[i].active = true
+            d.ch[i].chcr = nv & ~0x1000_0000
+            start_bits = 1 << 6
+        }
+    } else {
+        let merged = (old.chcr & ~mask) | (data & mask)
+        let nv = merged & dma_CHCR_MASK
+        if (nv & 0x0100_0000) == 0 { d.ch[i].active = false }
+        let started = false
+        if dma_ch_master_enabled(d, ch) && (nv & 0x0100_0000) != 0 && !d.ch[i].active {
+            let sync = (nv >> 9) & 3
+            let trig = (nv & 0x1000_0000) != 0
+            let should = if sync == 0 { trig || ch == 4 } else if sync == 1 || sync == 2 { true } else { false }
+            if should {
+                d.ch[i].active = true
+                d.ch[i].chcr = nv & ~0x1000_0000
+                start_bits = 1 << ch
+                started = true
+            }
+        }
+        if !started { d.ch[i].chcr = nv }
+    }
+    start_bits
+}
+
+@overflow(wrap)
+priv fn dma_write_dicr(mut d: Dma, mask: u32, data: u32) {
+    let old_master = dma_master_flag(d)
+    let lo_keep = d.dicr_lo
+    let new_lo = ((lo_keep & ~mask) | (data & mask)) & 0x00FF_803F
+    d.dicr_lo = new_lo
+    let clear_flags = (data >> 24) & (mask >> 24) & 0x7F
+    d.flags = d.flags & ~clear_flags
+    let new_master = dma_master_flag(d)
+    if !old_master && new_master { d.irq_edge = true }
+    d.irq_prev = new_master
+}
+
+pub fn dma_write(mut d: Dma, addr: u32, size: u32, v: u32) -> u32 {
+    if addr < dma_BASE || addr >= dma_BASE + 0x80 { return 0 }
+    let bytes: u32 = if size >= 4 { 4 } else if size == 2 { 2 } else if size == 1 { 1 } else { return 0 }
+    let raw_off = addr - dma_BASE
+    let off = raw_off & ~3
+    let shift = (raw_off & 3) * 8
+    let nb = bytes
+    let maxb = 4 - (shift >> 3)
+    if nb > maxb { nb = maxb }
+    let base_mask: u32 = if nb == 4 { 0xFFFF_FFFF } else if nb == 2 { 0xFFFF } else if nb == 1 { 0xFF } else { 0 }
+    let mask = base_mask << shift
+    let data = ((v & base_mask) << shift) & mask
+    if off < 0x70 {
+        let ch = (off >> 4) & 7
+        if ch > 6 { return 0 }
+        let i = ch.to_u64()
+        let reg = (off >> 2) & 3
+        if reg == 0 {
+            let old = d.ch[i].madr & 0x00FF_FFFF
+            let nv = ((old & ~mask) | (data & mask)) & 0x00FF_FFFF
+            d.ch[i].madr = nv
+            0
+        } else if reg == 1 {
+            let old = d.ch[i].bcr
+            d.ch[i].bcr = (old & ~mask) | (data & mask)
+            0
+        } else if reg == 2 {
+            dma_write_chcr(mut d, ch, mask, data)
+        } else {
+            0
+        }
+    } else if off == 0x70 {
+        d.dpcr = (d.dpcr & ~mask) | (data & mask)
+        0
+    } else if off == 0x74 {
+        dma_write_dicr(mut d, mask, data)
+        0
+    } else {
+        0
+    }
+}
+
+pub fn dma_done(mut d: Dma, ch: u32) -> bool {
+    if ch > 6 { return false }
+    let i = ch.to_u64()
+    let old_master = dma_master_flag(d)
+    d.ch[i].chcr = d.ch[i].chcr & ~0x0100_0000
+    d.ch[i].active = false
+    let mask_bit: u32 = 1 << (16 + ch)
+    let master_en = (d.dicr_lo & 0x0080_0000) != 0
+    if (d.dicr_lo & mask_bit) != 0 && master_en {
+        d.flags = d.flags | (1 << ch)
+    }
+    let new_master = dma_master_flag(d)
+    let edge = !old_master && new_master
+    d.irq_prev = new_master
+    edge
+}
+
+pub fn dma_irq(mut d: Dma) -> bool {
+    let e = d.irq_edge
+    d.irq_edge = false
+    e
+}
+
+pub fn dma_ch_madr(d: Dma, ch: u32) -> u32 { d.ch[(ch & 7).to_u64() % 7].madr }
+
+pub fn dma_ch_bcr(d: Dma, ch: u32) -> u32 { d.ch[(ch & 7).to_u64() % 7].bcr }
+
+pub fn dma_ch_chcr(d: Dma, ch: u32) -> u32 { d.ch[(ch & 7).to_u64() % 7].chcr }
+
+pub fn dma_ch_set(mut d: Dma, ch: u32, madr: u32, bcr: u32) {
+    let i = (ch & 7).to_u64() % 7
+    d.ch[i].madr = madr
+    d.ch[i].bcr = bcr
+}

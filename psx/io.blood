@@ -1,0 +1,150 @@
+namespace psx
+
+// Hardware registers at 1F801000h-1F801FFFh. `addr` is physical.
+
+priv fn io_word(m: Machine, addr: u32) -> u32 {
+    m.io[((addr & 0xFFC) >> 2).to_u64()]
+}
+
+pub fn mach_io_read(mut m: Machine, addr: u32, size: u32) -> u32 {
+    let off = addr & 0xFFF
+    let sh = (addr & 3) * 8
+    if off >= 0xC00 {
+        mach_spu(mut m)
+        let lo = spu_read16(m.spu, addr & 0x1FFF_FFFE).to_u32()
+        if size == 4 { return lo | (spu_read16(m.spu, (addr + 2) & 0x1FFF_FFFE).to_u32() << 16) }
+        if size == 1 { return (lo >> ((addr & 1) * 8)) & 0xFF }
+        return lo
+    }
+    if off >= 0x040 && off < 0x050 {
+        mach_sio(mut m)
+        let v = sio_read(mut m.sio, addr, size)
+        m.next_event = 0
+        return v
+    }
+    if off >= 0x050 && off < 0x060 {
+        return if (off & 0xC) == 4 { 5 >> sh } else { io_word(m, addr) >> sh }
+    }
+    if off >= 0x070 && off < 0x078 {
+        let v = if off < 0x074 { m.irq_status } else { m.irq_mask }
+        return v >> sh
+    }
+    if off >= 0x080 && off < 0x100 {
+        return dma_read(m.dma, addr)
+    }
+    if off >= 0x100 && off < 0x130 {
+        mach_timers(mut m)
+        return tim_read(mut m.timers, addr & 0xFFFF_FFFC) >> sh
+    }
+    if off >= 0x800 && off < 0x804 {
+        mach_cd(mut m)
+        let v = cd_read8(mut m.cd, off & 3).to_u32()
+        if size == 1 { return v }
+        if (off & 3) == 2 {
+            let v2 = v | (cd_read8(mut m.cd, 2).to_u32() << 8)
+            if size == 2 { return v2 }
+            let c = cd_read8(mut m.cd, 2).to_u32()
+            let d = cd_read8(mut m.cd, 2).to_u32()
+            return v2 | (c << 16) | (d << 24)
+        }
+        return v | (v << 8) | (v << 16) | (v << 24)
+    }
+    if off >= 0x810 && off < 0x818 {
+        mach_gpu(mut m)
+        let v = if off < 0x814 { gpu_read(mut m.gpu) } else { gpu_stat(m.gpu) }
+        return v >> sh
+    }
+    if off >= 0x820 && off < 0x828 {
+        let v = if off < 0x824 { mdec_read(mut m.mdec) } else { mdec_stat(m.mdec) }
+        if off < 0x824 { mach_mdec_pump(mut m) }
+        return v >> sh
+    }
+    io_word(m, addr) >> sh
+}
+
+/// `val` holds the value in its low bytes, `size` is 1, 2 or 4.
+@overflow(wrap)
+pub fn mach_io_write(mut m: Machine, addr: u32, val: u32, size: u32) {
+    let off = addr & 0xFFF
+    let sh = (addr & 3) * 8
+    if off >= 0xC00 {
+        mach_spu(mut m)
+        if size == 4 {
+            spu_write16(mut m.spu, addr & 0x1FFF_FFFE, (val & 0xFFFF).to_u16())
+            spu_write16(mut m.spu, (addr + 2) & 0x1FFF_FFFE, (val >> 16).to_u16())
+        } else if (addr & 1) == 0 {
+            // A byte store puts the whole halfword on the bus.
+            spu_write16(mut m.spu, addr, (val & 0xFFFF).to_u16())
+        }
+        if spu_irq(mut m.spu) { mach_raise(mut m, 0x200) }
+        return
+    }
+    if off >= 0x040 && off < 0x050 {
+        mach_sio(mut m)
+        sio_write(mut m.sio, addr, size, val)
+        m.next_event = 0
+        return
+    }
+    // The interrupt and DMA ports are 32 bits wide whatever the store is: they
+    // take the whole register.
+    if off >= 0x070 && off < 0x078 {
+        if off < 0x074 {
+            m.irq_status &= val << sh
+        } else {
+            m.irq_mask = (val << sh) & 0x7FF
+        }
+        mach_irq(mut m)
+        return
+    }
+    if off >= 0x080 && off < 0x100 {
+        // A program may start the next transfer before this one has been
+        // marked finished; finish it first so the new one is not lost.
+        if off < 0x0F0 && (off & 0xC) == 8 { mach_dma_flush(mut m, ((off >> 4) - 8).to_u64()) }
+        let start = dma_write(mut m.dma, addr & 0xFFFF_FFFC, 4, val << sh)
+        if start != 0 {
+            for ch in 0u32..7u32 {
+                if (start & (1u32 << ch)) != 0 { mach_dma_start(mut m, ch) }
+            }
+        }
+        if dma_irq(mut m.dma) { mach_raise(mut m, 8) }
+        m.next_event = 0
+        return
+    }
+    if off >= 0x100 && off < 0x130 {
+        mach_timers(mut m)
+        tim_write(mut m.timers, addr & 0xFFFF_FFFC, val << sh)
+        m.next_event = 0
+        return
+    }
+    if off >= 0x800 && off < 0x804 {
+        mach_cd(mut m)
+        let port = off & 3
+        cd_write8(mut m.cd, port, (val & 0xFF).to_u8())
+        if port == 3 && (val & 7) != 0 { m.cd_line = false }
+        mach_cd(mut m)
+        m.next_event = 0
+        return
+    }
+    if off >= 0x810 && off < 0x818 {
+        mach_gpu(mut m)
+        if off < 0x814 {
+            gpu_gp0(mut m.gpu, val)
+        } else {
+            gpu_gp1(mut m.gpu, val)
+        }
+        m.next_event = 0
+        return
+    }
+    if off >= 0x820 && off < 0x828 {
+        if off < 0x824 { mdec_write(mut m.mdec, val) } else { mdec_control(mut m.mdec, val) }
+        mach_mdec_pump(mut m)
+        return
+    }
+    let i = ((addr & 0xFFC) >> 2).to_u64()
+    if size == 4 {
+        m.io[i] = val
+    } else {
+        let mask: u32 = if size == 2 { 0xFFFF } else { 0xFF }
+        m.io[i] = (m.io[i] & ~(mask << sh)) | ((val & mask) << sh)
+    }
+}

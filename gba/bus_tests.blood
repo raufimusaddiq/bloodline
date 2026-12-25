@@ -1,0 +1,88 @@
+namespace gba
+
+test "ram and palette mirrors" {
+    let m = Machine.new()
+    bus_write8(mut m, 0x02000005, 0xAB)
+    assert bus_read8(m, 0x02040005) == 0xAB
+    bus_write16(mut m, 0x03000010, 0x1234)
+    assert bus_read16(m, 0x03008010) == 0x1234
+    assert bus_read16(m, 0x03FFFFFC) ==
+        bus_read16(m, 0x03007FFC)
+    bus_write16(mut m, 0x05000020, 0x0001)
+    bus_write8(mut m, 0x05000020, 2)
+    assert bus_read16(m, 0x05000020) == 0x0202
+}
+
+test "video byte stores" {
+    let m = Machine.new()
+    // bitmap mode 3: BG byte store becomes halfword, OBJ byte store ignored
+    bus_write16(mut m, 0x04000000, 3)
+    bus_write8(mut m, 0x06000010, 3)
+    assert bus_read16(m, 0x06000010) == 0x0303
+    bus_write8(mut m, 0x06014010, 2)
+    assert bus_read16(m, 0x06014010) == 0
+    // OAM byte store ignored
+    bus_write8(mut m, 0x07000010, 1)
+    assert bus_read16(m, 0x07000010) == 0
+}
+
+test "rom mirrors and the unused pattern" {
+    let m = Machine.new()
+    let rom: [u8; 4] = [0x78, 0x56, 0x34, 0x12]
+    assert cpu_load_rom(mut m, rom)
+    assert bus_read32(m, 0x08000000) == 0x12345678
+    assert bus_read32(m, 0x0A000000) == 0x12345678
+    assert bus_read32(m, 0x0C000000) == 0x12345678
+    // Past the end, each halfword is its own address divided by two.
+    let addr: u32 = 0x08400000
+    assert bus_read16(m, addr) == 0
+    assert bus_read16(m, addr + 6) == 3
+}
+
+test "interrupt flags are acknowledged by writing ones" {
+    let m = Machine.new()
+    cpu_reset(mut m)
+    bus_raise(mut m, 0x0005)
+    bus_write8(mut m, 0x04000202, 1)
+    assert bus_read16(m, 0x04000202) == 4
+    bus_write16(mut m, 0x04000202, 4)
+    assert bus_read16(m, 0x04000202) == 0
+}
+
+test "keypad register and keypad interrupt" {
+    let m = Machine.new()
+    cpu_reset(mut m)
+    assert bus_read16(m, 0x04000130) == 0x3FF
+    bus_write16(mut m, 0x04000132, 0x4009)
+    m.keys = 8
+    bus_check_keys(mut m)
+    assert bus_read16(m, 0x04000130) == 0x3F7
+    assert bus_read16(m, 0x04000202) == 0x1000
+}
+
+test "vcount and vblank flag follow the clock" {
+    let m = Machine.new()
+    let rom: [u8; 4] = [0xFE, 0xFF, 0xFF, 0xEA]
+    assert cpu_load_rom(mut m, rom)
+    sys_run_frame(mut m)
+    assert bus_read16(m, 0x04000006) == 160
+    assert (bus_read16(m, 0x04000004) & 1) == 1
+    let at = m.cycles
+    sys_run_frame(mut m)
+    let taken = m.cycles - at
+    assert taken >= 280800 && taken <= 280970
+}
+
+test "timer interrupt wakes a halted cpu" {
+    let m = Machine.new()
+    let rom: [u8; 4] = [0xFE, 0xFF, 0xFF, 0xEA]
+    assert cpu_load_rom(mut m, rom)
+    bus_write16(mut m, 0x04000200, 0x0008)
+    bus_write16(mut m, 0x04000102, 0x0000)
+    bus_write16(mut m, 0x04000100, 0xFF00)
+    bus_write16(mut m, 0x04000102, 0x00C0)
+    m.halted = true
+    let _c = cpu_run(mut m, 1000)
+    assert !m.halted
+    assert (bus_read16(m, 0x04000202) & 8) != 0
+}

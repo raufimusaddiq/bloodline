@@ -1,0 +1,127 @@
+namespace menu
+
+/// The plain dark ground: faint wide rings and a little grain.
+priv fn ground(mut c: Canvas, cx: i32, cy: i32, cell: i32) {
+    let size = std.num.max(cell, 1)
+    let ring = std.num.max(std.num.max(c.w, c.h) / 7, 40).to_f32()
+    let y: i32 = 0
+    while y < c.h {
+        let dy = (y - cy).to_f32()
+        let x: i32 = 0
+        while x < c.w {
+            let dx = (x - cx).to_f32()
+            let turns = std.f32.sqrt(dx * dx + dy * dy) / ring
+            let frac = turns - std.f32.floor(turns)
+            let n = jitter(x / size, y / size)
+            let v: i32 = 12
+            if frac < 0.36 { v += 1 }
+            if frac < 0.05 { v += 2 }
+            if n < 40 { v += 4 } else if n > 990 { v -= 4 }
+            let g = v.to_u32()
+            c.rect(x, y, size, size, 0xFF000000 | (g << 16) | (g << 8) | g)
+            x += size
+        }
+        y += size
+    }
+}
+
+/// Flagstones running away from the viewer, drawn as thin faint joints.
+priv fn flags_floor(mut c: Canvas, r: Box, vanish: i32, hair: f32) {
+    let top = r.y.to_f32()
+    let bottom = (r.y + r.h).to_f32()
+    if r.h < 4 || r.w < 4 { return }
+    let left = r.x.to_f32()
+    let right = (r.x + r.w).to_f32()
+    c.line(left, top, right, top, hair, C_INK2, 90)
+    let y = top + hair * 7.0
+    let gap = hair * 10.0
+    for _ in 0..24 {
+        if y >= bottom { break }
+        c.line(left, y, right, y, hair, C_INK3, 16)
+        y += gap
+        gap = gap * 1.35
+    }
+    let step = std.num.max(r.w / 7, (hair * 40.0).to_i32() + 1)
+    let x = r.x + step / 2
+    let far = std.f32.max(bottom - top, 1.0)
+    let drop = std.f32.min(far, hair * 260.0)
+    while x < r.x + r.w {
+        let lean = (x - vanish).to_f32() * drop / (hair * 380.0)
+        c.line(x.to_f32(), top, x.to_f32() + lean, top + drop, hair, C_INK3, 15)
+        x += step
+    }
+    // Fine dust lying thickest at the far edge.
+    let cell = std.num.max(hair.to_i32(), 1)
+    for i in 0i32..(r.w / cell / 2) {
+        let px = r.x + jitter(i, r.w) * r.w / 1024
+        let deep = jitter(r.y, i) * jitter(i, 3) / 1024
+        c.rect(px, r.y + 2 + deep * std.num.min(r.h, cell * 30) / 1024, cell, cell, C_INK1)
+    }
+}
+
+/// A thin arch of cut stone behind an altar.
+priv fn arch(mut c: Canvas, st: Station, scale: f32, floor: i32) {
+    if st.u <= 0.0 { return }
+    let cx = st.cx.to_f32()
+    let u = st.u
+    let spring = st.base.to_f32() - u * 52.0
+    let hair = std.f32.max(scale, 1.0)
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    for ring in 0i32..2 {
+        let r = if ring == 0 { u * 50.0 } else { u * 56.0 }
+        let strength: i32 = if ring == 0 { 78 } else { 46 }
+        for i in 0i32..33 {
+            let a = 3.14159265 * (1.0 + i.to_f32() / 32.0)
+            let x = cx + std.f32.cos(a) * r
+            let y = spring + std.f32.sin(a) * r
+            if i > 0 { c.line(px, py, x, y, hair, C_INK3, strength) }
+            px = x
+            py = y
+        }
+        c.line(cx - r, spring, cx - r, floor.to_f32(), hair, C_INK3, strength)
+        c.line(cx + r, spring, cx + r, floor.to_f32(), hair, C_INK3, strength)
+    }
+    for i in 1i32..8 {
+        let a = 3.14159265 * (1.0 + i.to_f32() / 8.0)
+        c.line(cx + std.f32.cos(a) * u * 50.0, spring + std.f32.sin(a) * u * 50.0, cx + std.f32.cos(a) * u * 56.0, spring + std.f32.sin(a) * u * 56.0, hair, C_INK3, 70)
+    }
+    // Shading in the recess, fading downward.
+    let cell = std.num.max((scale * 2.0).to_i32(), 2)
+    let y = (spring - u * 50.0).to_i32() / cell
+    while y * cell < spring.to_i32() + (u * 16.0).to_i32() {
+        let x = (cx - u * 49.0).to_i32() / cell
+        while x * cell < (cx + u * 49.0).to_i32() {
+            let dx = (x * cell).to_f32() - cx
+            let dy = std.f32.min((y * cell).to_f32() - spring, 0.0)
+            let q = (dx * dx + dy * dy) / (u * u * 2401.0)
+            if q < 1.0 && q > 0.55 && ((x + y) & 1) == 0 && jitter(x, y) < 700 { c.rect(x * cell, y * cell, cell / 2 + 1, cell / 2 + 1, C_INK1) }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// The flagstones drawn under one altar, kept clear of every word.
+priv fn patch(st: Station) -> Box {
+    if st.u <= 0.0 { return Box {} }
+    Box { x: st.cx - (st.u * 57.0).to_i32(), y: st.base - (st.u * 12.0).to_i32(), w: (st.u * 114.0).to_i32(), h: (st.u * 24.0).to_i32() }
+}
+
+/// The empty hall with one or two altars' places in it.
+pub fn hall(mut c: Canvas, a: Station, b: Station, scale: f32) {
+    let cell = std.num.max((scale + 0.5).to_i32(), 1)
+    ground(mut c, a.cx, a.base - (a.u * 45.0).to_i32(), cell)
+    let near = patch(a)
+    let far = patch(b)
+    arch(mut c, a, scale, near.y)
+    arch(mut c, b, scale, far.y)
+    flags_floor(mut c, near, a.cx, std.f32.max(scale, 1.0))
+    flags_floor(mut c, far, b.cx, std.f32.max(scale, 1.0))
+}
+
+pub fn paint_hall(mut s: State) {
+    let p = s.plan
+    let scale = s.scale
+    hall(mut s.bg, p.a, p.b, scale)
+}

@@ -1,0 +1,1919 @@
+namespace psx
+
+// PSX CD-ROM controller (CXD1199-ish host interface) and XA/CDDA audio.
+// No heap allocation after Cdrom.new(): all buffers are preallocated fixed Vecs.
+
+const cd_RING: u32 = 48
+const cd_SECTOR: u32 = 2352
+const cd_QMAX: u32 = 16
+const cd_XA_CAP: u32 = 32768
+const cd_CYC_SECTOR_1: i64 = 451584
+const cd_CYC_SECTOR_2: i64 = 225792
+const cd_STEP_37800: u32 = 56174
+const cd_STEP_18900: u32 = 28087
+const cd_CMD_LAT: i64 = 20000
+const cd_ACK_GAP: i64 = 3000
+const cd_FIRST: i64 = 30000
+const cd_FIRST_LATE: i64 = 60000
+const cd_GETID_WAIT: i64 = 18944
+const cd_PAUSE_1: i64 = 0x21181c
+const cd_PAUSE_2: i64 = 0x10bd93
+const cd_PAUSE_IDLE: i64 = 0x1df2
+const cd_STOP_1: i64 = 0xd38aca
+const cd_STOP_2: i64 = 0x18a6076
+const cd_STOP_IDLE: i64 = 0x1d7b
+const cd_SEEK_BASE: i64 = 0x40000
+const cd_SPINUP: i64 = 0x40000
+const cd_READTOC_SECOND: i64 = 33868800
+const cd_XA_POS: [i32; 4] = [0, 60, 115, 98]
+const cd_XA_NEG: [i32; 4] = [0, 0, -52, -55]
+
+pub struct Cdrom {
+    disc: Disc,
+    has_disc: bool,
+    now: i64,
+    next_ok: i64,
+    bank: u8,
+    param: Vec<u8>,
+    param_len: u32,
+    result: Vec<u8>,
+    result_len: u32,
+    result_pos: u32,
+    result_ready: bool,
+    q_type: Vec<u8>,
+    q_at: Vec<i64>,
+    q_len: Vec<u8>,
+    q_data: Vec<u8>,
+    q_head: u32,
+    q_count: u32,
+    cur_int: u8,
+    hintmask: u8,
+    busy: bool,
+    cmd: u8,
+    cmd_timer: i64,
+    status: u8,
+    mode: u8,
+    filter_file: u8,
+    filter_channel: u8,
+    muted: bool,
+    setloc_lba: i32,
+    setloc_pending: bool,
+    cur_lba: i32,
+    op_kind: u8,
+    op_at: i64,
+    op_arg: i32,
+    read_active: bool,
+    read_lba: i32,
+    read_next: i64,
+    read_last_lba: i32,
+    read_last_valid: bool,
+    play_started: bool,
+    play_start_lba: i32,
+    play_origin: i64,
+    play_skip_frames: i64,
+    play_tick_lba: i32,
+    play_track_end: i32,
+    play_fast: i32,
+    play_fast_at: i64,
+    play_audio_frames: i64,
+    ring_lba: Vec<i32>,
+    ring_data: Vec<u8>,
+    deliver_buf: Vec<u8>,
+    pending_buf: Vec<u8>,
+    pending_valid: bool,
+    pending_at: i64,
+    pending_status: u8,
+    latest_hdr: Vec<u8>,
+    latest_valid: bool,
+    latest_lba: i32,
+    data_buf: Vec<u8>,
+    data_len: u32,
+    data_pos: u32,
+    drq: bool,
+    atv_pend: Vec<u8>,
+    atv_act: Vec<u8>,
+    adp_mute: bool,
+    ci_reg: u8,
+    xa_raw: Vec<u8>,
+    xa_pcm: Vec<i32>,
+    xa_head: u32,
+    xa_tail: u32,
+    xa_count: u32,
+    xa_phase: u32,
+    xa_step: u32,
+    xa_l_old: i32,
+    xa_l_older: i32,
+    xa_r_old: i32,
+    xa_r_older: i32,
+    /// Sectors whose subchannel Q does not check out (LibCrypt), from the disc's .sbi.
+    q_bad: Vec<i32>,
+}
+
+pub fn Cdrom.new() -> Cdrom {
+    let atv_pend: Vec<u8> = Vec.filled(4, 0u8)
+    let atv_act: Vec<u8> = Vec.filled(4, 0u8)
+    atv_pend[0] = 0x80
+    atv_pend[2] = 0x80
+    atv_act[0] = 0x80
+    atv_act[2] = 0x80
+    let rl: Vec<i32> = Vec.filled(cd_RING.to_u64(), -1i32)
+    let empty_disc = Disc {
+        tracks: Vec.new<DiscTrack>(),
+        files: Vec.new<str>(),
+        file_sizes: Vec.new<u64>(),
+        leadout_lba: 150,
+        first_track: 1,
+        last_track: 1,
+        region_tag: "SCEI",
+        licensed: true,
+    }
+    Cdrom {
+        disc: empty_disc,
+        has_disc: false,
+        now: 0,
+        next_ok: 0,
+        bank: 0,
+        param: Vec.filled(16, 0u8),
+        param_len: 0,
+        result: Vec.filled(16, 0u8),
+        result_len: 0,
+        result_pos: 0,
+        result_ready: false,
+        q_type: Vec.filled(cd_QMAX.to_u64(), 0u8),
+        q_at: Vec.filled(cd_QMAX.to_u64(), 0i64),
+        q_len: Vec.filled(cd_QMAX.to_u64(), 0u8),
+        q_data: Vec.filled((cd_QMAX * 16).to_u64(), 0u8),
+        q_head: 0,
+        q_count: 0,
+        cur_int: 0,
+        hintmask: 0x1f,
+        busy: false,
+        cmd: 0,
+        cmd_timer: 0,
+        status: 0,
+        mode: 0x20,
+        filter_file: 0,
+        filter_channel: 0,
+        muted: false,
+        setloc_lba: 0,
+        setloc_pending: false,
+        cur_lba: 150,
+        op_kind: 0,
+        op_at: 0,
+        op_arg: 0,
+        read_active: false,
+        read_lba: 150,
+        read_next: 0,
+        read_last_lba: 150,
+        read_last_valid: false,
+        play_started: false,
+        play_start_lba: 150,
+        play_origin: 0,
+        play_skip_frames: 0,
+        play_tick_lba: 150,
+        play_track_end: 150,
+        play_fast: 0,
+        play_fast_at: 0,
+        play_audio_frames: 0,
+        ring_lba: rl,
+        ring_data: Vec.filled((cd_RING * cd_SECTOR).to_u64(), 0u8),
+        deliver_buf: Vec.filled(cd_SECTOR.to_u64(), 0u8),
+        pending_buf: Vec.filled(cd_SECTOR.to_u64(), 0u8),
+        pending_valid: false,
+        pending_at: 0,
+        pending_status: 0,
+        latest_hdr: Vec.filled(8, 0u8),
+        latest_valid: false,
+        latest_lba: 0,
+        data_buf: Vec.filled(2340, 0u8),
+        data_len: 0,
+        data_pos: 0,
+        drq: false,
+        atv_pend: atv_pend,
+        atv_act: atv_act,
+        adp_mute: false,
+        ci_reg: 0,
+        xa_raw: Vec.filled(cd_SECTOR.to_u64(), 0u8),
+        xa_pcm: Vec.filled(cd_XA_CAP.to_u64(), 0i32),
+        xa_head: 0,
+        xa_tail: 0,
+        xa_count: 0,
+        xa_phase: 0,
+        xa_step: cd_STEP_37800,
+        xa_l_old: 0,
+        xa_l_older: 0,
+        xa_r_old: 0,
+        xa_r_older: 0,
+        q_bad: Vec.new<i32>(),
+    }
+}
+
+priv fn cd_ring_slot(lba: i32) -> u64 {
+    (lba.to_u32() % cd_RING).to_u64()
+}
+
+priv fn cd_ring_has(c: Cdrom, lba: i32) -> bool {
+    if lba < 0 { return false }
+    let slot = cd_ring_slot(lba)
+    c.ring_lba[slot] == lba
+}
+
+/// The sector GetlocP reports: the drive drops a Q that fails its check, so on a listed sector
+/// it still holds the last good one.
+priv fn cd_q_lba(c: Cdrom) -> i32 {
+    let lba = c.cur_lba
+    for _ in 0..c.q_bad.len() {
+        if !c.q_bad.contains(lba) || lba <= 0 { break }
+        lba -= 1
+    }
+    lba
+}
+
+const cd_SBI_MAX: u64 = 4096
+
+/// Takes a .sbi: "SBI\0", then for each altered sector its BCD position, a type and the bytes of
+/// that type. The position is all that is needed. False leaves nothing changed.
+pub fn cd_load_sbi(mut c: Cdrom, data: [u8]) -> bool {
+    if data.len() < 4 || data[0] != 'S' || data[1] != 'B' || data[2] != 'I' || data[3] != 0 { return false }
+    let found: Vec<i32> = []
+    let at: u64 = 4
+    while at < data.len() {
+        if found.len() >= cd_SBI_MAX || data.len() - at < 4 { return false }
+        let lba = disc_lba_from_bcd(data[at], data[at + 1], data[at + 2])
+        let kind = data[at + 3]
+        let body: u64 = if kind == 1 { 10 } else if kind == 2 || kind == 3 { 3 } else { 0 }
+        if lba < 0 || body == 0 || data.len() - at - 4 < body { return false }
+        found.push(lba)
+        at += 4 + body
+    }
+    c.q_bad = move found
+    true
+}
+
+priv fn cd_first_lba(c: Cdrom) -> i32 {
+    if c.disc.tracks.len() > 0 {
+        let v = c.disc.tracks[0].index1_lba
+        if v >= 150 { v } else { 150 }
+    } else { 150 }
+}
+
+@overflow(wrap)
+priv fn cd_track_index(c: Cdrom, lba: i32) -> i32 {
+    let i: u64 = 0
+    while i < c.disc.tracks.len() {
+        let t = c.disc.tracks[i]
+        if lba >= t.index0_lba && lba < t.end_lba { return i.to_i32() }
+        i += 1
+    }
+    -1
+}
+
+priv fn cd_track_is_audio(c: Cdrom, lba: i32) -> bool {
+    let idx = cd_track_index(c, lba)
+    if idx < 0 { return false }
+    c.disc.tracks[idx.to_u64()].mode is .Audio
+}
+
+priv fn cd_disc_is_audio(c: Cdrom) -> bool {
+    if c.disc.tracks.len() == 0 { return false }
+    let i: u64 = 0
+    while i < c.disc.tracks.len() {
+        if !(c.disc.tracks[i].mode is .Audio) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn cd_disc_type(c: Cdrom) -> u8 {
+    let data_found = false
+    let is_mode2 = false
+    let i: u64 = 0
+    while i < c.disc.tracks.len() {
+        let m = c.disc.tracks[i].mode
+        if !(m is .Audio) && !data_found {
+            data_found = true
+            if m is .Mode2_2352 || m is .Mode2_2336 { is_mode2 = true }
+        }
+        i += 1
+    }
+    if is_mode2 { 0x20 } else { 0x00 }
+}
+
+priv fn cd_stat(c: Cdrom) -> u8 {
+    c.status | (if (c.mode & 0x10) != 0 { 8u8 } else { 0u8 })
+}
+
+priv fn cd_irq_line(c: Cdrom) -> bool {
+    (c.cur_int & c.hintmask & 0x07) != 0
+}
+
+// ---- queued interrupt responses (sorted by scheduled time) ----
+
+@overflow(wrap)
+priv fn cd_q_push(mut c: Cdrom, ty: u8, at: i64, data: [u8]) {
+    if c.q_count >= cd_QMAX { return }
+    let n = if data.len() > 16 { 16 } else { data.len() }
+    let pos = c.q_count
+    while pos > c.q_head && c.q_at[pos.to_u64() - 1] > at { pos -= 1 }
+    let k = c.q_count
+    while k > pos {
+        let ku = k.to_u64()
+        let pu = (k - 1).to_u64()
+        c.q_type[ku] = c.q_type[pu]
+        c.q_at[ku] = c.q_at[pu]
+        c.q_len[ku] = c.q_len[pu]
+        let j: u64 = 0
+        while j < 16 {
+            c.q_data[ku * 16 + j] = c.q_data[pu * 16 + j]
+            j += 1
+        }
+        k -= 1
+    }
+    let pk = pos.to_u64()
+    c.q_type[pk] = ty
+    c.q_at[pk] = at
+    c.q_len[pk] = n.to_u8()
+    let j: u64 = 0
+    while j < n {
+        c.q_data[pk * 16 + j] = data[j]
+        j += 1
+    }
+    c.q_count += 1
+}
+
+priv fn cd_q_push1(mut c: Cdrom, ty: u8, at: i64, b0: u8) {
+    let r: [u8; 1] = [b0]
+    cd_q_push(mut c, ty, at, r)
+}
+
+priv fn cd_q_push2(mut c: Cdrom, ty: u8, at: i64, b0: u8, b1: u8) {
+    let r: [u8; 2] = [b0, b1]
+    cd_q_push(mut c, ty, at, r)
+}
+
+@overflow(wrap)
+priv fn cd_deliver_ready(mut c: Cdrom) {
+    if c.cur_int != 0 { return }
+    if c.q_head >= c.q_count { return }
+    let h = c.q_head.to_u64()
+    if c.now < c.q_at[h] || c.now < c.next_ok { return }
+    c.cur_int = c.q_type[h]
+    let n = c.q_len[h].to_u32()
+    c.result_len = if n > 16 { 16 } else { n }
+    c.result_pos = 0
+    c.result_ready = c.result_len > 0
+    let i: u32 = 0
+    while i < c.result_len {
+        c.result[i.to_u64()] = c.q_data[h * 16 + i.to_u64()]
+        i += 1
+    }
+    c.q_head += 1
+    if c.q_head >= c.q_count {
+        c.q_head = 0
+        c.q_count = 0
+    }
+}
+
+priv fn cd_flush_pending(mut c: Cdrom) {
+    if c.cur_int != 0 || !c.pending_valid { return }
+    let i: u64 = 0
+    while i < cd_SECTOR.to_u64() {
+        c.deliver_buf[i] = c.pending_buf[i]
+        i += 1
+    }
+    c.pending_valid = false
+    let _ = cd_q_push1(mut c, 1, c.pending_at, c.pending_status)
+}
+
+@overflow(wrap)
+priv fn cd_copy_ring_to(mut dst: [u8], c: Cdrom, slot: u64) {
+    let base = slot * cd_SECTOR.to_u64()
+    let n = if dst.len() < cd_SECTOR.to_u64() { dst.len() } else { cd_SECTOR.to_u64() }
+    let i: u64 = 0
+    while i < n {
+        dst[i] = c.ring_data[base + i]
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn cd_need_lba(c: Cdrom) -> i32 {
+    if !c.has_disc { return -1 }
+    let start: i32 = -1
+    let end: i32 = c.disc.leadout_lba
+    if (c.status & 0x40) != 0 && (c.op_kind == 3 || c.op_kind == 4) {
+        start = c.op_arg
+        if c.op_kind == 4 && (c.mode & 0x02) != 0 {
+            let idx = cd_track_index(c, start)
+            if idx >= 0 { end = c.disc.tracks[idx.to_u64()].end_lba }
+        }
+    } else if c.read_active && (c.status & 0x20) != 0 {
+        start = c.read_lba
+    } else if c.play_started && (c.status & 0x80) != 0 {
+        start = c.play_tick_lba
+        if (c.mode & 0x02) != 0 { end = c.play_track_end }
+    }
+    if start < 0 { return -1 }
+    if start < 150 { start = 150 }
+    if start >= end || start >= c.disc.leadout_lba { return -1 }
+    let lba = start
+    let limit = start + cd_RING.to_i32()
+    while lba < limit {
+        if lba >= end || lba >= c.disc.leadout_lba { break }
+        let slot = cd_ring_slot(lba)
+        if c.ring_lba[slot] != lba { return lba }
+        lba += 1
+    }
+    -1
+}
+
+@overflow(wrap)
+pub fn cd_supply(mut c: Cdrom, lba: i32, raw: [u8]) {
+    if lba < 0 { return }
+    let slot = cd_ring_slot(lba)
+    c.ring_lba[slot] = lba
+    let base = slot * cd_SECTOR.to_u64()
+    let n = if raw.len() < cd_SECTOR.to_u64() { raw.len() } else { cd_SECTOR.to_u64() }
+    let i: u64 = 0
+    while i < n {
+        c.ring_data[base + i] = raw[i]
+        i += 1
+    }
+    while i < cd_SECTOR.to_u64() {
+        c.ring_data[base + i] = 0
+        i += 1
+    }
+}
+
+pub fn cd_next(c: Cdrom) -> i32 {
+    (c.cur_int & 0x07).to_i32()
+}
+
+pub fn cd_wanted(c: Cdrom) -> i32 { cd_need_lba(c) }
+
+pub fn cd_insert(mut c: Cdrom, move d: Disc) {
+    c.disc = d
+    c.q_bad.clear()
+    c.has_disc = true
+    cd_reset_state(mut c)
+}
+
+pub fn cd_eject(mut c: Cdrom) {
+    c.has_disc = false
+    c.disc.tracks.clear()
+    c.disc.files.clear()
+    c.disc.file_sizes.clear()
+    c.disc.leadout_lba = 150
+    c.disc.first_track = 1
+    c.disc.last_track = 1
+    cd_reset_state(mut c)
+}
+
+@overflow(wrap)
+priv fn cd_reset_state(mut c: Cdrom) {
+    c.next_ok = c.now
+    c.bank = 0
+    c.param_len = 0
+    c.result_len = 0
+    c.result_pos = 0
+    c.result_ready = false
+    c.q_head = 0
+    c.q_count = 0
+    c.cur_int = 0
+    c.hintmask = 0x1f
+    c.busy = false
+    c.cmd = 0
+    c.cmd_timer = 0
+    c.status = if c.has_disc { 0x02 } else { 0x00 }
+    c.mode = 0x20
+    c.filter_file = 0
+    c.filter_channel = 0
+    c.muted = false
+    c.setloc_lba = 0
+    c.setloc_pending = false
+    c.cur_lba = if c.has_disc { cd_first_lba(c) } else { 150 }
+    c.op_kind = 0
+    c.op_at = 0
+    c.op_arg = 0
+    c.read_active = false
+    c.read_lba = c.cur_lba
+    c.read_next = 0
+    c.read_last_lba = c.cur_lba
+    c.read_last_valid = false
+    c.play_started = false
+    c.play_start_lba = c.cur_lba
+    c.play_origin = c.now
+    c.play_skip_frames = 0
+    c.play_tick_lba = c.cur_lba
+    c.play_track_end = c.disc.leadout_lba
+    c.play_fast = 0
+    c.play_fast_at = c.now
+    c.play_audio_frames = 0
+    c.pending_valid = false
+    c.pending_at = 0
+    c.pending_status = 0
+    c.latest_valid = false
+    c.latest_lba = 0
+    let i: u64 = 0
+    while i < c.latest_hdr.len() {
+        c.latest_hdr[i] = 0
+        i += 1
+    }
+    c.data_len = 0
+    c.data_pos = 0
+    c.drq = false
+    c.adp_mute = false
+    c.ci_reg = 0
+    c.xa_head = 0
+    c.xa_tail = 0
+    c.xa_count = 0
+    c.xa_phase = 0
+    c.xa_l_old = 0
+    c.xa_l_older = 0
+    c.xa_r_old = 0
+    c.xa_r_older = 0
+    let r: u64 = 0
+    while r < cd_RING.to_u64() {
+        c.ring_lba[r] = -1
+        r += 1
+    }
+}
+
+
+priv fn cd_clamp16(v: i32) -> i32 {
+    if v > 32767 { 32767 } else if v < -32768 { -32768 } else { v }
+}
+
+@overflow(wrap)
+priv fn cd_xa_calc_amp(amp: i32, f0: i32, f1: i32, old: i32, older: i32) -> i32 {
+    let pred = (old * f0 + older * f1 + 32) / 64
+    cd_clamp16(amp + pred)
+}
+
+@overflow(wrap)
+priv fn cd_xa_push(mut c: Cdrom, l: i32, r: i32) {
+    if c.xa_count + 2 > cd_XA_CAP { return }
+    let t = c.xa_tail.to_u64()
+    c.xa_pcm[t] = l
+    c.xa_pcm[(t + 1) % cd_XA_CAP.to_u64()] = r
+    c.xa_tail = (c.xa_tail + 2) % cd_XA_CAP
+    c.xa_count += 2
+}
+
+@overflow(wrap)
+priv fn cd_xa_decode_sector(mut c: Cdrom, ci: u8) {
+    let stereo = (ci & 0x03) == 1
+    let rate19 = (ci & 0x04) != 0
+    let b8 = (ci & 0x10) != 0
+    c.xa_step = if rate19 { cd_STEP_18900 } else { cd_STEP_37800 }
+    let l_old = c.xa_l_old
+    let l_older = c.xa_l_older
+    let r_old = c.xa_r_old
+    let r_older = c.xa_r_older
+    let g: u64 = 0
+    while g < 18 {
+        let base = 24 + g * 128
+        if !b8 {
+            if stereo {
+                let blk: u64 = 0
+                while blk < 4 {
+                    let hl = c.xa_raw[(base + 4 + blk * 2) & 4095]
+                    let hr = c.xa_raw[(base + 4 + blk * 2 + 1) & 4095]
+                    let cl = (hl & 0x0f).to_i32()
+                    let effl = if cl > 12 { 9 } else { cl }
+                    let shl = 12 - effl
+                    let fl = ((hl >> 4) & 0x03).to_u64()
+                    let cr = (hr & 0x0f).to_i32()
+                    let effr = if cr > 12 { 9 } else { cr }
+                    let shr = 12 - effr
+                    let fr = ((hr >> 4) & 0x03).to_u64()
+                    let f0l = cd_XA_POS[fl & 3]
+                    let f1l = cd_XA_NEG[fl & 3]
+                    let f0r = cd_XA_POS[fr & 3]
+                    let f1r = cd_XA_NEG[fr & 3]
+                    let j: u64 = 0
+                    while j < 28 {
+                        let by = c.xa_raw[(base + 16 + j * 4 + blk) & 4095]
+                        let nl0 = (by & 0x0f).to_i32()
+                        let nl = if nl0 >= 8 { nl0 - 16 } else { nl0 }
+                        let nr0 = ((by >> 4) & 0x0f).to_i32()
+                        let nr = if nr0 >= 8 { nr0 - 16 } else { nr0 }
+                        let sl = cd_xa_calc_amp(nl << shl, f0l, f1l, l_old, l_older)
+                        let sr = cd_xa_calc_amp(nr << shr, f0r, f1r, r_old, r_older)
+                        l_older = l_old
+                        l_old = sl
+                        r_older = r_old
+                        r_old = sr
+                        cd_xa_push(mut c, sl, sr)
+                        j += 1
+                    }
+                    blk += 1
+                }
+            } else {
+                let blk: u64 = 0
+                while blk < 4 {
+                    let nib: u64 = 0
+                    while nib < 2 {
+                        let h = c.xa_raw[(base + 4 + blk * 2 + nib) & 4095]
+                        let cc = (h & 0x0f).to_i32()
+                        let eff = if cc > 12 { 9 } else { cc }
+                        let sh = 12 - eff
+                        let fi = ((h >> 4) & 0x03).to_u64()
+                        let f0 = cd_XA_POS[fi & 3]
+                        let f1 = cd_XA_NEG[fi & 3]
+                        let j: u64 = 0
+                        while j < 28 {
+                            let by = c.xa_raw[(base + 16 + j * 4 + blk) & 4095]
+                            let raw = if nib == 0 { (by & 0x0f).to_i32() } else { ((by >> 4) & 0x0f).to_i32() }
+                            let n = if raw >= 8 { raw - 16 } else { raw }
+                            let s = cd_xa_calc_amp(n << sh, f0, f1, l_old, l_older)
+                            l_older = l_old
+                            l_old = s
+                            cd_xa_push(mut c, s, s)
+                            j += 1
+                        }
+                        nib += 1
+                    }
+                    blk += 1
+                }
+            }
+        } else {
+            if stereo {
+                let blk: u64 = 0
+                while blk < 2 {
+                    let hl = c.xa_raw[(base + 4 + blk * 2) & 4095]
+                    let hr = c.xa_raw[(base + 4 + blk * 2 + 1) & 4095]
+                    let cl = (hl & 0x0f).to_i32()
+                    let effl = if cl > 12 { 9 } else { cl }
+                    let fl = ((hl >> 4) & 0x03).to_u64()
+                    let cr = (hr & 0x0f).to_i32()
+                    let effr = if cr > 12 { 9 } else { cr }
+                    let fr = ((hr >> 4) & 0x03).to_u64()
+                    let f0l = cd_XA_POS[fl & 3]
+                    let f1l = cd_XA_NEG[fl & 3]
+                    let f0r = cd_XA_POS[fr & 3]
+                    let f1r = cd_XA_NEG[fr & 3]
+                    let j: u64 = 0
+                    while j < 28 {
+                        let bl = c.xa_raw[(base + 16 + j * 4 + blk * 2) & 4095]
+                        let br = c.xa_raw[(base + 16 + j * 4 + blk * 2 + 1) & 4095]
+                        let tl = if bl >= 128 { bl.to_i32() - 256 } else { bl.to_i32() }
+                        let tr = if br >= 128 { br.to_i32() - 256 } else { br.to_i32() }
+                        let al = (tl << 8) >> effl
+                        let ar = (tr << 8) >> effr
+                        let sl = cd_xa_calc_amp(al, f0l, f1l, l_old, l_older)
+                        let sr = cd_xa_calc_amp(ar, f0r, f1r, r_old, r_older)
+                        l_older = l_old
+                        l_old = sl
+                        r_older = r_old
+                        r_old = sr
+                        cd_xa_push(mut c, sl, sr)
+                        j += 1
+                    }
+                    blk += 1
+                }
+            } else {
+                let blk: u64 = 0
+                while blk < 4 {
+                    let h = c.xa_raw[(base + 4 + blk) & 4095]
+                    let cc = (h & 0x0f).to_i32()
+                    let eff = if cc > 12 { 9 } else { cc }
+                    let fi = ((h >> 4) & 0x03).to_u64()
+                    let f0 = cd_XA_POS[fi & 3]
+                    let f1 = cd_XA_NEG[fi & 3]
+                    let j: u64 = 0
+                    while j < 28 {
+                        let bb = c.xa_raw[(base + 16 + j * 4 + blk) & 4095]
+                        let t = if bb >= 128 { bb.to_i32() - 256 } else { bb.to_i32() }
+                        let a = (t << 8) >> eff
+                        let s = cd_xa_calc_amp(a, f0, f1, l_old, l_older)
+                        l_older = l_old
+                        l_old = s
+                        cd_xa_push(mut c, s, s)
+                        j += 1
+                    }
+                    blk += 1
+                }
+            }
+        }
+        g += 1
+    }
+    c.xa_l_old = l_old
+    c.xa_l_older = l_older
+    c.xa_r_old = r_old
+    c.xa_r_older = r_older
+}
+
+@overflow(wrap)
+priv fn cd_xa_next(mut c: Cdrom) -> (i32, i32) {
+    if c.xa_count < 2 { return (0, 0) }
+    let mask: u64 = (cd_XA_CAP - 1).to_u64()
+    let h = c.xa_head.to_u64() & mask
+    let l0 = c.xa_pcm[h]
+    let r0 = c.xa_pcm[(h + 1) & mask]
+    if c.xa_count < 4 {
+        c.xa_head = (c.xa_head + 2) % cd_XA_CAP
+        c.xa_count -= 2
+        c.xa_phase = 0
+        return (l0, r0)
+    }
+    let h2 = (h + 2) & mask
+    let l1 = c.xa_pcm[h2]
+    let r1 = c.xa_pcm[(h2 + 1) & mask]
+    let frac = c.xa_phase.to_i64()
+    let l = l0.to_i64() + (((l1 - l0).to_i64() * frac) >> 16)
+    let r = r0.to_i64() + (((r1 - r0).to_i64() * frac) >> 16)
+    let phase = c.xa_phase + c.xa_step
+    while phase >= 65536 {
+        phase -= 65536
+        c.xa_head = (c.xa_head + 2) % cd_XA_CAP
+        if c.xa_count >= 2 { c.xa_count -= 2 }
+    }
+    c.xa_phase = phase
+    (cd_clamp16(l.to_i32()), cd_clamp16(r.to_i32()))
+}
+
+@overflow(wrap)
+pub fn cd_audio(mut c: Cdrom) -> u32 {
+    let xl: i32 = 0
+    let xr: i32 = 0
+    if c.xa_count >= 2 {
+        let (a, b) = cd_xa_next(mut c)
+        if !c.adp_mute {
+            xl = a
+            xr = b
+        }
+    }
+    let cl: i32 = 0
+    let cr: i32 = 0
+    if c.play_started && (c.status & 0x80) != 0 && (c.status & 0x40) == 0 {
+        let abs_frame = c.play_audio_frames + c.play_skip_frames
+        if abs_frame >= 0 {
+            let sec = abs_frame / 588
+            let fr = abs_frame % 588
+            let lba = c.play_start_lba + sec.to_i32()
+            if lba >= 0 && lba < c.disc.leadout_lba && cd_track_is_audio(c, lba) {
+                let slot = cd_ring_slot(lba)
+                if c.ring_lba[slot] == lba {
+                    let pos = slot * cd_SECTOR.to_u64() + (fr.to_u64() & 0xffff) * 4
+                    if pos + 3 < c.ring_data.len() {
+                        let lu = c.ring_data[pos].to_i32() | (c.ring_data[pos + 1].to_i32() << 8)
+                        let ru = c.ring_data[pos + 2].to_i32() | (c.ring_data[pos + 3].to_i32() << 8)
+                        cl = if lu >= 32768 { lu - 65536 } else { lu }
+                        cr = if ru >= 32768 { ru - 65536 } else { ru }
+                    }
+                }
+            }
+        }
+        let fps: i64 = if (c.mode & 0x80) != 0 { 2 } else { 1 }
+        c.play_audio_frames += fps
+    }
+    if c.muted {
+        cl = 0
+        cr = 0
+        xl = 0
+        xr = 0
+    }
+    let sl = cl + xl
+    let sr = cr + xr
+    let a0 = c.atv_act[0].to_i32()
+    let a1 = c.atv_act[1].to_i32()
+    let a2 = c.atv_act[2].to_i32()
+    let a3 = c.atv_act[3].to_i32()
+    let ol = cd_clamp16((sl * a0 + sr * a3) / 128)
+    let orr = cd_clamp16((sl * a1 + sr * a2) / 128)
+    ((ol & 0xffff).to_u32()) | (((orr & 0xffff).to_u32()) << 16)
+}
+
+
+@overflow(wrap)
+priv fn cd_start_data_request(mut c: Cdrom) {
+    let sz: u32 = if (c.mode & 0x20) != 0 { 2340 } else { 2048 }
+    let off: u64 = if sz == 2340 {
+        12
+    } else if c.deliver_buf[15] == 2 { 24 } else { 16 }
+    let i: u64 = 0
+    let n = sz.to_u64()
+    while i < n {
+        let si = off + i
+        c.data_buf[i] = if si < cd_SECTOR.to_u64() { c.deliver_buf[si] } else { 0 }
+        i += 1
+    }
+    c.data_len = sz
+    c.data_pos = 0
+    c.drq = true
+}
+
+@overflow(wrap)
+pub fn cd_read8(mut c: Cdrom, port: u32) -> u8 {
+    let r = port & 3
+    if r == 0 {
+        let v: u8 = c.bank & 3
+        if c.xa_count > 0 { v |= 0x04 }
+        if c.param_len == 0 { v |= 0x08 }
+        if c.param_len < 16 { v |= 0x10 }
+        if c.result_ready { v |= 0x20 }
+        if c.drq && c.data_pos < c.data_len { v |= 0x40 }
+        if c.busy { v |= 0x80 }
+        return v
+    }
+    if r == 1 {
+        if !c.result_ready { return 0 }
+        let pos = c.result_pos.to_u64()
+        let b = if pos < c.result.len() { c.result[pos] } else { 0 }
+        c.result_pos += 1
+        if c.result_pos >= c.result_len { c.result_ready = false }
+        if c.result_pos >= 16 { c.result_pos = 0 }
+        return b
+    }
+    if r == 2 {
+        if c.data_len == 0 { return 0 }
+        if c.data_pos < c.data_len {
+            let p = c.data_pos.to_u64()
+            let b = if p < c.data_buf.len() { c.data_buf[p] } else { 0 }
+            c.data_pos += 1
+            if c.data_pos >= c.data_len { c.drq = false }
+            return b
+        }
+        if c.data_len == 2048 { return c.data_buf[2040] }
+        if c.data_len == 2340 { return c.data_buf[2336] }
+        return 0
+    }
+    if (c.bank & 1) == 1 {
+        return (c.cur_int & 0x07) | 0xE0
+    }
+    (c.hintmask & 0x1f) | 0xE0
+}
+
+@overflow(wrap)
+pub fn cd_write8(mut c: Cdrom, port: u32, v: u8) {
+    let r = port & 3
+    if r == 0 {
+        c.bank = v & 3
+        return
+    }
+    let b = c.bank & 3
+    if b == 0 {
+        if r == 1 {
+            c.cmd = v
+            c.busy = true
+            c.cmd_timer = c.now + cd_CMD_LAT
+        } else if r == 2 {
+            if c.param_len < 16 {
+                c.param[c.param_len.to_u64()] = v
+                c.param_len += 1
+            }
+        } else if r == 3 {
+            if (v & 0x80) != 0 { cd_start_data_request(mut c) }
+        }
+        return
+    }
+    if b == 1 {
+        if r == 1 {
+            // WRDATA sound map upload: accepted and ignored (no sound map).
+        } else if r == 2 {
+            c.hintmask = v & 0x1f
+        } else if r == 3 {
+            if (v & 0x07) != 0 {
+                if c.cur_int != 0 {
+                    c.next_ok = c.now + cd_ACK_GAP
+                    let kept = (c.cur_int & (0xFF ^ (v & 0x07))) & 0x07
+                    // The response bytes stay readable until the next one arrives.
+                    c.cur_int = kept
+                }
+                if c.cur_int == 0 && c.busy && c.cmd_timer < c.now { c.cmd_timer = c.now }
+            }
+            if (v & 0x20) != 0 {
+                c.xa_head = 0
+                c.xa_tail = 0
+                c.xa_count = 0
+                c.xa_phase = 0
+            }
+            if (v & 0x40) != 0 { c.param_len = 0 }
+            if (v & 0x80) != 0 {
+                c.xa_head = 0
+                c.xa_tail = 0
+                c.xa_count = 0
+                c.xa_phase = 0
+                c.drq = false
+                c.data_len = 0
+                c.mode = 0x20
+            }
+            if c.cur_int == 0 {
+                cd_flush_pending(mut c)
+                cd_deliver_ready(mut c)
+            }
+        }
+        return
+    }
+    if b == 2 {
+        if r == 1 {
+            c.ci_reg = v
+        } else if r == 2 {
+            c.atv_pend[0] = v
+        } else if r == 3 {
+            c.atv_pend[1] = v
+        }
+        return
+    }
+    // bank 3
+    if r == 1 {
+        c.atv_pend[2] = v
+    } else if r == 2 {
+        c.atv_pend[3] = v
+    } else if r == 3 {
+        c.adp_mute = (v & 0x01) != 0
+        if (v & 0x20) != 0 {
+            let i: u64 = 0
+            while i < 4 {
+                c.atv_act[i] = c.atv_pend[i]
+                i += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn cd_dma_word(mut c: Cdrom) -> u32 {
+    let b0 = cd_read8(mut c, 2).to_u32()
+    let b1 = cd_read8(mut c, 2).to_u32()
+    let b2 = cd_read8(mut c, 2).to_u32()
+    let b3 = cd_read8(mut c, 2).to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+
+@overflow(wrap)
+priv fn cd_seek_cycles(c: Cdrom, target: i32) -> i64 {
+    let d: i64 = if target >= c.cur_lba { target.to_i64() - c.cur_lba.to_i64() } else { c.cur_lba.to_i64() - target.to_i64() }
+    let extra = if d * 32 > 0x200000 { 0x200000 } else { d * 32 }
+    let cyc = cd_SEEK_BASE + extra
+    if (c.status & 0x02) == 0 { cyc += cd_SPINUP }
+    if (c.mode & 0x80) != 0 { cyc /= 2 }
+    cyc
+}
+
+@overflow(wrap)
+priv fn cd_deliver_data(mut c: Cdrom, base: u64, statb: u8) {
+    if c.cur_int == 0 {
+        let i: u64 = 0
+        while i < cd_SECTOR.to_u64() {
+            c.deliver_buf[i] = c.ring_data[base + i]
+            i += 1
+        }
+        cd_q_push1(mut c, 1, c.now, statb)
+    } else {
+        let i: u64 = 0
+        while i < cd_SECTOR.to_u64() {
+            c.pending_buf[i] = c.ring_data[base + i]
+            i += 1
+        }
+        c.pending_at = c.now
+        c.pending_status = statb
+        c.pending_valid = true
+    }
+}
+
+@overflow(wrap)
+priv fn cd_read_step(mut c: Cdrom) {
+    if !c.read_active || (c.status & 0x20) == 0 { return }
+    let lba = c.read_lba
+    if lba >= c.disc.leadout_lba {
+        c.read_active = false
+        c.status &= 0xDF
+        c.cur_lba = c.disc.leadout_lba
+        cd_q_push1(mut c, 4, c.now, cd_stat(c))
+        return
+    }
+    let slot = cd_ring_slot(lba)
+    if c.ring_lba[slot] != lba { return }
+    let base = slot * cd_SECTOR.to_u64()
+    let i: u64 = 0
+    while i < 8 {
+        c.latest_hdr[i] = c.ring_data[base + 12 + i]
+        i += 1
+    }
+    c.latest_valid = true
+    c.latest_lba = lba
+    c.read_lba = lba + 1
+    c.read_last_lba = lba
+    c.read_last_valid = true
+    c.cur_lba = lba
+    let interval = if (c.mode & 0x80) != 0 { cd_CYC_SECTOR_2 } else { cd_CYC_SECTOR_1 }
+    c.read_next += interval
+    if c.read_next <= c.now { c.read_next = c.now + interval }
+    if cd_track_is_audio(c, lba) {
+        if (c.mode & 0x01) == 0 {
+            c.read_active = false
+            c.status &= 0xDF
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, c.now, es, 0x40)
+            return
+        }
+        cd_deliver_data(mut c, base, cd_stat(c))
+        return
+    }
+    if (c.mode & 0x40) != 0 && c.ring_data[base + 15] == 2 {
+        let sub = c.ring_data[base + 18]
+        if (sub & 0x44) == 0x44 {
+            let file = c.ring_data[base + 16]
+            let chan = c.ring_data[base + 17]
+            let filt = (c.mode & 0x08) != 0
+            let matchf = !filt || (file == c.filter_file && (chan & 0x1f) == (c.filter_channel & 0x1f))
+            if matchf {
+                let ci = c.ring_data[base + 19]
+                let j: u64 = 0
+                while j < cd_SECTOR.to_u64() {
+                    c.xa_raw[j] = c.ring_data[base + j]
+                    j += 1
+                }
+                cd_xa_decode_sector(mut c, ci)
+            }
+            return
+        }
+    }
+    if (c.mode & 0x08) != 0 && c.ring_data[base + 15] == 2 {
+        let sub = c.ring_data[base + 18]
+        if (sub & 0x44) == 0x44 { return }
+    }
+    cd_deliver_data(mut c, base, cd_stat(c))
+}
+
+@overflow(wrap)
+priv fn cd_play_tick(mut c: Cdrom) {
+    if !c.play_started || (c.status & 0x80) == 0 { return }
+    let fps: i64 = if (c.mode & 0x80) != 0 { 2 } else { 1 }
+    let interval = if (c.mode & 0x80) != 0 { cd_CYC_SECTOR_2 } else { cd_CYC_SECTOR_1 }
+    if c.play_fast != 0 {
+        let steps: i32 = 0
+        while c.now >= c.play_fast_at && steps < 4096 {
+            c.play_fast_at += interval
+            c.play_skip_frames += (c.play_fast * 10 * 588).to_i64()
+            steps += 1
+        }
+    }
+    let elapsed = if c.now > c.play_origin { c.now - c.play_origin } else { 0 }
+    let raw_frames = (elapsed * fps) / 768 + c.play_skip_frames
+    if raw_frames < 0 { raw_frames = 0 }
+    let sector = raw_frames / 588
+    let new_lba = c.play_start_lba + sector.to_i32()
+    if new_lba < 150 {
+        let f = cd_first_lba(c)
+        c.play_start_lba = f
+        c.play_origin = c.now
+        c.play_skip_frames = 0
+        c.play_audio_frames = 0
+        c.play_tick_lba = f
+        c.cur_lba = f
+        c.play_fast = 0
+        return
+    }
+    if (c.mode & 0x02) != 0 && new_lba >= c.play_track_end {
+        c.play_started = false
+        c.play_fast = 0
+        let endt = c.play_track_end
+        c.play_tick_lba = endt
+        c.cur_lba = endt
+        c.status &= 0x1F
+        c.status |= 0x02
+        cd_q_push1(mut c, 4, c.now, cd_stat(c))
+        return
+    }
+    if new_lba >= c.disc.leadout_lba {
+        c.play_started = false
+        c.play_fast = 0
+        c.play_tick_lba = c.disc.leadout_lba
+        c.cur_lba = c.disc.leadout_lba
+        c.status = 0
+        cd_q_push1(mut c, 4, c.now, cd_stat(c))
+        return
+    }
+    if new_lba != c.play_tick_lba {
+        c.play_tick_lba = new_lba
+        c.cur_lba = new_lba
+        if (c.mode & 0x04) != 0 {
+            let frame = new_lba % 75
+            if frame % 10 == 0 {
+                let (amin, asec, aframe) = disc_msf_bcd(new_lba)
+                let idx = cd_track_index(c, new_lba)
+                let track: u8 = 0xAA
+                let index: u8 = 0x01
+                let relm: u8 = 0
+                let rels: u8 = 0
+                let relf: u8 = 0
+                if idx >= 0 {
+                    let t = c.disc.tracks[idx.to_u64()]
+                    track = disc_bin_to_bcd(t.number)
+                    if new_lba < t.index1_lba { index = 0 } else { index = 1 }
+                    let rel = if new_lba >= t.index1_lba { new_lba - t.index1_lba } else { 0 }
+                    let (rm, rs, rf) = disc_msf_bcd(rel)
+                    relm = rm
+                    rels = rs
+                    relf = rf
+                }
+                let m = amin
+                let s = asec
+                let f = aframe
+                if (frame / 10) % 2 != 0 {
+                    m = relm
+                    s = rels | 0x80
+                    f = relf
+                }
+                let r: [u8; 8] = [cd_stat(c), track, index, m, s, f, 0u8, 0u8]
+                cd_q_push(mut c, 1, c.now, r)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn cd_finish_op(mut c: Cdrom) {
+    let kind = c.op_kind
+    let at = c.op_at
+    let arg = c.op_arg
+    c.op_kind = 0
+    if kind == 1 {
+        if cd_track_is_audio(c, arg) {
+            let es = (c.status & 0xBF) | 0x04
+            cd_q_push2(mut c, 5, at, es, 0x04)
+            c.status = 0
+            c.read_active = false
+            c.play_started = false
+        } else {
+            c.cur_lba = arg
+            c.status &= 0xBF
+            c.status |= 0x02
+            cd_q_push1(mut c, 2, at, cd_stat(c))
+        }
+    } else if kind == 2 {
+        c.cur_lba = arg
+        c.status &= 0x3F
+        c.status |= 0x02
+        cd_q_push1(mut c, 2, at, cd_stat(c))
+    } else if kind == 3 {
+        c.status &= 0x3F
+        c.status |= 0x22
+        c.cur_lba = arg
+        c.read_active = true
+        c.read_lba = arg
+        c.read_last_valid = false
+        let interval = if (c.mode & 0x80) != 0 { cd_CYC_SECTOR_2 } else { cd_CYC_SECTOR_1 }
+        c.read_next = at + interval
+    } else if kind == 4 {
+        c.status &= 0x9F
+        c.status |= 0x82
+        c.cur_lba = arg
+        c.play_started = true
+        c.play_start_lba = arg
+        c.play_origin = at
+        c.play_skip_frames = 0
+        c.play_tick_lba = arg
+        c.play_fast = 0
+        c.play_fast_at = at
+        c.play_audio_frames = 0
+        let idx = cd_track_index(c, arg)
+        if idx >= 0 {
+            c.play_track_end = c.disc.tracks[idx.to_u64()].end_lba
+        } else {
+            c.play_track_end = c.disc.leadout_lba
+        }
+    } else if kind == 5 {
+        c.read_active = false
+        c.play_started = false
+        c.play_fast = 0
+        c.status &= 0x1F
+        c.status |= 0x02
+        cd_q_push1(mut c, 2, at, cd_stat(c))
+    } else if kind == 6 {
+        c.read_active = false
+        c.play_started = false
+        c.play_fast = 0
+        c.status &= 0x1D
+        c.cur_lba = cd_first_lba(c)
+        cd_q_push1(mut c, 2, at, cd_stat(c))
+    } else if kind == 7 || kind == 8 || kind == 9 || kind == 10 {
+        cd_q_push1(mut c, 2, at, cd_stat(c))
+    }
+}
+
+@overflow(wrap)
+pub fn cd_tick(mut c: Cdrom, cycles: i32) -> bool {
+    if cycles > 0 { c.now += cycles.to_i64() }
+    loop (guard: i32 = 0) {
+        if guard >= 16 { break }
+        if c.cur_int == 0 && c.pending_valid { cd_flush_pending(mut c) }
+        cd_deliver_ready(mut c)
+        if c.busy && c.now >= c.cmd_timer && c.cur_int == 0 {
+            cd_exec_command(mut c)
+            continue(guard + 1)
+        }
+        if c.op_kind != 0 && c.now >= c.op_at {
+            cd_finish_op(mut c)
+            continue(guard + 1)
+        }
+        if c.read_active && (c.status & 0x20) != 0 && c.now >= c.read_next {
+            cd_read_step(mut c)
+            cd_deliver_ready(mut c)
+        }
+        if c.play_started && (c.status & 0x80) != 0 {
+            cd_play_tick(mut c)
+            cd_deliver_ready(mut c)
+        }
+        break
+    }
+    cd_irq_line(c)
+}
+
+
+@overflow(wrap)
+priv fn cd_exec_command(mut c: Cdrom) {
+    let cmd = c.cmd
+    let np = c.param_len
+    let p: [u8; 16] = [0u8; 16]
+    let i: u32 = 0
+    while i < np && i < 16 {
+        p[i.to_u64()] = c.param[i.to_u64()]
+        i += 1
+    }
+    c.param_len = 0
+    c.busy = false
+    let base = c.cmd_timer
+    let at = base + cd_FIRST
+    if cmd == 0x01 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        let st = cd_stat(c)
+        cd_q_push1(mut c, 3, at, st)
+        c.status &= 0xEF
+        return
+    }
+    if cmd == 0x02 {
+        if np != 3 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        let lba = disc_lba_from_bcd(p[0], p[1], p[2])
+        if lba < 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x10)
+            return
+        }
+        c.setloc_lba = lba
+        c.setloc_pending = true
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x03 {
+        if np > 1 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        let target = c.cur_lba
+        if np == 1 && p[0] != 0 {
+            if !disc_is_bcd(p[0]) {
+                let es = cd_stat(c) | 1
+                cd_q_push2(mut c, 5, at, es, 0x10)
+                return
+            }
+            let tn = disc_bcd_to_bin(p[0])
+            let found = false
+            let ti: u64 = 0
+            while ti < c.disc.tracks.len() {
+                if c.disc.tracks[ti].number == tn {
+                    target = c.disc.tracks[ti].index1_lba
+                    found = true
+                }
+                ti += 1
+            }
+            if !found {
+                let idx = cd_track_index(c, c.cur_lba)
+                if idx >= 0 { target = c.disc.tracks[idx.to_u64()].index1_lba }
+            }
+        } else if c.setloc_pending {
+            target = c.setloc_lba
+            c.setloc_pending = false
+        }
+        c.read_active = false
+        c.status &= 0x5F
+        c.status |= 0x02
+        c.status |= 0x40
+        c.cur_lba = target
+        let sk = cd_seek_cycles(c, target)
+        c.op_kind = 4
+        c.op_arg = target
+        c.op_at = at + sk
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x04 || cmd == 0x05 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        if !c.play_started || (c.status & 0x80) == 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        c.play_fast = if cmd == 0x04 { 1 } else { -1 }
+        let interval = if (c.mode & 0x80) != 0 { cd_CYC_SECTOR_2 } else { cd_CYC_SECTOR_1 }
+        c.play_fast_at = c.now + interval
+        c.play_skip_frames += (c.play_fast * 10 * 588).to_i64()
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x06 || cmd == 0x1b {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        if c.read_active && (c.status & 0x20) != 0 && !c.setloc_pending {
+            cd_q_push1(mut c, 3, at, cd_stat(c))
+            return
+        }
+        let start = c.cur_lba
+        let need_seek = true
+        if c.setloc_pending {
+            start = c.setloc_lba
+            c.setloc_pending = false
+        } else if c.read_last_valid && !c.read_active {
+            start = c.read_last_lba
+            need_seek = false
+        }
+        if cd_track_is_audio(c, start) && (c.mode & 0x01) == 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x40)
+            return
+        }
+        c.play_started = false
+        c.play_fast = 0
+        if need_seek {
+            c.read_active = false
+            c.status &= 0x1F
+            c.status |= 0x42
+            c.op_kind = 3
+            c.op_arg = start
+            c.op_at = at + cd_seek_cycles(c, start)
+            c.cur_lba = start
+            cd_q_push1(mut c, 3, at, cd_stat(c))
+        } else {
+            c.read_active = true
+            c.status &= 0x3F
+            c.status |= 0x22
+            c.read_lba = start
+            let interval = if (c.mode & 0x80) != 0 { cd_CYC_SECTOR_2 } else { cd_CYC_SECTOR_1 }
+            c.read_next = at + interval
+            cd_q_push1(mut c, 3, at, cd_stat(c))
+        }
+        return
+    }
+    if cmd == 0x07 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        if (c.status & 0x02) != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        c.status |= 0x02
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        c.op_kind = 8
+        c.op_at = at + cd_SPINUP
+        return
+    }
+    if cmd == 0x08 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        let was_on = (c.status & 0x02) != 0
+        c.read_active = false
+        c.play_started = false
+        c.play_fast = 0
+        c.status &= 0x1F
+        c.status |= 0x02
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        let dly = if !was_on { cd_STOP_IDLE } else if (c.mode & 0x80) != 0 { cd_STOP_2 } else { cd_STOP_1 }
+        c.op_kind = 6
+        c.op_at = at + dly
+        return
+    }
+    if cmd == 0x09 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        let idle = !c.read_active && !c.play_started
+        let dly = if idle { cd_PAUSE_IDLE } else if (c.mode & 0x80) != 0 { cd_PAUSE_2 } else { cd_PAUSE_1 }
+        c.op_kind = 5
+        c.op_at = at + dly
+        return
+    }
+    if cmd == 0x0a {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if c.op_kind == 7 { return }
+        c.mode = 0x20
+        c.muted = false
+        c.filter_file = 0
+        c.filter_channel = 0
+        c.read_active = false
+        c.play_started = false
+        c.play_fast = 0
+        c.setloc_pending = false
+        c.q_head = 0
+        c.q_count = 0
+        c.status = 0x02
+        c.cur_lba = cd_first_lba(c)
+        let late = base + cd_FIRST_LATE
+        cd_q_push1(mut c, 3, late, cd_stat(c))
+        c.op_kind = 7
+        c.op_at = late + cd_SPINUP
+        return
+    }
+    if cmd == 0x0b {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        c.muted = true
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x0c {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        c.muted = false
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x0d {
+        if np != 2 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        c.filter_file = p[0]
+        c.filter_channel = p[1]
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x0e {
+        if np != 1 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        c.mode = p[0]
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x0f {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        let r: [u8; 5] = [cd_stat(c), c.mode, 0u8, c.filter_file, c.filter_channel]
+        cd_q_push(mut c, 3, at, r)
+        return
+    }
+    if cmd == 0x10 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc || (c.status & 0x02) == 0 || (c.status & 0x40) != 0 || cd_track_is_audio(c, c.cur_lba) {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        let r: [u8; 8] = [0u8; 8]
+        if c.latest_valid {
+            let k: u64 = 0
+            while k < 8 {
+                r[k] = c.latest_hdr[k]
+                k += 1
+            }
+        } else {
+            let (bm, bs, bf) = disc_msf_bcd(c.cur_lba)
+            let idx = cd_track_index(c, c.cur_lba)
+            let md: u8 = 2
+            if idx >= 0 {
+                let m = c.disc.tracks[idx.to_u64()].mode
+                if m is .Mode1_2048 || m is .Mode1_2352 { md = 1 }
+            }
+            r[0] = bm
+            r[1] = bs
+            r[2] = bf
+            r[3] = md
+            r[4] = 0
+            r[5] = 0
+            r[6] = 8
+            r[7] = 0
+        }
+        cd_q_push(mut c, 3, at, r)
+        return
+    }
+    if cmd == 0x11 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc || (c.status & 0x02) == 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        let lba = cd_q_lba(c)
+        let idx = cd_track_index(c, lba)
+        let track: u8 = 0xAA
+        let index: u8 = 0x01
+        let rm: u8 = 0
+        let rs: u8 = 0
+        let rf: u8 = 0
+        if idx >= 0 {
+            let t = c.disc.tracks[idx.to_u64()]
+            track = disc_bin_to_bcd(t.number)
+            if lba < t.index1_lba { index = 0 } else { index = 1 }
+            let rel = if lba >= t.index1_lba { lba - t.index1_lba } else { 0 }
+            let (a, b, cc) = disc_msf_bcd(rel)
+            rm = a
+            rs = b
+            rf = cc
+        }
+        let (am, ass, af) = disc_msf_bcd(lba)
+        let r: [u8; 8] = [track, index, rm, rs, rf, am, ass, af]
+        cd_q_push(mut c, 3, at, r)
+        return
+    }
+    if cmd == 0x12 {
+        if np != 1 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        if !disc_is_bcd(p[0]) {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x10)
+            return
+        }
+        let sess = disc_bcd_to_bin(p[0])
+        if sess == 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x10)
+            return
+        }
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        if sess == 1 {
+            c.op_kind = 9
+            c.cur_lba = cd_first_lba(c)
+            c.op_at = at + cd_SEEK_BASE
+        } else {
+            c.op_kind = 9
+            c.op_at = at + cd_SEEK_BASE
+            // Second response is an error on a single-session disc.
+            c.op_kind = 0
+            cd_q_push2(mut c, 5, at + cd_SEEK_BASE, 0x06, 0x40)
+        }
+        return
+    }
+    if cmd == 0x13 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        let r: [u8; 3] = [cd_stat(c), disc_bin_to_bcd(c.disc.first_track), disc_bin_to_bcd(c.disc.last_track)]
+        cd_q_push(mut c, 3, at, r)
+        return
+    }
+    if cmd == 0x14 {
+        if np != 1 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        if !disc_is_bcd(p[0]) {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x10)
+            return
+        }
+        let tn = disc_bcd_to_bin(p[0])
+        if tn > c.disc.last_track {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x10)
+            return
+        }
+        let lba = c.disc.leadout_lba
+        if tn != 0 {
+            let found = false
+            let ti: u64 = 0
+            while ti < c.disc.tracks.len() {
+                if c.disc.tracks[ti].number == tn {
+                    lba = c.disc.tracks[ti].index1_lba
+                    found = true
+                }
+                ti += 1
+            }
+            if !found {
+                let es = cd_stat(c) | 1
+                cd_q_push2(mut c, 5, at, es, 0x10)
+                return
+            }
+        }
+        let secs = if lba > 0 { lba / 75 } else { 0 }
+        let r: [u8; 3] = [cd_stat(c), disc_bin_to_bcd((secs / 60).to_u32()), disc_bin_to_bcd((secs % 60).to_u32())]
+        cd_q_push(mut c, 3, at, r)
+        return
+    }
+    if cmd == 0x15 || cmd == 0x16 {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        let target = if c.setloc_pending { c.setloc_lba } else { c.cur_lba }
+        c.setloc_pending = false
+        // The head moves: a later read starts from the seek target.
+        c.read_last_valid = false
+        c.read_active = false
+        c.play_started = false
+        c.play_fast = 0
+        c.status &= 0x5F
+        c.status |= 0x42
+        c.cur_lba = target
+        let sk = cd_seek_cycles(c, target)
+        c.op_kind = if cmd == 0x15 { 1 } else { 2 }
+        c.op_arg = target
+        c.op_at = at + sk
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x1a {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        let at2 = at + cd_GETID_WAIT
+        let r: [u8; 8] = [0u8; 8]
+        if !c.has_disc {
+            r[0] = 0x08
+            r[1] = 0x40
+            cd_q_push(mut c, 5, at2, r)
+        } else if cd_disc_is_audio(c) {
+            r[0] = 0x0A
+            r[1] = 0x90
+            cd_q_push(mut c, 5, at2, r)
+        } else if !c.disc.licensed {
+            r[0] = 0x0A
+            r[1] = 0x80
+            r[2] = cd_disc_type(c)
+            cd_q_push(mut c, 5, at2, r)
+        } else {
+            r[0] = 0x02
+            r[1] = 0x00
+            r[2] = cd_disc_type(c)
+            r[3] = 0x00
+            let rtlen = c.disc.region_tag.len()
+            r[4] = if rtlen > 0 { c.disc.region_tag.byte(0) } else { 0x20 }
+            r[5] = if rtlen > 1 { c.disc.region_tag.byte(1) } else { 0x20 }
+            r[6] = if rtlen > 2 { c.disc.region_tag.byte(2) } else { 0x20 }
+            r[7] = if rtlen > 3 { c.disc.region_tag.byte(3) } else { 0x20 }
+            cd_q_push(mut c, 2, at2, r)
+        }
+        return
+    }
+    if cmd == 0x1c {
+        c.mode = 0x20
+        c.muted = false
+        c.filter_file = 0
+        c.filter_channel = 0
+        c.read_active = false
+        c.play_started = false
+        c.play_fast = 0
+        c.setloc_pending = false
+        c.q_head = 0
+        c.q_count = 0
+        c.op_kind = 0
+        c.status = if c.has_disc { 0x02 } else { 0x00 }
+        c.cur_lba = if c.has_disc { cd_first_lba(c) } else { 150 }
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        return
+    }
+    if cmd == 0x1d {
+        if np != 2 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        cd_q_push1(mut c, 3, at, cd_stat(c))
+        let r: [u8; 11] = [0x41, p[1], 0u8, 0u8, p[0], 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        cd_q_push(mut c, 2, at + cd_GETID_WAIT, r)
+        return
+    }
+    if cmd == 0x1e {
+        if np != 0 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        if !c.has_disc {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x80)
+            return
+        }
+        let late = base + cd_FIRST_LATE
+        cd_q_push1(mut c, 3, late, cd_stat(c))
+        c.op_kind = 10
+        c.op_at = base + cd_READTOC_SECOND
+        return
+    }
+    if cmd == 0x19 {
+        if np < 1 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x20)
+            return
+        }
+        let sub = p[0]
+        if sub == 0x20 {
+            let r: [u8; 4] = [0x97, 0x01, 0x10, 0xC2]
+            cd_q_push(mut c, 3, at, r)
+        } else if sub == 0x21 {
+            let fl: u8 = (if !c.read_active && !c.play_started { 1u8 } else { 0u8 }) | (if !c.has_disc { 2u8 } else { 0u8 })
+            cd_q_push1(mut c, 3, at, fl)
+        } else if sub == 0x22 {
+            let s: [u8] = if c.disc.region_tag == "SCEE" { "for Europe" } else if c.disc.region_tag == "SCEA" { "for U/C" } else { "for Japan" }
+            cd_q_push(mut c, 3, at, s)
+        } else if sub == 0x23 {
+            let s: [u8] = "CXD2545Q"
+            cd_q_push(mut c, 3, at, s)
+        } else if sub == 0x24 {
+            let s: [u8] = "CXD2510Q"
+            cd_q_push(mut c, 3, at, s)
+        } else if sub == 0x25 {
+            let s: [u8] = "CXD1199BQ"
+            cd_q_push(mut c, 3, at, s)
+        } else if sub == 0x05 {
+            let tot: u8 = if c.has_disc && c.disc.licensed && !cd_disc_is_audio(c) { 1 } else { 0 }
+            cd_q_push2(mut c, 3, at, tot, tot)
+        } else if sub == 0x00 || sub == 0x01 || sub == 0x02 || sub == 0x10 || sub == 0x17 || sub == 0x18 {
+            c.status |= 0x02
+            cd_q_push1(mut c, 3, at, cd_stat(c))
+        } else if sub == 0x03 {
+            c.status &= 0xFD
+            cd_q_push1(mut c, 3, at, cd_stat(c))
+        } else if sub >= 0x26 && sub < 0x30 {
+            let es = cd_stat(c) | 1
+            cd_q_push2(mut c, 5, at, es, 0x10)
+        } else if sub == 0x51 {
+            let r: [u8; 3] = [cd_stat(c), 0u8, 0u8]
+            cd_q_push(mut c, 3, at, r)
+        } else if sub == 0x75 {
+            let r: [u8; 4] = [0u8, 0xC0, 0u8, 0u8]
+            cd_q_push(mut c, 3, at, r)
+        } else if sub >= 0x50 && sub <= 0x5f {
+            cd_q_push1(mut c, 3, at, cd_stat(c))
+        } else if sub == 0x60 {
+            cd_q_push1(mut c, 3, at, 0u8)
+        } else if sub == 0x71 {
+            cd_q_push1(mut c, 3, at, 0u8)
+        } else {
+            cd_q_push1(mut c, 3, at, cd_stat(c))
+        }
+        return
+    }
+    if cmd >= 0x50 && cmd <= 0x57 {
+        cd_q_push2(mut c, 5, at, 0x11, 0x40)
+        return
+    }
+    let es = cd_stat(c) | 1
+    cd_q_push2(mut c, 5, at, es, 0x40)
+}
+
+
+/// Cycles until the drive next has something to do, at least 1.
+pub fn cd_until(c: Cdrom) -> i64 {
+    let at: i64 = c.now + 0x4000_0000
+    if c.cur_int == 0 {
+        if c.q_head < c.q_count {
+            let due = c.q_at[c.q_head.to_u64()]
+            let t = if due > c.next_ok { due } else { c.next_ok }
+            if t < at { at = t }
+        }
+        if c.pending_valid && c.next_ok < at { at = c.next_ok }
+        if c.busy && c.cmd_timer < at { at = c.cmd_timer }
+    }
+    if c.op_kind != 0 && c.op_at < at { at = c.op_at }
+    if c.read_active && (c.status & 0x20) != 0 && c.read_next < at { at = c.read_next }
+    if c.play_started && (c.status & 0x80) != 0 && c.now + 112896 < at { at = c.now + 112896 }
+    if at <= c.now { 1 } else { at - c.now }
+}
+
+/// A sector is due now and the host has not supplied it yet.
+pub fn cd_starved(c: Cdrom) -> bool {
+    if !c.has_disc { return false }
+    if c.read_active && (c.status & 0x20) != 0 && c.now >= c.read_next {
+        return c.read_lba >= 150 && c.read_lba < c.disc.leadout_lba && !cd_ring_has(c, c.read_lba)
+    }
+    if c.play_started && (c.status & 0x80) != 0 && (c.status & 0x40) == 0 {
+        let lba = c.play_tick_lba
+        return lba >= 150 && lba < c.disc.leadout_lba && !cd_ring_has(c, lba)
+    }
+    false
+}
+
+/// The sector the drive is stopped on.
+pub fn cd_starved_lba(c: Cdrom) -> i32 {
+    if c.read_active && (c.status & 0x20) != 0 { c.read_lba } else { c.play_tick_lba }
+}
+
+pub fn cd_has(c: Cdrom, lba: i32) -> bool { cd_ring_has(c, lba) }
+
+pub fn cd_disc(c: Cdrom) -> view Disc { c.disc }
+
+pub fn cd_loaded(c: Cdrom) -> bool { c.has_disc }
+
+pub fn cd_set_region(mut c: Cdrom, tag: str) { disc_set_region(mut c.disc, tag) }
+
+/// Power cycle the drive with the same disc in it.
+pub fn cd_reset(mut c: Cdrom) { cd_reset_state(mut c) }

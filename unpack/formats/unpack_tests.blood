@@ -1,0 +1,210 @@
+namespace unpack
+
+priv layer Memory(files: Vec<Vec<u8>>): Source {
+    fn read(file: u32, at: u64, mut out: [u8]) -> u64 {
+        let i = file.to_u64()
+        if i >= files.len() || at >= files[i].len() { return 0 }
+        let n = std.num.min(out.len(), files[i].len() - at)
+        let _ = std.slice.copy_bytes(mut out[0..n], files[i][at..at + n])
+        n
+    }
+}
+
+priv fn nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 'a' + 10 } else { c - '0' }
+}
+
+priv fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((nibble(s.byte(i)) << 4) | nibble(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+/// The pattern every fixture holds.
+priv fn pattern(i: u64) -> u8 {
+    ((i / 7 + i / 2352 * 3) % 251).to_u8()
+}
+
+/// Opens the files as the worker does, reads everything, and returns what each file held.
+priv fn run(names: Vec<str>, move files: Vec<Vec<u8>>, console: u64) -> Vec<Vec<u8>> fails { Bad } {
+    let u = Unpack.new()
+    for i in 0..names.len() { let _ = u.add(names[i], files[i].len()) }
+    let out: Vec<Vec<u8>> = []
+    provide { Memory(files) } {
+        u.open(console)?
+        for i in 0..u.count() {
+            let size = u.size_of(i)
+            // A damaged file may claim any size: read no more than the fixtures could hold.
+            if size > 2_000_000 { fail damaged() }
+            let all = Vec.filled(size, 0u8)
+            let at: u64 = 0
+            while at < size {
+                let want = std.num.min(5000, size - at)
+                let n = if u.kind == KIND_EXTRACT {
+                    u.extract(i, mut all.slice_mut(at, at + want))?
+                } else {
+                    u.read(i, at, mut all.slice_mut(at, at + want))?
+                }
+                if n == 0 || n > want { fail damaged() }
+                at += n
+            }
+            out.push(move all)
+        }
+    }
+    out
+}
+
+priv fn holds_pattern(d: Vec<u8>, len: u64) -> bool {
+    if d.len() != len { return false }
+    for i in 0..len {
+        if d[i] != pattern(i) { return false }
+    }
+    true
+}
+
+priv fn chd_ok(hex: str) -> bool fails { Bad } {
+    let tracks = run(["g.chd"], [unhex(hex)], CONSOLE_PSX)?
+    tracks.len() == 2 && holds_pattern(tracks[0], 37632) && holds_pattern(tracks[1], 37632)
+}
+
+test "CHD with each CD codec gives back the sectors" {
+    assert chd_ok(CHD_CDLZ)?
+    assert chd_ok(CHD_CDZL)?
+    assert chd_ok(CHD_CDFL)?
+    assert chd_ok(CHD_CDZS)?
+    assert chd_ok(CHD_NONE)?
+}
+
+priv fn archive_ok(name: str, hex: str) -> bool fails { Bad } {
+    let found = run([name.clone()], [unhex(hex)], CONSOLE_PSX)?
+    found.len() == 1 && holds_pattern(found[0], 6000)
+}
+
+test "zip and 7z give back the member" {
+    assert archive_ok("g.7z", SEVEN_LZMA)?
+    assert archive_ok("g.7z", SEVEN_LZMA2)?
+    assert archive_ok("g.7z", SEVEN_COPY)?
+    assert archive_ok("g.zip", ZIP_STORED)?
+    assert archive_ok("g.zip", ZIP_DEFLATED)?
+}
+
+priv fn why(names: Vec<str>, move files: Vec<Vec<u8>>, console: u64) -> str {
+    try {
+        let _ = run(names, move files, console)?
+        return ""
+    } catch { e => return e.why.clone() }
+}
+
+priv fn image(len: u64) -> Vec<u8> {
+    let d: Vec<u8> = []
+    for i in 0..len { d.push(pattern(i)) }
+    d
+}
+
+test "a cue and its files match by name whatever the case" {
+    let cue = std.bytes.of_str("FILE \"Game.BIN\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n")
+    assert why(["g.cue", "game.bin"], [cue.clone(), image(4704)], CONSOLE_PSX) == ""
+    assert why(["g.cue"], [move cue], CONSOLE_PSX) == "Also pick Game.BIN. Select the .cue and its .bin files together."
+}
+
+test "plain messages for what cannot be opened" {
+    assert why(["a.txt"], [image(10)], CONSOLE_PSX) == "a.txt is not a PSX file."
+    assert why(["a.chd"], [image(5000)], CONSOLE_PSX).len() > 0
+    assert why(["a.zip"], [unhex(ZIP_STORED)], CONSOLE_GBA) == ""
+    assert why(["a.pbp"], [image(5000)], CONSOLE_PSX).len() > 0
+}
+
+test "a memory card is found inside the known save wrappers" {
+    let card = Vec.filled(131072, 0u8)
+    card[0] = 'M'
+    card[1] = 'C'
+    assert card_start(card) == .Some(0)
+    let vgs = Vec.filled(64, 0u8)
+    let _ = std.slice.copy_bytes(mut vgs.slice_mut(0, 4), std.bytes.of_str("VgsM"))
+    for b in card { vgs.push(b) }
+    assert card_start(vgs) == .Some(64)
+    assert card_start(image(134976)) is .None
+    assert card_start(image(12)) is .None
+}
+
+priv fn next_random(x: u64) -> u64 {
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 7)
+    b ^ (b << 17)
+}
+
+/// Damages a fixture many ways. Passing means no trap and no hang: either outcome is allowed.
+priv fn batter(name: str, seed: Vec<u8>, rounds: u64, console: u64) -> u64 {
+    let x: u64 = 0x9E37_79B9_7F4A_7C15
+    let refused: u64 = 0
+    for round in 0..rounds {
+        let d = seed.clone()
+        x = next_random(x)
+        if round % 4 == 0 { d.truncate(x % d.len()) }
+        x = next_random(x)
+        let hits = 1 + x % 6
+        for _ in 0..hits {
+            if d.len() == 0 { break }
+            x = next_random(x)
+            // Headers and tables sit at the two ends.
+            let span = std.num.min(d.len(), 160)
+            let at = if x % 3 == 0 { (x >> 8) % span } else if x % 3 == 1 { d.len() - 1 - (x >> 8) % span } else { (x >> 8) % d.len() }
+            x = next_random(x)
+            d[at] = if x % 4 == 0 { 0xFF } else if x % 4 == 1 { 0 } else { (x >> 16 & 0xFF).to_u8() }
+        }
+        if why([name.clone()], [move d], console) != "" { refused += 1 }
+    }
+    refused
+}
+
+test "damaged CHD files are refused, never a trap" {
+    assert batter("g.chd", unhex(CHD_CDLZ), 800, CONSOLE_PSX) > 0
+    assert batter("g.chd", unhex(CHD_CDZL), 500, CONSOLE_PSX) > 0
+    assert batter("g.chd", unhex(CHD_CDFL), 500, CONSOLE_PSX) > 0
+    assert batter("g.chd", unhex(CHD_CDZS), 500, CONSOLE_PSX) > 0
+    assert batter("g.chd", unhex(CHD_NONE), 200, CONSOLE_PSX) > 0
+}
+
+test "damaged archives are refused, never a trap" {
+    assert batter("g.7z", unhex(SEVEN_LZMA), 1500, CONSOLE_PSX) > 0
+    assert batter("g.7z", unhex(SEVEN_LZMA2), 1500, CONSOLE_PSX) > 0
+    assert batter("g.7z", unhex(SEVEN_COPY), 500, CONSOLE_PSX) > 0
+    assert batter("g.zip", unhex(ZIP_STORED), 500, CONSOLE_PSX) > 0
+    assert batter("g.zip", unhex(ZIP_DEFLATED), 1000, CONSOLE_PSX) > 0
+}
+
+test "damaged sheets and images are refused, never a trap" {
+    let ecm = std.bytes.of_str("ECM")
+    ecm.push(0)
+    // One literal run of 16 bytes, one mode 1 sector's worth of junk, the end mark.
+    ecm.push(15u8 << 2)
+    for b in image(16) { ecm.push(b) }
+    ecm.push(1)
+    for b in image(2051) { ecm.push(b) }
+    for b in b"\xFC\xFF\xFF\xFF\x3F\0\0\0\0" { ecm.push(b) }
+    let _ = batter("g.bin.ecm", ecm, 1500, CONSOLE_PSX)
+    let cue = std.bytes.of_str("FILE \"g.cue\" BINARY\n  TRACK 01 MODE2/2352\n    PREGAP 00:02:00\n    INDEX 01 00:00:00\n")
+    let _ = batter("g.cue", cue, 1000, CONSOLE_PSX)
+    let ccd = std.bytes.of_str("[CloneCD]\n[TRACK 1]\nMODE=2\nINDEX 1=0\n[Entry 0]\nPoint=0x01\nControl=0x04\nPLBA=0\n")
+    let _ = batter("g.ccd", ccd, 500, CONSOLE_PSX)
+    // A sheet that names itself must end in a refusal, not go round.
+    assert why(["g.m3u"], [std.bytes.of_str("g.m3u\n")], CONSOLE_PSX) == "This file is damaged."
+    assert batter("g.m3u", std.bytes.of_str("g.m3u\ng.chd\n"), 200, CONSOLE_PSX) == 200
+}
+
+test "a toc lays out silence and turns big endian audio round" {
+    let toc = std.bytes.of_str("CD_DA\nTRACK AUDIO\nPREGAP 00:00:02\nFILE \"g.bin\" 0 00:00:01 // one sector\n")
+    let audio = image(2352)
+    try {
+        let found = run(["g.toc", "g.bin"], [toc.clone(), audio.clone()], CONSOLE_PSX)?
+        assert found.len() == 1 && found[0].len() == 3 * 2352
+        for i in 0..4704u64 { assert found[0][i] == 0 }
+        for i in 0..2352u64 { assert found[0][4704 + i] == audio[if i % 2 == 0 { i + 1 } else { i - 1 }] }
+    } catch { e => fail e }
+    assert why(["g.toc"], [toc.clone()], CONSOLE_PSX) == "Also pick g.bin. Select the .toc and its .bin together."
+    let _ = batter("g.toc", toc, 1500, CONSOLE_PSX)
+}

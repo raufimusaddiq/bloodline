@@ -1,0 +1,122 @@
+/// ZIP archives: stored and deflated members, with the 64 bit sizes of large files.
+namespace unpack
+
+const DIR_MAX: u64 = 16_777_216
+pub const MEMBERS_MAX: u64 = 20_000
+const NAME_MAX: u64 = 1024
+
+pub struct ZipMember {
+    pub name: str
+    pub size: u64
+    pub packed: u64
+    pub method: u64
+    pub crc: u64
+    pub encrypted: bool
+    /// Where the local header is.
+    pub at: u64
+}
+
+pub fn zip_list(file: u32, size: u64) -> Vec<ZipMember> needs { Source } fails { Bad } {
+    if size < 22 { fail damaged() }
+    let tail_len = std.num.min(size, 65557)
+    let tail_at = size - tail_len
+    let tail = fetch(file, tail_at, tail_len)?
+    // The end record is last, after an optional comment.
+    let end = tail.len()
+    loop (i: u64 = tail.len() - 21) {
+        if i == 0 { break }
+        if starts(tail, i - 1, "PK\x05\x06") {
+            end = i - 1
+            break
+        }
+        continue(i - 1)
+    }
+    if end == tail.len() { fail bad("This .zip is damaged or cut short.") }
+    let end_at = tail_at + end
+    let count = le(tail, end + 10, 2)?
+    let dir_size = le(tail, end + 12, 4)?
+    let dir_at = le(tail, end + 16, 4)?
+    let record_at = end_at
+    if end_at >= 20 {
+        let locator = fetch(file, end_at - 20, 20)?
+        if starts(locator, 0, "PK\x06\x07") {
+            let at = le(locator, 8, 8)?
+            if at > size || size - at < 56 { fail damaged() }
+            let record = fetch(file, at, 56)?
+            // Data in front of the archive shifts it; the record then sits just before its locator.
+            if !starts(record, 0, "PK\x06\x06") { fail damaged() }
+            count = le(record, 32, 8)?
+            dir_size = le(record, 40, 8)?
+            dir_at = le(record, 48, 8)?
+            record_at = at
+        }
+    }
+    if count > MEMBERS_MAX { fail bad("This archive holds too many files.") }
+    if dir_size > DIR_MAX || dir_size > record_at || dir_at > record_at - dir_size { fail damaged() }
+    let shift = record_at - dir_size - dir_at
+    let dir = fetch(file, dir_at + shift, dir_size)?
+    let out: Vec<ZipMember> = []
+    let p: u64 = 0
+    for _ in 0..count {
+        if !starts(dir, p, "PK\x01\x02") { fail damaged() }
+        let flags = le(dir, p + 8, 2)?
+        let method = le(dir, p + 10, 2)?
+        let crc = le(dir, p + 16, 4)?
+        let packed = le(dir, p + 20, 4)?
+        let plain = le(dir, p + 24, 4)?
+        let name_len = le(dir, p + 28, 2)?
+        let extra_len = le(dir, p + 30, 2)?
+        let comment_len = le(dir, p + 32, 2)?
+        let at = le(dir, p + 42, 4)?
+        let name_at = p + 46
+        let extra_at = name_at + name_len
+        if extra_at + extra_len > dir.len() { fail damaged() }
+        let e = extra_at
+        while e + 4 <= extra_at + extra_len {
+            let id = le(dir, e, 2)?
+            let n = le(dir, e + 2, 2)?
+            if id == 1 {
+                let q = e + 4
+                if plain == 0xFFFF_FFFF {
+                    plain = le(dir, q, 8)?
+                    q += 8
+                }
+                if packed == 0xFFFF_FFFF {
+                    packed = le(dir, q, 8)?
+                    q += 8
+                }
+                if at == 0xFFFF_FFFF { at = le(dir, q, 8)? }
+            }
+            e += 4 + n
+        }
+        let name = std.text.from_utf8_lossy(dir[name_at..name_at + std.num.min(name_len, NAME_MAX)])
+        if at > size || packed > size || plain > 0x0100_0000_0000 { fail damaged() }
+        if name_len > 0 && !name.ends_with("/") {
+            out.push(ZipMember {
+                name,
+                size: plain,
+                packed,
+                method,
+                crc,
+                encrypted: (flags & 0x41) != 0 || method == 99,
+                at: at + shift,
+            })
+        }
+        p = extra_at + extra_len + comment_len
+    }
+    out
+}
+
+/// Where a member's data begins.
+pub fn zip_data(file: u32, size: u64, m: ZipMember) -> u64 needs { Source } fails { Bad } {
+    if m.encrypted { fail bad("This .zip has a password, so it cannot be opened.") }
+    if m.method != 0 && m.method != 8 {
+        fail bad("This .zip uses a compression that is not supported. Use ordinary (deflate) zip.")
+    }
+    if m.at > size || size - m.at < 30 { fail damaged() }
+    let head = fetch(file, m.at, 30)?
+    if !starts(head, 0, "PK\x03\x04") { fail damaged() }
+    let at = m.at + 30 + le(head, 26, 2)? + le(head, 28, 2)?
+    if at > size || m.packed > size - at { fail damaged() }
+    at
+}

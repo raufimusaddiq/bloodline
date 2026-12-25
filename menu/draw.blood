@@ -1,0 +1,399 @@
+namespace menu
+
+/// Which altar bleeds: the focused one at home, the chosen console everywhere else.
+pub fn chosen(s: State) -> u32 {
+    if s.at == HOME { if s.focus == 1 { 2 } else { 1 } } else { s.console }
+}
+
+priv fn cell_of(s: State) -> i32 { std.num.max((s.scale * 1.5).to_i32(), 2) }
+
+priv fn draw_station(mut s: State, st: Station) {
+    let lit = chosen(s) == st.kind
+    let open = if s.at == LOADING { lid_of(s.step) } else { 0 }
+    let scale = s.scale
+    altar(mut s.base, st, scale, lit, open)
+}
+
+/// An altar with its machine; the lit one stands in blood. `open` is how far the disc lid is up.
+pub fn altar(mut c: Canvas, st: Station, scale: f32, lit: bool, open: i32) {
+    if st.u <= 0.0 { return }
+    let pen = Pen { cell: std.num.max((scale * 1.5).to_i32(), 2), gain: if lit { 256 } else { 196 } }
+    let grain = std.num.max((scale + 0.5).to_i32(), 1)
+    if lit { floor_pool(mut c, st, grain) }
+    draw_stone(mut c, pen, st, scale)
+    draw_mark(mut c, st, scale, lit)
+    if lit { top_pool(mut c, st, grain) }
+    if st.kind == 1 {
+        draw_console(mut c, pen, st, scale, lit)
+        if open > 0 { draw_lid_open(mut c, pen, st, scale, open) } else { draw_lid_closed(mut c, pen, st, scale) }
+    } else {
+        draw_handheld(mut c, pen, st, scale, lit)
+    }
+}
+
+/// A console's name on the sign under its altar; the one not chosen hangs in less light.
+priv fn draw_name(mut s: State, i: u64) {
+    let it = s.items[i]
+    let px = s.plan.item_px * s.scale
+    let scale = s.scale
+    sign(mut s.base, s.body, label_of(it.action), it.tx.to_f32(), it.ty, px, scale, i == s.focus)
+}
+
+/// A screen's title on a sign hanging from the top of the picture.
+priv fn title_sign(mut s: State, text: str) {
+    let px = s.plan.title_px * s.scale
+    let bytes: [u8] = text
+    let x = if s.plan.centred { s.plan.a.cx.to_f32() - s.body.width(bytes.len(), px, px * SIGN_SPACE) * 0.5 } else { s.plan.title_x.to_f32() + px * SIGN_PAD }
+    let scale = s.scale
+    let y = s.plan.title_y
+    wires(mut s.base, sign_box(x, y, s.body.width(bytes.len(), px, px * SIGN_SPACE), px), scale)
+    sign(mut s.base, s.body, text, x, y, px, scale, true)
+}
+
+/// The words of one item: the focused one on a torn red strip, the others underlined.
+priv fn draw_word(mut s: State, i: u64) {
+    let it = s.items[i]
+    let k = s.scale
+    let px = s.plan.item_px * k
+    let space = px * 0.05
+    let label = label_now(s, it.action)
+    let bytes: [u8] = label
+    let wide = s.body.width(bytes.len(), px, space)
+    let x = it.tx.to_f32()
+    if i == s.focus && it.enabled {
+        let pad = (px * 0.3).to_i32()
+        strip(mut s.base, it.tx - pad, it.ty - (px * 1.02).to_i32(), wide.to_i32() + pad * 2, (px * 1.34).to_i32(), std.num.max(k.to_i32(), 1))
+        draw_text(mut s.base, s.body, bytes, x, it.ty, px, space, Type { col: C_BG, weight: 0.9 })
+    } else {
+        draw_text(mut s.base, s.body, bytes, x, it.ty, px, space, Type { col: if it.enabled { C_WHITE } else { C_DIM } })
+        if it.enabled {
+            let y = it.ty.to_f32() + px * 0.34
+            s.base.line(x, y, x + wide, y, std.f32.max(k, 1.0), C_LINE, 256)
+        }
+    }
+}
+
+/// A flat red strip with torn edges.
+pub fn strip(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, k: i32) {
+    let step = k * 3
+    let at = x
+    while at < x + w {
+        let top = y + jitter(at, y) % (k * 2)
+        let bottom = y + h - jitter(y, at) % (k * 2)
+        c.rect(at, top, std.num.min(step, x + w - at), bottom - top, C_RED)
+        at += step
+    }
+    let row = y + k
+    while row < y + h - k {
+        let l = jitter(row, x) % (k * 4)
+        let r = jitter(x, row) % (k * 4)
+        c.rect(x - l, row, l, k * 2, C_RED)
+        c.rect(x + w, row, r, k * 2, C_RED)
+        row += k * 2
+    }
+}
+
+priv fn title(mut s: State, text: str) {
+    let px = s.plan.title_px * s.scale
+    let bytes: [u8] = text
+    draw_text(mut s.base, s.body, bytes, s.plan.title_x.to_f32(), s.plan.title_y, px, px * 0.06, Type { col: C_WHITE, weight: 0.4 })
+}
+
+/// The game's name in grey, cut with two dots when it is wider than `room`.
+priv fn name_line(mut s: State, y: i32, room: i32) {
+    let px = s.plan.text_px * s.scale
+    let text = s.name.view_of()[0..s.name_len]
+    let most = std.num.max(columns(s, room, s.plan.text_px), 3)
+    let x = s.plan.title_x.to_f32()
+    if glyph_count(text) <= most {
+        if s.plan.centred { x = s.plan.a.cx.to_f32() - s.body.width(glyph_count(text), px, 0.0) * 0.5 }
+        draw_text(mut s.base, s.body, text, x, y, px, 0.0, Type { col: C_GREY })
+        return
+    }
+    let used: u64 = 0
+    let end: u64 = 0
+    while end < text.len() {
+        if text[end] < 0x80 || text[end] >= 0xC0 {
+            if used == most - 2 { break }
+            used += 1
+        }
+        end += 1
+    }
+    draw_text(mut s.base, s.body, text[0..end], x, y, px, 0.0, Type { col: C_GREY })
+    draw_text(mut s.base, s.body, b"..", x + (most - 2).to_u32().to_f32() * s.body.adv * px / 48.0, y, px, 0.0, Type { col: C_GREY })
+}
+
+priv fn message_text(mut s: State) {
+    let p = s.plan.msg
+    let px = s.plan.text_px * s.scale
+    let cols = columns(s, p.w, s.plan.text_px)
+    let line = (px * 1.6).to_i32()
+    let rows = std.num.max(p.h / std.num.max(line - 1, 1), 1)
+    let at: u64 = 0
+    let row: i32 = 0
+    while at < s.msg_len && row < rows {
+        let text = s.msg.view_of()[0..s.msg_len]
+        let (end, next) = wrap_line(text, at, cols)
+        let y = p.y + (px * 1.1).to_i32() + row * line
+        let part = text[at..std.num.max(end, at)]
+        let x = p.x.to_f32() + (if s.plan.centred { (p.w.to_f32() - s.body.width(glyph_count(part), px, 0.0)) * 0.5 } else { 0.0 })
+        draw_text(mut s.base, s.body, part, x, y, px, 0.0, Type { col: C_WHITE })
+        at = if next > at { next } else { at + 1 }
+        row += 1
+        if row == rows && at < s.msg_len { draw_text(mut s.base, s.body, b"...", p.x.to_f32() + p.w.to_f32() - px * 2.0, y, px, 0.0, Type { col: C_GREY }) }
+    }
+}
+
+/// Rebuilds the still picture for the current focus.
+pub fn compose(mut s: State) {
+    s.base.copy_from(s.bg)
+    let p = s.plan
+    draw_station(mut s, p.a)
+    draw_station(mut s, p.b)
+    if s.at == HOME {
+        for i in 0..s.plan.n { draw_name(mut s, i) }
+        title(mut s, "Bloodline")
+    } else if s.at == MESSAGE {
+        message_text(mut s)
+        draw_word(mut s, 0)
+    } else if s.at == LOADING {
+        title(mut s, "Loading")
+        let room = if s.css_w > s.css_h * 1.05 { s.base.w * 38 / 100 } else { s.base.w - s.plan.title_x * 2 }
+        let y = s.plan.sub_y
+        name_line(mut s, y, room)
+    } else {
+        for i in 0..s.plan.n { draw_word(mut s, i) }
+        title_sign(mut s, if s.at == PS1 { "PSX" } else if s.at == GBA { "GBA" } else if s.at == PAUSE { "Paused" } else { "Saves" })
+        if s.at == SAVES {
+            let room = if s.css_w > s.css_h * 1.05 { s.base.w * 40 / 100 } else { s.base.w - s.plan.title_x * 2 }
+            let y = s.plan.sub_y
+            name_line(mut s, y, room)
+        }
+    }
+}
+
+/// Composes again and, unless a sheet of blood is still coming down, puts it all on screen.
+pub fn refresh(mut s: State) {
+    compose(mut s)
+    if !s.melting() { present(mut s) }
+}
+
+/// Redraws the hall, then everything on it.
+pub fn repaint(mut s: State) {
+    paint_hall(mut s)
+    refresh(mut s)
+}
+
+/// The whole still picture on screen, with what moves laid over it.
+pub fn present(mut s: State) {
+    s.screen.copy_from(s.base)
+    s.dirty_n = 0
+    moving(mut s)
+}
+
+priv fn touched(mut s: State, r: Box) {
+    if s.dirty_n < MAX_DIRTY {
+        s.dirty[s.dirty_n] = r
+        s.dirty_n += 1
+    }
+}
+
+/// The lid is open to this much at each step of loading.
+priv fn lid_of(step: i32) -> i32 {
+    match step {
+        0 => 30
+        1 => 70
+        2 => 100
+        3 => 66
+        4 => 30
+        _ => 0
+    }
+}
+
+priv fn step_at(since: f32) -> i32 {
+    if since < 60.0 { 0 }
+    else if since < 130.0 { 1 }
+    else if since < 800.0 { 2 }
+    else if since < 870.0 { 3 }
+    else if since < 940.0 { 4 }
+    else { 5 }
+}
+
+priv fn loading_moving(mut s: State) {
+    let st = s.plan.a
+    let still = s.reduced()
+    if st.u > 0.0 {
+        let u = st.u
+        let pen = Pen { cell: cell_of(s), gain: 256 }
+        let area = Box { x: st.cx - (u * 30.0).to_i32(), y: st.base - (u * 152.0).to_i32(), w: (u * 60.0).to_i32(), h: (u * 96.0).to_i32() }
+        let t = if still { 0.6 } else { std.f32.clamp((s.since - 80.0) / 640.0, 0.0, 1.0) }
+        let ease = 1.0 - t * t
+        if st.kind == 1 {
+            if still || (s.since < 800.0) {
+                draw_disc(mut s.screen, pen, st, -72.8 - ease * 66.0)
+                touched(mut s, area)
+            } else if s.step >= 5 {
+                // Red sparks run round the shut lid: the disc is turning.
+                let size = std.f32.max(u * 1.2, 2.0)
+                for i in 0i32..10 {
+                    let at = s.time / 150.0 - i.to_f32() * 0.16 + (if i > 4 { 2.3 } else { 0.0 })
+                    let x = st.cx.to_f32() + std.f32.cos(at) * u * 15.0
+                    let y = st.base.to_f32() - u * 72.8 + std.f32.sin(at) * u * 6.6
+                    s.screen.oval(x, y, size * (1.0 - (i % 5).to_f32() * 0.14), size * 0.6, C_RED, 256 - (i % 5) * 36)
+                }
+                touched(mut s, area)
+            }
+        } else {
+            // The cartridge sinks until only its end shows above the slot.
+            let y = -79.0 - ease * 60.0
+            draw_cart(mut s.screen, pen, st, y, st.base.to_f32() - u * 84.0)
+            touched(mut s, area)
+        }
+    }
+    let px = s.plan.title_px * s.scale
+    let x = s.plan.title_x.to_f32() + s.body.width(7, px, px * 0.06) + px * 0.16
+    let dots = if still { 3 } else { (s.time / 350.0).to_i32() % 4 }
+    let size = std.num.max((px * 0.11).to_i32(), 2)
+    for i in 0..dots {
+        s.screen.rect(x.to_i32() + i * size * 2, s.plan.title_y - size, size, size, C_RED)
+    }
+    touched(mut s, Box { x: x.to_i32(), y: s.plan.title_y - size, w: size * 8, h: size })
+}
+
+/// Redraws only the disc console and its lid, the one part of the still picture loading changes.
+priv fn move_lid(mut s: State) {
+    let st = s.plan.a
+    if st.kind != 1 || st.u <= 0.0 { return }
+    let u = st.u
+    let x = st.cx - (u * 44.0).to_i32()
+    let w = (u * 88.0).to_i32()
+    let top = st.base - (u * 152.0).to_i32()
+    let shelf = st.base - (u * 81.7).to_i32()
+    s.base.copy_rect(s.bg, Box { x, y: top, w, h: shelf - top })
+    let pen = Pen { cell: cell_of(s), gain: 256 }
+    let scale = s.scale
+    draw_console(mut s.base, pen, st, scale, true)
+    let open = lid_of(s.step)
+    if open > 0 { draw_lid_open(mut s.base, pen, st, scale, open) } else { draw_lid_closed(mut s.base, pen, st, scale) }
+    if !s.melting() { s.screen.copy_rect(s.base, Box { x, y: top, w, h: st.base - (u * 40.0).to_i32() - top }) }
+}
+
+/// Draws what moves on top of the still picture and remembers where.
+priv fn moving(mut s: State) {
+    let p = s.plan
+    let calm = s.reduced()
+    let time = s.time
+    let flow1 = s.flow1
+    let flow2 = s.flow2
+    if p.a.u > 0.0 {
+        streams(mut s.screen, p.a, if p.a.kind == 1 { flow1 } else { flow2 }, time, !calm)
+        touched(mut s, stream_box(p.a))
+    }
+    if p.b.u > 0.0 {
+        streams(mut s.screen, p.b, if p.b.kind == 1 { flow1 } else { flow2 }, time, !calm)
+        touched(mut s, stream_box(p.b))
+    }
+    if s.at == LOADING { loading_moving(mut s) }
+}
+
+/// A smooth value in 0..1 along a row of knots `span` pixels apart.
+priv fn wave(x: i32, span: i32, salt: i32) -> f32 {
+    let n = x / span
+    let f = (x - n * span).to_f32() / span.to_f32()
+    let a = (jitter(n, salt) % 1000).to_f32() / 999.0
+    let b = (jitter(n + 1, salt) % 1000).to_f32() / 999.0
+    a + (b - a) * f * f * (3.0 - 2.0 * f)
+}
+
+/// How far a round headed drip hangs below the front at `x`, one drip to each `span`.
+priv fn tongue(x: i32, span: i32) -> f32 {
+    let n = x / span
+    let r = span.to_f32() * (0.16 + (jitter(n, 41) % 100).to_f32() / 600.0)
+    let dx = (x - n * span).to_f32() - span.to_f32() * 0.5
+    if std.f32.abs(dx) >= r { return 0.0 }
+    let long = (jitter(n, 57) % 100).to_f32() / 100.0
+    long * long * span.to_f32() * 3.0 + std.f32.sqrt(r * r - dx * dx)
+}
+
+/// A sheet of blood runs down: the new screen above it, the old one still below.
+priv fn melt(mut s: State) {
+    let t = s.melt / MELT_MS
+    let w = s.screen.w
+    let h = s.screen.h
+    let k = std.num.max((s.scale + 0.5).to_i32(), 1)
+    let sheet = std.num.clamp(h / 11, 4, 180)
+    let reach = (h + sheet + k * 90).to_f32()
+    let lip = k * 3
+    let x: i32 = 0
+    while x < w {
+        let part = std.f32.clamp((t - wave(x, k * 150, 77) * 0.07 - wave(x, k * 60, 9) * 0.02) / 0.9, 0.0, 1.0)
+        if part > 0.0 {
+            let grow = std.f32.min(part * 3.0, 1.0)
+            let edge = (part * part * (3.0 - 2.0 * part) * reach + tongue(x, k * 34) * grow).to_i32()
+            // Everything above the last front is already the new screen.
+            let col = (x / k).to_u64()
+            let done = s.fronts[col]
+            let shown = std.num.clamp(edge - sheet, 0, h)
+            s.screen.copy_rect(s.base, Box { x, y: done, w: k, h: shown - done })
+            s.fronts[col] = shown
+            let top = edge - sheet
+            // Thinned to dots where it has almost run off, then dark, then the glossy front.
+            let thin = sheet / 3
+            let y = std.num.max(top, 0)
+            while y < top + thin && y < h {
+                if ((x / k + y / k) & 1) == 0 { s.screen.rect(x, y, k, 1, C_RED_DK) }
+                else { s.screen.copy_rect(s.base, Box { x, y, w: k, h: 1 }) }
+                y += 1
+            }
+            s.screen.rect(x, top + thin, k, sheet - thin, C_RED_DK)
+            s.screen.rect(x, edge - sheet / 4, k, sheet / 4, C_RED)
+            s.screen.rect(x, edge - lip * 3, k, lip, mix(C_RED, 0xFFFFFFFF, 46))
+        }
+        x += k
+    }
+}
+
+priv fn toward(v: f32, target: f32, up: f32, down: f32) -> f32 {
+    if v < target { std.f32.min(v + up, target) } else { std.f32.max(v - down, target) }
+}
+
+pub fn tick(mut s: State, ms: f32) {
+    let dt = if ms > 0.0 { std.f32.min(ms, 100.0) } else { 0.0 }
+    let calm = s.reduced()
+    s.time += dt
+    if s.time > 3600000.0 { s.time -= 3600000.0 }
+    s.since = std.f32.min(s.since + dt, 100000.0)
+    let was = s.melting()
+    s.melt = std.f32.min(s.melt + dt, 100000.0)
+    let c = chosen(s)
+    let t1: f32 = if c == 1 { 1.0 } else { 0.0 }
+    let t2: f32 = if c == 2 { 1.0 } else { 0.0 }
+    if calm {
+        s.flow1 = t1
+        s.flow2 = t2
+    } else {
+        s.flow1 = toward(s.flow1, t1, dt / 1100.0, dt / 600.0)
+        s.flow2 = toward(s.flow2, t2, dt / 1100.0, dt / 600.0)
+    }
+    if s.at == LOADING {
+        let step = if calm { 5 } else { step_at(s.since) }
+        if step != s.step {
+            let before = s.step
+            s.step = step
+            if lid_of(step) != lid_of(before) { move_lid(mut s) }
+            if before < 2 && step >= 2 { s.play(S_DROP) }
+            if calm && before == 0 { s.play(S_DROP) }
+        }
+    }
+    if s.melting() {
+        melt(mut s)
+        return
+    }
+    if was {
+        s.screen.copy_from(s.base)
+        s.dirty_n = 0
+    }
+    for i in 0..s.dirty_n { s.screen.copy_rect(s.base, s.dirty[i]) }
+    s.dirty_n = 0
+    moving(mut s)
+}

@@ -1,0 +1,124 @@
+namespace menu
+
+// Fine halftone in the manner of an engraving: each small cell takes one of four inks,
+// chosen between neighbours by an ordered pattern, with a thin dark gap round each dot.
+
+const BAYER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+/// Light across a shape: the value at its top left corner and how it changes to the far edges.
+@derive(Copy)
+pub struct Light {
+    base: i32 = 0
+    across: i32 = 0
+    down: i32 = 0
+    grain: i32 = 14
+}
+
+/// The cell size in device pixels, and how much light this altar gets out of 256.
+@derive(Copy)
+pub struct Pen {
+    cell: i32 = 3
+    gain: i32 = 256
+}
+
+priv fn ink(level: i32) -> u32 {
+    match level {
+        0 => C_DEEP
+        1 => C_INK1
+        2 => C_INK2
+        _ => C_INK3
+    }
+}
+
+priv fn cell_at(mut c: Canvas, p: Pen, gx: i32, gy: i32, value: i32) {
+    let v = std.num.clamp(value * p.gain / 256, 0, 255)
+    let seg = v * 3 / 256
+    let frac = (v * 3 % 256) * 16 / 256
+    let pick = BAYER[(((gy & 3) << 2) | (gx & 3)).to_u64()]
+    let col = ink(if frac > pick { seg + 1 } else { seg })
+    let size = p.cell
+    let dot = if size >= 3 { size - 1 } else { size }
+    let x = gx * size
+    let y = gy * size
+    if dot < size { c.rect(x, y, size, size, C_DEEP) }
+    c.rect(x, y, dot, dot, col)
+}
+
+priv fn shade(p: Pen, l: Light, tx: f32, ty: f32, gx: i32, gy: i32) -> i32 {
+    let n = if l.grain > 0 { jitter(gx, gy) % (l.grain * 2 + 1) - l.grain } else { 0 }
+    l.base + (l.across.to_f32() * tx).to_i32() + (l.down.to_f32() * ty).to_i32() + n
+}
+
+/// A four sided shape with level top and bottom edges: the faces of blocks seen from the front.
+pub fn engrave_trap(mut c: Canvas, p: Pen, y0: f32, y1: f32, top_l: f32, top_r: f32, bot_l: f32, bot_r: f32, l: Light) {
+    let size = p.cell
+    let half = size.to_f32() * 0.5
+    let gy = std.num.max((y0 / size.to_f32()).to_i32(), 0)
+    let end = std.num.min((y1 / size.to_f32()).to_i32(), c.h / size)
+    let tall = std.f32.max(y1 - y0, 1.0)
+    while gy <= end {
+        let cy = (gy * size).to_f32() + half
+        if cy >= y0 && cy < y1 {
+            let t = (cy - y0) / tall
+            let left = top_l + (bot_l - top_l) * t
+            let right = top_r + (bot_r - top_r) * t
+            let gx = std.num.max((left / size.to_f32()).to_i32(), 0)
+            let gx1 = std.num.min((right / size.to_f32()).to_i32(), c.w / size)
+            let wide = std.f32.max(right - left, 1.0)
+            while gx <= gx1 {
+                let cx = (gx * size).to_f32() + half
+                if cx >= left && cx < right { cell_at(mut c, p, gx, gy, shade(p, l, (cx - left) / wide, t, gx, gy)) }
+                gx += 1
+            }
+        }
+        gy += 1
+    }
+}
+
+pub fn engrave_rect(mut c: Canvas, p: Pen, x: f32, y: f32, w: f32, h: f32, l: Light) {
+    engrave_trap(mut c, p, y, y + h, x, x + w, x, x + w, l)
+}
+
+pub fn engrave_oval(mut c: Canvas, p: Pen, cx: f32, cy: f32, rx: f32, ry: f32, l: Light) {
+    if rx < 1.0 || ry < 1.0 { return }
+    let size = p.cell
+    let half = size.to_f32() * 0.5
+    let gy = std.num.max(((cy - ry) / size.to_f32()).to_i32(), 0)
+    let end = std.num.min(((cy + ry) / size.to_f32()).to_i32(), c.h / size)
+    while gy <= end {
+        let y = (gy * size).to_f32() + half
+        let dy = (y - cy) / ry
+        let gx = std.num.max(((cx - rx) / size.to_f32()).to_i32(), 0)
+        let gx1 = std.num.min(((cx + rx) / size.to_f32()).to_i32(), c.w / size)
+        while gx <= gx1 {
+            let x = (gx * size).to_f32() + half
+            let dx = (x - cx) / rx
+            if dx * dx + dy * dy <= 1.0 { cell_at(mut c, p, gx, gy, shade(p, l, dx * 0.5 + 0.5, dy * 0.5 + 0.5, gx, gy)) }
+            gx += 1
+        }
+        gy += 1
+    }
+}
+
+/// A rectangle with round corners, shaded as one.
+pub fn engrave_round(mut c: Canvas, p: Pen, x: f32, y: f32, w: f32, h: f32, r: f32, l: Light) {
+    let size = p.cell
+    let half = size.to_f32() * 0.5
+    let gy = std.num.max((y / size.to_f32()).to_i32(), 0)
+    let end = std.num.min(((y + h) / size.to_f32()).to_i32(), c.h / size)
+    while gy <= end {
+        let cy = (gy * size).to_f32() + half
+        let gx = std.num.max((x / size.to_f32()).to_i32(), 0)
+        let gx1 = std.num.min(((x + w) / size.to_f32()).to_i32(), c.w / size)
+        while gx <= gx1 {
+            let cx = (gx * size).to_f32() + half
+            let dx = std.f32.max(std.f32.max(x + r - cx, cx - (x + w - r)), 0.0)
+            let dy = std.f32.max(std.f32.max(y + r - cy, cy - (y + h - r)), 0.0)
+            if cx >= x && cx < x + w && cy >= y && cy < y + h && dx * dx + dy * dy <= r * r {
+                cell_at(mut c, p, gx, gy, shade(p, l, (cx - x) / w, (cy - y) / h, gx, gy))
+            }
+            gx += 1
+        }
+        gy += 1
+    }
+}

@@ -1,0 +1,91 @@
+namespace gba
+
+priv fn dma_t_setup(mut d: Dma, ch: u32, sad: u32, dad: u32, cnt_l: u16, cnt_h: u16) {
+    let base = 0x40000B0 + ch * 12
+    dma_write16(mut d, base, (sad & 0xFFFF).to_u16())
+    dma_write16(mut d, base + 2, (sad >> 16).to_u16())
+    dma_write16(mut d, base + 4, (dad & 0xFFFF).to_u16())
+    dma_write16(mut d, base + 6, (dad >> 16).to_u16())
+    dma_write16(mut d, base + 8, cnt_l)
+    dma_write16(mut d, base + 10, cnt_h)
+}
+
+priv fn dma_t_machine(sad: u32, dad: u32, ch: u32, cnt_l: u16, cnt_h: u16) -> Machine {
+    let m = Machine.new()
+    cpu_reset(mut m)
+    for i in 0..8u32 { bus_write32(mut m, 0x02000000 + i * 4, i + 10) }
+    dma_t_setup(mut m.dma, ch, sad, dad, cnt_l, cnt_h)
+    m
+}
+
+test "dma immediate 32bit copy" {
+    let m = dma_t_machine(0x02000000, 0x03000000, 0, 4, 0x8400)
+    assert dma_pending(m.dma, 0) == 1
+    dma_exec(mut m, 0)
+    assert bus_read32(m, 0x03000000) == 10 && bus_read32(m, 0x0300000C) == 13
+    assert bus_read32(m, 0x03000010) == 0
+    assert (dma_read(m.dma, 0x40000BA) & 0x8000) == 0
+    assert bus_read16(m, 0x04000202) == 0
+}
+
+test "dma irq and 16bit copy" {
+    let m = dma_t_machine(0x02000000, 0x03000000, 3, 4, 0xC000)
+    dma_exec(mut m, 3)
+    assert bus_read16(m, 0x04000202) == 0x0800
+    assert bus_read16(m, 0x03000000) == 10 && bus_read16(m, 0x03000004) == 11
+}
+
+test "dma fixed source and decrement" {
+    let m = dma_t_machine(0x02000004, 0x03000000, 0, 3, 0x8500)
+    dma_exec(mut m, 0)
+    assert bus_read32(m, 0x03000000) == 11 && bus_read32(m, 0x03000008) == 11
+    let n = dma_t_machine(0x02000000, 0x03000010, 0, 2, 0x8420)
+    dma_exec(mut n, 0)
+    assert bus_read32(n, 0x03000010) == 10 && bus_read32(n, 0x0300000C) == 11
+}
+
+test "dma repeat reuses count and reloads the destination" {
+    let m = dma_t_machine(0x02000000, 0x03000000, 0, 2, 0x9660)
+    dma_exec(mut m, 0)
+    assert bus_read32(m, 0x03000000) == 10 && bus_read32(m, 0x03000004) == 11
+    dma_exec(mut m, 0)
+    assert bus_read32(m, 0x03000000) == 12 && bus_read32(m, 0x03000004) == 13
+    assert (dma_read(m.dma, 0x40000BA) & 0x8000) != 0
+}
+
+test "dma sound fifo mode keeps the destination" {
+    let m = dma_t_machine(0x02000000, 0x03000000, 1, 1, 0xB200)
+    dma_exec(mut m, 1)
+    assert bus_read32(m, 0x03000000) == 13 && bus_read32(m, 0x03000004) == 0
+    dma_exec(mut m, 1)
+    assert bus_read32(m, 0x03000000) == 17
+    assert (dma_read(m.dma, 0x40000C6) & 0x8000) != 0
+}
+
+test "dma masks and counts" {
+    let d = Dma.new()
+    dma_write16(mut d, 0x40000B0, 0xFFFF)
+    dma_write16(mut d, 0x40000B2, 0xFFFF)
+    assert dma_read(d, 0x40000B0) == 0xFFFF
+    assert dma_read(d, 0x40000B2) == 0x07FF
+    dma_write16(mut d, 0x40000B8, 0xFFFF)
+    assert dma_read(d, 0x40000B8) == 0x3FFF
+    dma_write16(mut d, 0x40000D4, 0xFFFF)
+    dma_write16(mut d, 0x40000D6, 0xFFFF)
+    assert dma_read(d, 0x40000D6) == 0x0FFF
+    dma_write16(mut d, 0x40000DC, 0xFFFF)
+    assert dma_read(d, 0x40000DC) == 0xFFFF
+    dma_write16(mut d, 0x40000BA, 0xFFFF)
+    assert dma_read(d, 0x40000BA) == 0xF7E0
+}
+
+test "dma start timing pending" {
+    let d = Dma.new()
+    dma_t_setup(mut d, 0, 0x02000000, 0x03000000, 1, 0x9000)
+    dma_t_setup(mut d, 2, 0x02000000, 0x03000000, 1, 0xA200)
+    dma_t_setup(mut d, 3, 0x02000000, 0x03000000, 1, 0xB200)
+    assert dma_pending(d, 0) == 0
+    assert dma_pending(d, 1) == 1
+    assert dma_pending(d, 2) == 4
+    assert dma_pending(d, 3) == 8
+}

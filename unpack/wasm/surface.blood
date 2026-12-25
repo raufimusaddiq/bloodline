@@ -1,0 +1,138 @@
+/// The exports the worker calls. It copies bytes and asks; all the reading is done here.
+namespace wasm
+
+/// The one thing this module asks of the host: bytes of a picked file.
+pub extern service HostIo {
+    fn read(file: u32, at: f64, mut out: [u8]) -> u32 = "host_read";
+}
+
+pub layer unpack.Source.Host: unpack.Source needs { HostIo } {
+    fn read(file: u32, at: u64, mut out: [u8]) -> u64 {
+        HostIo.read(file, at.to_f64(), mut out).to_u64()
+    }
+}
+
+const FAILED: u32 = 0xFFFF_FFFF
+
+priv struct Session {
+    u: unpack.Unpack
+    error: str
+}
+
+priv fn put_text(s: str, mut out: [u8]) -> u32 {
+    let n = std.num.min(s.len(), out.len())
+    for i in 0..n { out[i] = s.byte(i) }
+    n.to_u32()
+}
+
+priv fn whole(v: f64) -> u64 {
+    if v >= 0.0 && v <= 1.0e15 { v.to_u64() } else { 0 }
+}
+
+@export("unpack_create")
+pub fn unpack_create() -> u64 {
+    std.hot.box_new(Session { u: unpack.Unpack.new(), error: "" })
+}
+
+@export("unpack_add")
+pub fn unpack_add(handle: u64, name: [u8], size: f64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    if s.u.add(std.text.from_utf8_lossy(name), whole(size)) { 1 } else { 0 }
+}
+
+@export("unpack_open")
+pub fn unpack_open(handle: u64, console: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    provide { HostIo, unpack.Source.Host } {
+        try {
+            s.u.open(console.to_u64())?
+            1u32
+        } catch {
+            unpack.Bad { why } => {
+                s.error = why.clone()
+                0u32
+            }
+        }
+    }
+}
+
+@export("unpack_kind")
+pub fn unpack_kind(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.u.kind.to_u32()
+}
+
+/// 0: the last error, 1: the cue sheet, 2: a note for the player.
+@export("unpack_text")
+pub fn unpack_text(handle: u64, which: u32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    if which == 0 {
+        put_text(s.error, mut out)
+    } else if which == 1 {
+        put_text(s.u.cue, mut out)
+    } else {
+        put_text(s.u.note, mut out)
+    }
+}
+
+@export("unpack_count")
+pub fn unpack_count(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.u.count().to_u32()
+}
+
+@export("unpack_name")
+pub fn unpack_name(handle: u64, i: u32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    put_text(s.u.name_of(i.to_u64()), mut out)
+}
+
+@export("unpack_size")
+pub fn unpack_size(handle: u64, i: u32) -> f64 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0.0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.u.size_of(i.to_u64()).to_f64()
+}
+
+@export("unpack_read")
+pub fn unpack_read(handle: u64, i: u32, at: f64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return FAILED }
+    defer { std.hot.box_put(handle, move s) }
+    provide { HostIo, unpack.Source.Host } {
+        try { s.u.read(i.to_u64(), whole(at), mut out)?.to_u32() } catch {
+            unpack.Bad { why } => {
+                s.error = why.clone()
+                FAILED
+            }
+        }
+    }
+}
+
+@export("unpack_extract")
+pub fn unpack_extract(handle: u64, i: u32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return FAILED }
+    defer { std.hot.box_put(handle, move s) }
+    provide { HostIo, unpack.Source.Host } {
+        try { s.u.extract(i.to_u64(), mut out)?.to_u32() } catch {
+            unpack.Bad { why } => {
+                s.error = why.clone()
+                FAILED
+            }
+        }
+    }
+}
+
+/// Copies the memory card inside `data` to `out` and returns its size, or 0 if there is none.
+@export("unpack_card")
+pub fn unpack_card(data: [u8], mut out: [u8]) -> u32 {
+    let .Some(at) = unpack.card_start(data) else { return 0 }
+    if out.len() < 131072 { return 0 }
+    let _ = std.slice.copy_bytes(mut out[0..131072], data[at..at + 131072])
+    131072
+}

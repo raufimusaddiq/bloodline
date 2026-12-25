@@ -1,0 +1,65 @@
+/// The error correction and detection bytes of a 2352 byte CD sector, which compressed
+/// formats leave out because they can be worked out again.
+namespace unpack
+
+/// Multiplication by 2 in GF(256) and the inverse table of x ^ 2x.
+pub struct Ecc {
+    f: Vec<u8>
+    b: Vec<u8>
+    edc: Vec<u32>
+}
+
+pub fn Ecc.new() -> Ecc {
+    let f = Vec.filled(256, 0u8)
+    let b = Vec.filled(256, 0u8)
+    let edc = Vec.filled(256, 0u32)
+    for i in 0u64..256 {
+        let j = ((i << 1) ^ (if (i & 0x80) != 0 { 0x11Du64 } else { 0 })) & 0xFF
+        f[i] = j.to_u8()
+        b[i ^ j] = i.to_u8()
+        let c = i.to_u32()
+        for _ in 0u64..8 { c = (c >> 1) ^ (if (c & 1) != 0 { 0xD801_8001u32 } else { 0 }) }
+        edc[i] = c
+    }
+    Ecc { f, b, edc }
+}
+
+/// One of the two parity passes. `sector` is a whole 2352 byte sector.
+priv fn ecc_pass(e: Ecc, mut sector: [u8], majors: u64, minors: u64, mult: u64, step: u64, dest: u64) {
+    let size = majors * minors
+    // In mode 2 the header does not take part.
+    let blank = sector[15] == 2
+    for major in 0..majors {
+        let at = (major >> 1) * mult + (major & 1)
+        let a: u8 = 0
+        let c: u8 = 0
+        for _ in 0..minors {
+            let t: u8 = if blank && at < 4 { 0 } else { sector[12 + at] }
+            at += step
+            if at >= size { at -= size }
+            a ^= t
+            c ^= t
+            a = e.f[a.to_u64()]
+        }
+        a = e.b[(e.f[a.to_u64()] ^ c).to_u64()]
+        sector[dest + major] = a
+        sector[dest + major + majors] = a ^ c
+    }
+}
+
+pub fn Ecc.parity(e: Ecc, mut sector: [u8]) {
+    ecc_pass(e, mut sector, 86, 24, 2, 86, 2076)
+    ecc_pass(e, mut sector, 52, 43, 86, 88, 2248)
+}
+
+pub fn Ecc.check(e: Ecc, start: u32, data: [u8]) -> u32 {
+    let c = start
+    for b in data { c = (c >> 8) ^ e.edc[((c ^ b.to_u32()) & 0xFF).to_u64()] }
+    c
+}
+
+pub fn sync_mark(mut sector: [u8]) {
+    sector[0] = 0
+    for i in 1u64..11 { sector[i] = 0xFF }
+    sector[11] = 0
+}

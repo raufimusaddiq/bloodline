@@ -1,0 +1,39 @@
+namespace gba
+
+test "a loaded game runs, draws, sounds and resets" {
+    let c = Core.new()
+    let rom: Vec<u8> = Vec.filled(256, 0)
+    // b . at the entry, and the byte every GBA header carries.
+    std.bytes.store_u32_le(mut rom.items, 0, 0xEAFFFFFE)
+    rom[0xB2] = 0x96
+    assert c.load(1, rom)
+    assert c.run_frame() == 0
+    let audio: [f32; 2000] = [0.0; 2000]
+    let got = c.take_audio(mut audio)
+    assert got > 500 && got < 600
+    assert c.run_frame() == 0
+    let next = c.take_audio(mut audio)
+    assert next > 790 && next < 820
+    c.reset()
+    assert c.run_frame() == 0
+    assert c.save_size(0) == 0 && c.save_size(1) == 0
+}
+
+test "bad files are refused with words" {
+    let c = Core.new()
+    let junk: [u8; 4] = [1, 2, 3, 4]
+    assert !c.load(1, junk)
+    assert c.error.len() > 0
+    assert c.run_frame() == 2
+    assert !c.load(5, junk)
+}
+
+test "a save given before detection sets the type" {
+    let c = Core.new()
+    let save: Vec<u8> = Vec.filled(32768, 0x5A)
+    assert c.load(5, save)
+    assert c.save_size(0) == 32768
+    let back: Vec<u8> = Vec.filled(32768, 0)
+    assert c.save_read(0, mut back.items.slice_mut(0, 32768)) == 32768
+    assert back[100] == 0x5A
+}

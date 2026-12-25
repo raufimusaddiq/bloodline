@@ -1,0 +1,188 @@
+namespace menu
+
+@export("create")
+pub fn exp_create() -> u64 {
+    std.hot.box_new(State.new())
+}
+
+@export("resize")
+pub fn exp_resize(handle: u64, css_w: f32, css_h: f32, dpr: f32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    resize(mut s, css_w, css_h, dpr)
+}
+
+@export("safe_area")
+pub fn exp_safe_area(handle: u64, top: f32, right: f32, bottom: f32, left: f32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    safe_area(mut s, top, right, bottom, left)
+}
+
+@export("show")
+pub fn exp_show(handle: u64, screen: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    show(mut s, screen)
+}
+
+@export("flags")
+pub fn exp_flags(handle: u64, bits: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    set_flags(mut s, bits)
+}
+
+@export("text")
+pub fn exp_text(handle: u64, slot: u32, bytes: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    set_text(mut s, slot, bytes)
+}
+
+@export("font")
+pub fn exp_font(handle: u64, slot: u32, bytes: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    if set_font(mut s, slot, bytes) { 1 } else { 0 }
+}
+
+@export("pointer")
+pub fn exp_pointer(handle: u64, x: f32, y: f32, state: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    pointer(mut s, x, y, state)
+}
+
+@export("key")
+pub fn exp_key(handle: u64, code: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    key(mut s, code)
+}
+
+@export("focus")
+pub fn exp_focus(handle: u64, i: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    set_focus(mut s, i.to_u64(), false)
+}
+
+@export("tick")
+pub fn exp_tick(handle: u64, ms: f32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    tick(mut s, ms)
+}
+
+@export("width")
+pub fn exp_width(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.screen.w.to_u32()
+}
+
+@export("height")
+pub fn exp_height(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.screen.h.to_u32()
+}
+
+@export("css_scale")
+pub fn exp_css_scale(handle: u64) -> f32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 1.0 }
+    defer { std.hot.box_put(handle, move s) }
+    1.0 / s.scale
+}
+
+@export("max_pixels")
+pub fn exp_max_pixels() -> u32 { MAX_PIXELS.to_u32() }
+
+@export("read_pixels")
+pub fn exp_read_pixels(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    let n = (s.screen.w * s.screen.h).to_u64()
+    if out.len() < n { return 0 }
+    for i in 0..n { out[i] = s.screen.px[i] }
+    n.to_u32()
+}
+
+@export("item_count")
+pub fn exp_item_count(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.plan.n.to_u32()
+}
+
+/// Item `i` in CSS px as x, y, w, h, action, focused, enabled.
+pub fn item_info(s: State, i: u64, mut out: [i32]) -> u32 {
+    if i >= s.plan.n || out.len() < 7 { return 0 }
+    let it = s.items[i]
+    let k = s.scale
+    out[0] = std.f32.floor(it.x.to_f32() / k).to_i32()
+    out[1] = std.f32.floor(it.y.to_f32() / k).to_i32()
+    out[2] = std.f32.ceil(it.w.to_f32() / k).to_i32()
+    out[3] = std.f32.ceil(it.h.to_f32() / k).to_i32()
+    out[4] = it.action.to_i32()
+    out[5] = if i == s.focus && it.enabled { 1 } else { 0 }
+    out[6] = if it.enabled { 1 } else { 0 }
+    1
+}
+
+@export("item")
+pub fn exp_item(handle: u64, i: u32, mut out: [i32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    item_info(s, i.to_u64(), mut out)
+}
+
+@export("item_label")
+pub fn exp_item_label(handle: u64, i: u32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    if i.to_u64() >= s.plan.n { return 0 }
+    let bytes: [u8] = label_now(s, s.items[i.to_u64()].action)
+    if out.len() < bytes.len() { return 0 }
+    for k in 0..bytes.len() { out[k] = bytes[k] }
+    bytes.len().to_u32()
+}
+
+@export("activate")
+pub fn exp_activate(handle: u64, i: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    activate(mut s, i.to_u64())
+}
+
+/// The chosen action, cleared by reading it.
+pub fn take_action(mut s: State) -> u32 {
+    let a = s.action
+    s.action = 0
+    a
+}
+
+@export("take_action")
+pub fn exp_take_action(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    take_action(mut s)
+}
+
+@export("screen")
+pub fn exp_screen(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.at
+}
+
+@export("read_sound")
+pub fn exp_read_sound(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    take_sound(mut s, mut out).to_u32()
+}
+
+@export("max_sound_frames")
+pub fn exp_max_sound_frames() -> u32 { SOUND_MAX_FRAMES.to_u32() }

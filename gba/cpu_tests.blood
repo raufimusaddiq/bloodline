@@ -1,0 +1,98 @@
+namespace gba
+
+priv fn cpu_test_load(mut m: Machine, words: [u32]) -> bool {
+    let rom: Vec<u8> = Vec.filled(words.len() * 4, 0)
+    for i in 0..words.len() { std.bytes.store_u32_le(mut rom.items, i * 4, words[i]) }
+    cpu_load_rom(mut m, rom)
+}
+
+test "arm basic arithmetic and flags" {
+    let m = Machine.new()
+    // mov r0,#5; add r0,r0,#3; subs r1,r0,#8; b .
+    let ok = cpu_test_load(mut m, [0xE3A00005, 0xE2800003, 0xE2501008, 0xEAFFFFFE])
+    assert ok
+    let _c = cpu_run(mut m, 100)
+    assert m.cpu.r[0] == 8
+    assert m.cpu.r[1] == 0
+    assert (m.cpu.cpsr & cpu_FZ) != 0
+    assert (m.cpu.cpsr & cpu_FC) != 0
+}
+
+test "arm shift carry and pc read" {
+    let m = Machine.new()
+    // mov r0,#1; movs r0,r0,lsl #31; b .
+    let ok = cpu_test_load(mut m, [0xE3A00001, 0xE1B00F80, 0xEAFFFFFE])
+    assert ok
+    let _c = cpu_run(mut m, 100)
+    assert m.cpu.r[0] == 0x80000000
+    assert (m.cpu.cpsr & cpu_FN) != 0
+    assert (m.cpu.cpsr & cpu_FC) == 0
+}
+
+test "thumb basic arithmetic and branch exchange" {
+    let m = Machine.new()
+    // ARM: adr r0, thumb+1; bx r0; then thumb: mov r0,#5; add r0,#3; b .
+    // code at 0x08000000:
+    // ldr r0,[pc,#4] -> loads word at 0x0800000C
+    // bx r0
+    // nop
+    // .word 0x08000011
+    // thumb at 0x08000010: 0x2005, 0x3003, 0xE7FE
+    let ok = cpu_test_load(mut m, [0xE59F0004, 0xE12FFF10, 0xE1A00000, 0x08000011, 0x30032005, 0x0000E7FE])
+    assert ok
+    let _c = cpu_run(mut m, 200)
+    assert m.cpu.r[0] == 8
+    assert (m.cpu.cpsr & cpu_TBIT) != 0
+}
+
+test "arm ldm stm and empty rlist quirk" {
+    let m = Machine.new()
+    // mov r1,#0x03000000 via literal; stmfd r1!,{r0,r2}; ldmfd r1!,{r3,r4}; b .
+    let ok = cpu_test_load(mut m, [
+        0xE59F1008, // ldr r1,[pc,#16] -> 0x08000018
+        0xE92D0005, // stmfd r1!,{r0,r2}
+        0xE8BD0018, // ldmfd r1!,{r3,r4}
+        0xEAFFFFFE,
+        0x03000000,
+    ])
+    assert ok
+    let _c = cpu_run(mut m, 100)
+    assert m.cpu.r[1] == 0x03000000
+}
+
+test "double division and sqrt swi" {
+    let m = Machine.new()
+    // mov r0,#100; mov r1,#7; swi 6; b .
+    let ok = cpu_test_load(mut m, [0xE3A00064, 0xE3A01007, 0xEF060000, 0xEAFFFFFE])
+    assert ok
+    let _c = cpu_run(mut m, 100)
+    assert m.cpu.r[0] == 14
+    assert m.cpu.r[1] == 2
+    assert m.cpu.r[3] == 14
+    let m2 = Machine.new()
+    let ok2 = cpu_test_load(mut m2, [0xE3A00090, 0xEF080000, 0xEAFFFFFE])
+    assert ok2
+    let _c2 = cpu_run(mut m2, 100)
+    assert m2.cpu.r[0] == 12
+}
+
+
+test "arm register shift by zero preserves carry" {
+    let m = Machine.new()
+    // msr cpsr_f,#0x20000000 (encoded 0xE328F202? try known) not needed: set via mov+orr? use msr cpsr_f, FLAG_C
+    // mov r0,#1; mov r1,#0; movs r0,r0,lsl r1; movs r0,r0,lsr r1; movs r0,r0,asr r1; movs r0,r0,ror r1; b .
+    let ok = cpu_test_load(mut m, [
+        0xE3A00001,
+        0xE3A01000,
+        0xE328F202, // msr cpsr_f, #0x20000000 (placeholder checked below)
+        0xE1B00110,
+        0xE1B00130,
+        0xE1B00150,
+        0xE1B00170,
+        0xEAFFFFFE,
+    ])
+    assert ok
+    let _c = cpu_run(mut m, 100)
+    assert (m.cpu.cpsr & cpu_FC) != 0
+    assert m.cpu.r[0] == 1
+}

@@ -1,0 +1,62 @@
+namespace gba
+
+test "timer prescale 1 overflow reloads" {
+    let t = Timers.new()
+    tim_write16(mut t, 0x4000100, 0xFFFE)
+    tim_write16(mut t, 0x4000102, 0x0080)
+    assert tim_read(t, 0x4000100) == 0xFFFE
+    assert tim_tick(mut t, 1) == 0
+    assert tim_read(t, 0x4000100) == 0xFFFF
+    assert tim_tick(mut t, 1) == 1
+    assert tim_read(t, 0x4000100) == 0xFFFE
+    assert tim_read(t, 0x4000102) == 0x0080
+}
+
+test "timer prescale 64" {
+    let t = Timers.new()
+    tim_write16(mut t, 0x4000100, 0xFFFF)
+    tim_write16(mut t, 0x4000102, 0x0081)
+    assert tim_tick(mut t, 63) == 0
+    assert tim_read(t, 0x4000100) == 0xFFFF
+    assert tim_tick(mut t, 1) == 1
+    assert tim_read(t, 0x4000100) == 0xFFFF
+}
+
+test "timer reload on start copies reload" {
+    let t = Timers.new()
+    tim_write16(mut t, 0x4000104, 0x1234)
+    assert tim_read(t, 0x4000104) == 0
+    tim_write16(mut t, 0x4000106, 0x0080)
+    assert tim_read(t, 0x4000104) == 0x1234
+}
+
+test "timer cascade" {
+    let t = Timers.new()
+    tim_write16(mut t, 0x4000100, 0xFFFF)
+    tim_write16(mut t, 0x4000102, 0x0080)
+    tim_write16(mut t, 0x4000104, 0xFFFE)
+    tim_write16(mut t, 0x4000106, 0x00C4)
+    assert tim_next(t) == 1
+    assert tim_tick(mut t, 1) == 1
+    assert tim_read(t, 0x4000104) == 0xFFFF
+    assert tim_tick(mut t, 1) == 3
+    assert tim_read(t, 0x4000104) == 0xFFFE
+}
+
+test "timer next counts cycles" {
+    let t = Timers.new()
+    tim_write16(mut t, 0x4000100, 0xFFFE)
+    tim_write16(mut t, 0x4000102, 0x0081)
+    assert tim_next(t) == 128
+    assert tim_tick(mut t, 64) == 0
+    assert tim_next(t) == 64
+    assert tim_tick(mut t, 64) == 1
+}
+
+test "timer stopped reports no next" {
+    let t = Timers.new()
+    assert tim_next(t) == -1
+    tim_write16(mut t, 0x4000100, 0)
+    tim_write16(mut t, 0x4000102, 0x0082)
+    assert tim_next(t) == 65536 * 256
+}

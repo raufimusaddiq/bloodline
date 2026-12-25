@@ -1,0 +1,300 @@
+namespace psx
+
+// The console as the web page sees it: media, saves, frames and sound.
+
+pub const FRAME_DONE: u32 = 0
+pub const FRAME_NEED_DISC: u32 = 1
+pub const FRAME_STOPPED: u32 = 2
+
+const BIOS_BYTES: u64 = 524_288
+const SECTOR_RUN: u32 = 16
+const SHELL_ENTRY: u32 = 0x3_0000
+
+pub struct Core {
+    pub m: Machine
+    pub error: str
+    user_bios: Vec<u8>
+    program: Vec<u8>
+    file_sizes: Vec<u64>
+    wanted: i32
+    region_pending: bool
+    scratch: Vec<u8>
+    raw: Vec<u8>
+}
+
+pub fn Core.new() -> Core {
+    let c = Core {
+        m: Machine.new()
+        error: ""
+        user_bios: Vec.new<u8>()
+        program: Vec.new<u8>()
+        file_sizes: Vec.new<u64>()
+        wanted: -1
+        region_pending: false
+        scratch: Vec.filled(2352, 0u8)
+        raw: Vec.filled(2352, 0u8)
+    }
+    core_fill_bios(mut c)
+    c
+}
+
+priv fn core_fill_bios(mut c: Core) {
+    let custom = c.user_bios.len() == BIOS_BYTES
+    for i in 0..BUS_BIOS_WORDS {
+        let at = i * 4
+        let w: u32 = 0
+        for k in 0..4 {
+            let j = at + k
+            let b: u8 = if custom { c.user_bios[j] } else if j < BIOS_IMAGE.len() { BIOS_IMAGE[j] } else { 0 }
+            w |= b.to_u32() << (k.to_u32() * 8)
+        }
+        c.m.bios[i] = w
+    }
+}
+
+/// Power cycle, keeping the disc, the program, the BIOS and the cards.
+pub fn Core.reset(mut c: Core) {
+    let fresh = Machine.new()
+    std.mem.swap(mut fresh.cd, mut c.m.cd)
+    std.mem.swap(mut fresh.sio, mut c.m.sio)
+    std.mem.swap(mut fresh.tty, mut c.m.tty)
+    c.m = move fresh
+    cd_reset(mut c.m.cd)
+    sio_reset(mut c.m.sio)
+    core_fill_bios(mut c)
+    if c.program.len() > 0 {
+        c.m.exe = c.program.clone()
+        c.m.exe_pending = true
+    }
+    c.wanted = -1
+    c.error = ""
+}
+
+priv fn core_refuse(mut c: Core, why: str) -> bool {
+    c.error = why.clone()
+    false
+}
+
+priv fn core_u32(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+}
+
+priv fn core_copy(data: [u8]) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(data.len())
+    for b in data { v.push(b) }
+    v
+}
+
+priv fn core_load_program(mut c: Core, data: [u8]) -> bool {
+    if data.len() < 0x800 || data[0] != 'P' || data[1] != 'S' || data[2] != '-' || data[3] != 'X' || data[4] != ' ' || data[5] != 'E' || data[6] != 'X' || data[7] != 'E' {
+        return core_refuse(mut c, "This is not a PSX program.")
+    }
+    let size = core_u32(data, 0x1C).to_u64()
+    let at = core_u32(data, 0x18) & 0x1FFF_FFFF
+    if size > data.len() - 0x800 || at.to_u64() + size > 0x20_0000 {
+        return core_refuse(mut c, "This PSX program is damaged.")
+    }
+    c.program = core_copy(data)
+    c.reset()
+    true
+}
+
+priv fn core_insert(mut c: Core, move d: Disc) {
+    c.program = Vec.new<u8>()
+    cd_insert(mut c.m.cd, move d)
+    c.region_pending = true
+    c.reset()
+}
+
+priv fn core_load_cue(mut c: Core, data: [u8]) -> bool {
+    let text = std.text.from_utf8_lossy(data)
+    let d = disc_parse_cue(text)
+    if d.tracks.len() == 0 || d.tracks.len() > 99 {
+        return core_refuse(mut c, "The cue sheet has no tracks that can be read.")
+    }
+    if d.file_sizes.len() > c.file_sizes.len() {
+        return core_refuse(mut c, "Pick every file the cue sheet names.")
+    }
+    for i in 0..d.file_sizes.len() {
+        disc_set_file_size(mut d, i, c.file_sizes[i])
+    }
+    core_insert(mut c, move d)
+    true
+}
+
+pub fn Core.load(mut c: Core, kind: u32, data: [u8]) -> bool {
+    if kind == 2 { return core_load_program(mut c, data) }
+    if kind == 3 {
+        if data.len() != BIOS_BYTES { return core_refuse(mut c, "A PSX BIOS is exactly 512 KB.") }
+        c.user_bios = core_copy(data)
+        c.reset()
+        return true
+    }
+    if kind == 4 { return core_load_cue(mut c, data) }
+    if kind == 5 || kind == 6 {
+        if data.len() != 131072 { return core_refuse(mut c, "A PSX memory card is exactly 128 KB.") }
+        sio_card_load(mut c.m.sio, kind - 5, data)
+        return true
+    }
+    if kind == 7 {
+        if c.file_sizes.len() == 0 || c.file_sizes[0] < 2048 * 17 {
+            return core_refuse(mut c, "This disc image is too small.")
+        }
+        core_insert(mut c, disc_from_size(c.file_sizes[0], data))
+        return true
+    }
+    if kind == 8 {
+        if !cd_load_sbi(mut c.m.cd, data) { return core_refuse(mut c, "The .sbi file cannot be read.") }
+        return true
+    }
+    core_refuse(mut c, "A PSX core cannot open this file.")
+}
+
+pub fn Core.add_disc_file(mut c: Core, index: u32, size: u32) -> bool {
+    if index >= 100 { return core_refuse(mut c, "A disc cannot have that many files.") }
+    let i = index.to_u64()
+    if i == 0 { c.file_sizes.clear() }
+    while c.file_sizes.len() <= i { c.file_sizes.push(0) }
+    c.file_sizes[i] = size.to_u64()
+    true
+}
+
+pub fn Core.wanted_lba(c: Core) -> i32 {
+    c.wanted
+}
+
+/// Where the host should read: a run of sectors starting at `lba`.
+@overflow(wrap)
+pub fn Core.place(c: Core, lba: u32) -> Option<(u32, u32, u32)> {
+    let d = cd_disc(c.m.cd)
+    let first = disc_locate(d, lba.to_i32())
+    if first.0 < 0 { return .None }
+    let size = first.2
+    let n: u32 = 1
+    while n < SECTOR_RUN {
+        let next = disc_locate(d, (lba + n).to_i32())
+        if next.0 != first.0 || next.2 != size || next.1 != first.1 + (n * size).to_u64() { break }
+        n += 1
+    }
+    .Some((first.0.to_u32(), first.1.to_u32(), n * size))
+}
+
+priv fn core_supply_sector(mut c: Core, lba: i32, data: [u8]) {
+    if !disc_raw_from_located(lba, data, mut c.raw) {
+        for i in 0..2352 { c.raw[i] = 0 }
+    }
+    cd_supply(mut c.m.cd, lba, c.raw)
+    if c.region_pending && lba == 154 {
+        c.region_pending = false
+        let skip: u64 = if c.raw[15] == 2 { 24 } else { 16 }
+        let tag = disc_region_string(c.raw[skip..skip + 2048])
+        if tag.len() > 0 { cd_set_region(mut c.m.cd, tag) }
+    }
+}
+
+@overflow(wrap)
+pub fn Core.supply(mut c: Core, lba: u32, data: [u8]) -> bool {
+    let d = cd_disc(c.m.cd)
+    let size = disc_locate(d, lba.to_i32()).2.to_u64()
+    if size == 0 { return false }
+    let got: u64 = 0
+    let at: u64 = 0
+    let l = lba.to_i32()
+    while at + size <= data.len() && got < SECTOR_RUN.to_u64() {
+        core_supply_sector(mut c, l, data[at..at + size])
+        l += 1
+        at += size
+        got += 1
+    }
+    // A short file must not stop the drive for ever.
+    if got == 0 { core_supply_sector(mut c, l, data[0..0]) }
+    c.wanted = -1
+    true
+}
+
+// A sector with no bytes behind it (a pregap, or past the image) reads as zeros.
+priv fn core_blank(mut c: Core, lba: i32) {
+    for i in 0..2352 { c.raw[i] = 0 }
+    cd_supply(mut c.m.cd, lba, c.raw)
+}
+
+pub fn Core.buttons(mut c: Core, pad: u32, mask: u32) {
+    if pad < 2 { sio_buttons(mut c.m.sio, pad, mask) }
+}
+
+pub fn Core.run_frame(mut c: Core) -> u32 {
+    // The licence sector names the disc's region, which a retail BIOS checks.
+    if c.region_pending {
+        if disc_locate(cd_disc(c.m.cd), 154).0 >= 0 && !cd_has(c.m.cd, 154) {
+            c.wanted = 154
+            return FRAME_NEED_DISC
+        }
+        c.region_pending = false
+    }
+    let limit = c.m.cycle + 2_000_000
+    c.m.frame_done = false
+    while !c.m.frame_done && c.m.cycle < limit {
+        mach_events(mut c.m)
+        if cd_starved(c.m.cd) {
+            let lba = cd_starved_lba(c.m.cd)
+            if disc_locate(cd_disc(c.m.cd), lba).0 >= 0 {
+                c.wanted = lba
+                return FRAME_NEED_DISC
+            }
+            core_blank(mut c, lba)
+        }
+        mach_schedule(mut c.m)
+        cpu_exec(mut c.m)
+    }
+    c.wanted = -1
+    FRAME_DONE
+}
+
+pub fn Core.width(c: Core) -> u32 {
+    gpu_size(c.m.gpu).0
+}
+
+pub fn Core.height(c: Core) -> u32 {
+    gpu_size(c.m.gpu).1
+}
+
+pub fn Core.picture(c: Core, mut out: [u32]) -> u32 {
+    let (w, h) = gpu_size(c.m.gpu)
+    if out.len() < (w * h).to_u64() { return 0 }
+    let _ = gpu_frame(c.m.gpu, mut out)
+    w * h
+}
+
+pub fn Core.audio_frames(c: Core) -> u64 {
+    c.m.audio_len
+}
+
+pub fn Core.take_audio(mut c: Core, mut out: [f32]) -> u64 {
+    let n = std.num.min(c.m.audio_len, out.len() / 2)
+    for i in 0..n {
+        let at = ((c.m.audio_head + i) % AUDIO_CAP) * 2
+        out[i * 2] = c.m.audio[at]
+        out[i * 2 + 1] = c.m.audio[at + 1]
+    }
+    c.m.audio_head = (c.m.audio_head + n) % AUDIO_CAP
+    c.m.audio_len -= n
+    n
+}
+
+pub fn Core.frame_rate(c: Core) -> f64 {
+    if gpu_is_pal(c.m.gpu) { 50.0 } else { 59.94 }
+}
+
+pub fn Core.save_size(card: u32) -> u64 {
+    if card < 2 { 131072 } else { 0 }
+}
+
+pub fn Core.save_read(c: Core, card: u32, mut out: [u8]) -> u64 {
+    if card >= 2 || out.len() < 131072 { return 0 }
+    sio_card_save(c.m.sio, card, mut out).to_u64()
+}
+
+pub fn Core.save_changed(c: Core, card: u32) -> u32 {
+    if card >= 2 { return 0 }
+    sio_card_writes(c.m.sio, card)
+}

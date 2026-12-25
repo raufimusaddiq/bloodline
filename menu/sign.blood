@@ -1,0 +1,95 @@
+namespace menu
+
+// Metal signs: a rounded plate in one-pixel halftone, bright at its upper left and sinking into the
+// dark at its lower right, with white letters cut from the same dots.
+
+/// Metal beside and above a sign's capitals, and the gap between its letters, in parts of their size.
+pub const SIGN_PAD: f32 = 0.62
+pub const SIGN_RISE: f32 = 0.4
+pub const SIGN_SPACE: f32 = 0.1
+
+const FINE: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+const COARSE: [i32; 4] = [0, 2, 3, 1]
+const C_SILVER: u32 = 0xFFBEBEBE
+const C_EDGE: u32 = 0xFF333333
+
+/// The sign round letters `wide` across, starting at `tx` on baseline `ty`.
+pub fn sign_box(tx: f32, ty: i32, wide: f32, px: f32) -> Box {
+    let y = ty - (px * (0.735 + SIGN_RISE)).to_i32()
+    Box { x: (tx - px * SIGN_PAD).to_i32(), y, w: (wide + px * SIGN_PAD * 2.0).to_i32(), h: (px * (0.735 + SIGN_RISE * 2.0)).to_i32() }
+}
+
+/// An ordered threshold from 0 to 1 for one dot of an eight by eight pattern.
+priv fn threshold(gx: i32, gy: i32) -> f32 {
+    let fine = FINE[(((gy & 3) << 2) | (gx & 3)).to_u64()]
+    let coarse = COARSE[((((gy >> 2) & 1) << 1) | ((gx >> 2) & 1)).to_u64()]
+    ((fine * 4 + coarse).to_f32() + 0.5) / 64.0
+}
+
+/// A lit or unlit metal plate.
+pub fn plate(mut c: Canvas, r: Box, dot: i32, lit: bool) {
+    let d = dot.to_f32()
+    let hw = r.w.to_f32() * 0.5
+    let hh = r.h.to_f32() * 0.5
+    if hw < d * 4.0 || hh < d * 4.0 { return }
+    let mx = r.x.to_f32() + hw
+    let my = r.y.to_f32() + hh
+    let round = d * 4.0
+    let inset = d * 5.0
+    let gy = std.num.max(r.y, 0) / dot
+    while gy * dot < std.num.min(r.y + r.h, c.h) {
+        let dy = (gy * dot).to_f32() + d * 0.5 - my
+        let gx = std.num.max(r.x, 0) / dot
+        while gx * dot < std.num.min(r.x + r.w, c.w) {
+            let dx = (gx * dot).to_f32() + d * 0.5 - mx
+            // How deep inside the plate this dot lies, and whether its nearest edge faces the light.
+            let qx = std.f32.abs(dx) - hw + round
+            let qy = std.f32.abs(dy) - hh + round
+            let corner = qx > 0.0 && qy > 0.0
+            let deep = round - (if corner { std.f32.sqrt(qx * qx + qy * qy) } else { std.f32.max(qx, qy) })
+            let light = if corner { dx + dy < 0.0 && (dx < 0.0 || dy < 0.0) } else if qx > qy { dx < 0.0 } else { dy < 0.0 }
+            if deep > 0.0 {
+                let col = if deep <= d {
+                    if light { if lit { C_WHITE } else { C_GREY } } else { C_EDGE }
+                } else if deep > inset && deep <= inset + d && light && (gx + gy) % 2 == 0 {
+                    if lit { C_SILVER } else { C_DIM }
+                } else {
+                    let near = std.f32.max(1.0 - deep / (d * 9.0), 0.0)
+                    let tone = 0.19 - dx / hw * 0.1 - dy / hh * 0.13 + (if light { near * 0.3 } else { near * -0.06 })
+                    let v = std.f32.clamp(if lit { tone } else { tone * 0.7 }, 0.0, 0.99) * 3.0
+                    let level = std.f32.floor(v)
+                    let up = v - level > threshold(gx, gy)
+                    let at = level.to_i32() + (if up { 1 } else { 0 })
+                    if at <= 0 { C_DEEP } else if at == 1 { C_DIM } else if at == 2 { C_GREY } else { C_SILVER }
+                }
+                c.rect(gx * dot, gy * dot, dot, dot, col)
+            }
+            gx += 1
+        }
+        gy += 1
+    }
+}
+
+/// A sign with `text` on it, the letters starting at `tx` on baseline `ty`.
+pub fn sign(mut c: Canvas, f: Font, text: str, tx: f32, ty: i32, px: f32, scale: f32, lit: bool) {
+    let dot = std.num.max((scale + 0.5).to_i32(), 1)
+    let space = px * SIGN_SPACE
+    let bytes: [u8] = text
+    plate(mut c, sign_box(tx, ty, f.width(bytes.len(), px, space), px), dot, lit)
+    // A dark edge lifts the letters off the dots.
+    draw_text(mut c, f, bytes, tx, ty, px, space, Type { col: C_DEEP, weight: 1.2 + 72.0 * scale / px, cell: dot })
+    draw_text(mut c, f, bytes, tx, ty, px, space, Type { col: if lit { C_WHITE } else { C_SILVER }, weight: 1.2, cell: dot })
+}
+
+/// The two wires a sign hangs by, from the top of the picture.
+pub fn wires(mut c: Canvas, r: Box, scale: f32) {
+    let k = std.num.max((scale + 0.5).to_i32(), 1)
+    let at: [i32; 2] = [r.x + r.w * 17 / 100, r.x + r.w * 83 / 100]
+    for x in at {
+        let y: i32 = 0
+        while y < r.y {
+            c.rect(x, y, k, std.num.min(k * 2, r.y - y), C_GREY)
+            y += k * 3
+        }
+    }
+}

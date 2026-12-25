@@ -1,0 +1,794 @@
+namespace psx
+
+priv const sio_BASE: u32 = 0x1F801040
+priv const sio_CARD_SIZE: u32 = 131072
+priv const sio_ACK_DELAY: i32 = 400
+priv const sio_ACK_LEN: i32 = 100
+priv const sio_NEVER: i32 = 0x3FFF_FFFF
+
+@derive(Copy)
+priv struct sio_Pad {
+    buttons: u32 = 0
+    analog_on: bool = false
+    analog_lock: bool = false
+    config_mode: bool = false
+    rx: u8 = 0x80
+    ry: u8 = 0x80
+    lx: u8 = 0x80
+    ly: u8 = 0x80
+    rumble_m1: u8 = 0
+    rumble_m2: bool = false
+    mapped: bool = false
+    old_x: u8 = 0
+    old_y: u8 = 0
+    map: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+}
+
+priv struct sio_Card {
+    mem: Vec<u8>
+    flag: u8 = 8
+}
+
+pub struct Sio {
+    priv mr: u16 = 0
+    priv cr: u16 = 0
+    priv br: u16 = 0
+    priv tx_latched: bool = false
+    priv tx_active: bool = false
+    priv tx_left: i32 = -1
+    priv tx_byte: u8 = 0
+    priv tx_pending: bool = false
+    priv tx_pending_byte: u8 = 0
+    priv rx: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    priv rx_count: u32 = 0
+    priv last_rx: u8 = 0
+    priv ack: bool = false
+    priv ack_left: i32 = -1
+    priv evt_left: i32 = -1
+    priv irq_flag: bool = false
+    priv sess: u8 = 0
+    priv sess_port: u32 = 0
+    priv sess_step: u32 = 0
+    priv sess_len: u32 = 0
+    priv sess_cmd: u8 = 0
+    priv sess_cfg: bool = false
+    priv sess_analog: bool = false
+    priv sess_invalid: bool = false
+    priv sess_msb: u8 = 0
+    priv sess_lsb: u8 = 0
+    priv sess_sector: u32 = 0
+    priv sess_checksum: u8 = 0
+    priv sess_tmp_a: u8 = 0
+    priv sess_data: [u8; 128]
+    priv sess_new_map: [u8; 8]
+    priv pad0: sio_Pad = sio_Pad {}
+    priv pad1: sio_Pad = sio_Pad {}
+    priv card0: sio_Card
+    priv card1: sio_Card
+    priv card_changed: u32 = 0
+    priv changed0: u32 = 0
+    priv changed1: u32 = 0
+}
+
+priv fn sio_format_mem(mut v: Vec<u8>) {
+    let f: u32 = 0
+    while f < 64 {
+        let base = f * 128
+        let j: u32 = 0
+        let fill: u8 = if f >= 1 && f <= 35 { 0 } else { 0xFF }
+        while j < 128 {
+            v[(base + j).to_u64()] = fill
+            j += 1
+        }
+        if f == 0 || f == 63 {
+            v[base.to_u64()] = 0x4D
+            v[(base + 1).to_u64()] = 0x43
+            v[(base + 127).to_u64()] = 0x0E
+        } else if f >= 1 && f <= 15 {
+            v[base.to_u64()] = 0xA0
+            v[(base + 127).to_u64()] = 0xA0
+        } else if f >= 16 && f <= 35 {
+            v[base.to_u64()] = 0xFF
+            v[(base + 1).to_u64()] = 0xFF
+            v[(base + 2).to_u64()] = 0xFF
+            v[(base + 3).to_u64()] = 0xFF
+            v[(base + 127).to_u64()] = 0
+        } else {
+            v[(base + 127).to_u64()] = 0x7F
+        }
+        f += 1
+    }
+}
+
+pub fn sio_blank_card() -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(sio_CARD_SIZE.to_u64())
+    let i: u32 = 0
+    while i < sio_CARD_SIZE {
+        v.push(0xFF)
+        i += 1
+    }
+    sio_format_mem(mut v)
+    v
+}
+
+pub fn Sio.new() -> Sio {
+    let c0 = sio_blank_card()
+    let c1 = sio_blank_card()
+    Sio {
+        sess_data: [0; 128]
+        sess_new_map: [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+        card0: sio_Card { mem: c0, flag: 8 }
+        card1: sio_Card { mem: c1, flag: 8 }
+    }
+}
+
+pub fn sio_buttons(mut s: Sio, pad: u32, mask: u32) {
+    if pad == 0 { s.pad0.buttons = mask & 0xFFFF } else { s.pad1.buttons = mask & 0xFFFF }
+}
+
+pub fn sio_analog(mut s: Sio, pad: u32, on: bool, rx: u8, ry: u8, lx: u8, ly: u8) {
+    if pad == 0 {
+        s.pad0.analog_on = on
+        s.pad0.rx = rx
+        s.pad0.ry = ry
+        s.pad0.lx = lx
+        s.pad0.ly = ly
+    } else {
+        s.pad1.analog_on = on
+        s.pad1.rx = rx
+        s.pad1.ry = ry
+        s.pad1.lx = lx
+        s.pad1.ly = ly
+    }
+}
+
+pub fn sio_rumble(s: Sio, pad: u32) -> u32 {
+    let p = if pad == 0 { s.pad0 } else { s.pad1 }
+    let r: u32 = p.rumble_m1.to_u32()
+    if p.rumble_m2 { r | 0x100 } else { r }
+}
+
+pub fn sio_card_view(s: Sio, slot: u32) -> [u8] {
+    if slot == 0 { s.card0.mem.view_of() } else { s.card1.mem.view_of() }
+}
+
+pub fn sio_card_view_mut(mut s: Sio, slot: u32) -> [u8] {
+    if slot == 0 { s.card0.mem.items.slice_mut(0, sio_CARD_SIZE.to_u64()) } else { s.card1.mem.items.slice_mut(0, sio_CARD_SIZE.to_u64()) }
+}
+
+pub fn sio_card_load(mut s: Sio, slot: u32, data: [u8]) {
+    let n = data.len()
+    let lim: u64 = sio_CARD_SIZE.to_u64()
+    if slot == 0 {
+        let i: u64 = 0
+        while i < lim {
+            if i < n { s.card0.mem[i] = data[i] } else { s.card0.mem[i] = 0xFF }
+            i += 1
+        }
+    } else {
+        let i: u64 = 0
+        while i < lim {
+            if i < n { s.card1.mem[i] = data[i] } else { s.card1.mem[i] = 0xFF }
+            i += 1
+        }
+    }
+}
+
+pub fn sio_card_save(s: Sio, slot: u32, mut out: [u8]) -> u32 {
+    let lim: u64 = sio_CARD_SIZE.to_u64()
+    let n = if out.len() < lim { out.len() } else { lim }
+    if slot == 0 {
+        let i: u64 = 0
+        while i < n {
+            out[i] = s.card0.mem[i]
+            i += 1
+        }
+    } else {
+        let i: u64 = 0
+        while i < n {
+            out[i] = s.card1.mem[i]
+            i += 1
+        }
+    }
+    n.to_u32()
+}
+
+pub fn sio_card_changed(s: Sio) -> u32 { s.card_changed }
+
+pub fn sio_card_clear_changed(mut s: Sio) { s.card_changed = 0 }
+
+pub fn sio_format(mut s: Sio, slot: u32) {
+    if slot == 0 {
+        sio_format_mem(mut s.card0.mem)
+        s.card0.flag = 8
+    } else {
+        sio_format_mem(mut s.card1.mem)
+        s.card1.flag = 8
+    }
+    s.card_changed += 1
+}
+
+@overflow(wrap)
+priv fn sio_byte_cycles(s: Sio) -> i32 {
+    let f: u32 = ((s.mr >> 0) & 3).to_u32()
+    let factor: u32 = if f == 2 { 16 } else if f == 3 { 64 } else { 1 }
+    let bit = s.br.to_u32() * factor
+    bit = bit & 0xFFFF_FFFE
+    if bit < 1 { bit = 1 }
+    let c = bit * 8
+    if c > 0x0FFF_FFFF { 0x0FFF_FFFF } else { c.to_i32() }
+}
+
+@overflow(wrap)
+priv fn sio_rx_push(mut s: Sio, b: u8) {
+    if s.rx_count < 8 {
+        let idx = (s.rx_count & 7).to_u64()
+        s.rx[idx] = b
+        s.rx_count += 1
+    } else {
+        s.rx[7] = b
+    }
+    s.last_rx = b
+}
+
+priv fn sio_rx_peek(s: Sio, k: u32) -> u32 {
+    if k < s.rx_count {
+        s.rx[(k & 7).to_u64()].to_u32()
+    } else {
+        0
+    }
+}
+
+priv fn sio_dr_read(mut s: Sio, size: u32) -> u32 {
+    let b0 = sio_rx_peek(s, 0)
+    let b1 = sio_rx_peek(s, 1)
+    let b2 = sio_rx_peek(s, 2)
+    let b3 = sio_rx_peek(s, 3)
+    let v: u32 = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    let pop: u32 = if size == 4 { 4 } else { 1 }
+    let k: u32 = 0
+    while k < pop && s.rx_count > 0 {
+        let j: u64 = 0
+        while j < 7 {
+            s.rx[j] = s.rx[j + 1]
+            j += 1
+        }
+        s.rx[7] = 0
+        s.rx_count -= 1
+        k += 1
+    }
+    if size == 1 { v & 0xFF } else if size == 2 { v & 0xFFFF } else { v }
+}
+
+priv fn sio_sr(s: Sio) -> u32 {
+    let txrdy = !s.tx_pending
+    let rcv = s.rx_count > 0
+    let txu = !s.tx_active && !s.tx_pending
+    let v: u32 = 0
+    if txrdy { v |= 1 }
+    if rcv { v |= 2 }
+    if txu { v |= 4 }
+    if s.ack { v |= 0x80 }
+    if s.irq_flag { v |= 0x200 }
+    v
+}
+
+priv fn sio_irq_cond(s: Sio) -> bool {
+    if (s.cr & 0x1000) != 0 && s.ack { return true }
+    if (s.cr & 0x400) != 0 && ((s.cr & 1) != 0) && !s.tx_pending { return true }
+    if (s.cr & 0x800) != 0 {
+        let bufsz = ((s.cr >> 8) & 3).to_u32()
+        let need: u32 = 1 << bufsz
+        if s.rx_count >= need { return true }
+    }
+    false
+}
+
+priv fn sio_swlo(p: sio_Pad) -> u8 { let x = (p.buttons ^ 0xFFFF) & 0xFFFF; (x & 0xFF).to_u8() }
+priv fn sio_swhi(p: sio_Pad) -> u8 { let x = (p.buttons ^ 0xFFFF) & 0xFFFF; ((x >> 8) & 0xFF).to_u8() }
+
+priv fn sio_rumble_byte(mut p: sio_Pad, byte_idx: u32, b: u8) {
+    if p.mapped {
+        let m = p.map[(byte_idx & 7).to_u64()]
+        if m == 0x00 {
+            p.rumble_m2 = (b & 1) != 0
+        } else if m == 0x01 {
+            p.rumble_m1 = b
+        }
+    } else if byte_idx == 0 {
+        p.old_x = b
+    } else if byte_idx == 1 {
+        p.old_y = b
+        let on = ((p.old_x & 0xC0) == 0x40) && ((p.old_y & 1) != 0)
+        p.rumble_m1 = if on { 0xFF } else { 0 }
+        p.rumble_m2 = on
+    }
+}
+
+priv fn sio_pad_byte(mut s: Sio, b: u8) -> (u8, bool) {
+    let port = s.sess_port
+    let pad = if port == 0 { s.pad0 } else { s.pad1 }
+    let idx = s.sess_step
+    let reply: u8 = 0xFF
+    let more = false
+    if idx == 0 {
+        s.sess_cmd = b
+        if pad.config_mode {
+            s.sess_cfg = true
+            s.sess_len = 8
+            s.sess_analog = pad.analog_on || b == 0x42
+            reply = 0xF3
+        } else if b == 0x42 || b == 0x43 {
+            s.sess_cfg = false
+            s.sess_analog = pad.analog_on
+            s.sess_len = if pad.analog_on { 8 } else { 4 }
+            reply = if pad.analog_on { 0x73 } else { 0x41 }
+        } else {
+            s.sess_cfg = false
+            s.sess_analog = false
+            s.sess_len = 1
+            reply = 0xFF
+        }
+        more = 1 < s.sess_len
+    } else if s.sess_cfg {
+        let cmd = s.sess_cmd
+        if idx == 1 {
+            reply = 0x5A
+        } else if cmd == 0x42 {
+            if idx == 2 { reply = sio_swlo(pad) }
+            else if idx == 3 { reply = sio_swhi(pad) }
+            else if idx == 4 { reply = pad.rx }
+            else if idx == 5 { reply = pad.ry }
+            else if idx == 6 { reply = pad.lx }
+            else { reply = pad.ly }
+            if idx >= 2 && idx <= 7 { sio_rumble_byte(mut pad, idx - 2, b) }
+        } else if cmd == 0x43 {
+            reply = 0
+            if idx == 2 {
+                if b == 0 { pad.config_mode = false } else { pad.config_mode = true }
+            }
+        } else if cmd == 0x44 {
+            reply = 0
+            if idx == 2 {
+                if b == 0 { pad.analog_on = false } else if b == 1 { pad.analog_on = true }
+            } else if idx == 3 {
+                pad.analog_lock = (b & 3) == 3
+            }
+        } else if cmd == 0x45 {
+            if idx == 2 { reply = 0x01 }
+            else if idx == 3 { reply = 0x02 }
+            else if idx == 4 { reply = if pad.analog_on { 1 } else { 0 } }
+            else if idx == 5 { reply = 0x02 }
+            else if idx == 6 { reply = 0x01 }
+            else { reply = 0 }
+        } else if cmd == 0x46 {
+            if idx == 2 { s.sess_tmp_a = b; reply = 0 }
+            else if idx == 3 { reply = 0 }
+            else if idx == 4 { reply = if s.sess_tmp_a == 0 || s.sess_tmp_a == 1 { 0x01 } else { 0 } }
+            else if idx == 5 { reply = if s.sess_tmp_a == 0 { 0x02 } else if s.sess_tmp_a == 1 { 0x01 } else { 0 } }
+            else if idx == 6 { reply = if s.sess_tmp_a == 1 { 0x01 } else { 0 } }
+            else { reply = if s.sess_tmp_a == 0 { 0x0A } else if s.sess_tmp_a == 1 { 0x14 } else { 0 } }
+        } else if cmd == 0x47 {
+            if idx == 2 { reply = 0 }
+            else if idx == 3 { reply = 0 }
+            else if idx == 4 { reply = 0x02 }
+            else if idx == 5 { reply = 0 }
+            else if idx == 6 { reply = 0x01 }
+            else { reply = 0 }
+        } else if cmd == 0x48 {
+            if idx == 2 { s.sess_tmp_a = b; reply = 0 }
+            else if idx == 6 { reply = if s.sess_tmp_a == 0 || s.sess_tmp_a == 1 { 0x01 } else { 0 } }
+            else { reply = 0 }
+        } else if cmd == 0x4C {
+            if idx == 2 { s.sess_tmp_a = b; reply = 0 }
+            else if idx == 5 { reply = if s.sess_tmp_a == 0 { 0x04 } else if s.sess_tmp_a == 1 { 0x07 } else { 0 } }
+            else { reply = 0 }
+        } else if cmd == 0x4D {
+            let k = (idx - 2) & 7
+            s.sess_new_map[k.to_u64()] = b
+            reply = pad.map[k.to_u64()]
+            if idx == 7 {
+                pad.map = s.sess_new_map
+                pad.mapped = true
+            }
+        } else {
+            reply = 0
+        }
+        more = idx < 7
+    } else {
+        let cmd = s.sess_cmd
+        if idx == 1 {
+            reply = 0x5A
+        } else if cmd == 0x42 || cmd == 0x43 {
+            if idx == 2 {
+                reply = sio_swlo(pad)
+                if cmd == 0x42 { sio_rumble_byte(mut pad, 0, b) }
+                if cmd == 0x43 && b == 1 { pad.config_mode = true }
+            } else if idx == 3 {
+                reply = sio_swhi(pad)
+                if cmd == 0x42 { sio_rumble_byte(mut pad, 1, b) }
+            } else if idx == 4 {
+                reply = pad.rx
+                if cmd == 0x42 { sio_rumble_byte(mut pad, 2, b) }
+            } else if idx == 5 {
+                reply = pad.ry
+                if cmd == 0x42 { sio_rumble_byte(mut pad, 3, b) }
+            } else if idx == 6 {
+                reply = pad.lx
+                if cmd == 0x42 { sio_rumble_byte(mut pad, 4, b) }
+            } else {
+                reply = pad.ly
+                if cmd == 0x42 { sio_rumble_byte(mut pad, 5, b) }
+            }
+        } else {
+            reply = 0
+        }
+        more = (idx + 1) < s.sess_len
+    }
+    if port == 0 { s.pad0 = pad } else { s.pad1 = pad }
+    s.sess_step = idx + 1
+    (reply, more)
+}
+
+priv fn sio_card_flags(s: Sio) -> (u8, u8, u8) {
+    let f = if s.sess_port == 0 { s.card0.flag } else { s.card1.flag }
+    (f, s.sess_msb, s.sess_lsb)
+}
+
+priv fn sio_card_get_byte(s: Sio, off: u32) -> u8 {
+    let base = ((s.sess_sector & 0x3FF) << 7).to_u64()
+    let idx = (base + (off & 127).to_u64()) & 0x1FFFF
+    if s.sess_port == 0 { s.card0.mem[idx] } else { s.card1.mem[idx] }
+}
+
+priv fn sio_card_checksum(s: Sio) -> u8 {
+    let base = ((s.sess_sector & 0x3FF) << 7).to_u64()
+    let x: u8 = ((s.sess_sector >> 8) & 0xFF).to_u8() ^ (s.sess_sector & 0xFF).to_u8()
+    let i: u64 = 0
+    while i < 128 {
+        let idx = (base + i) & 0x1FFFF
+        x = x ^ (if s.sess_port == 0 { s.card0.mem[idx] } else { s.card1.mem[idx] })
+        i += 1
+    }
+    x
+}
+
+priv fn sio_card_commit(mut s: Sio) -> u8 {
+    let data = s.sess_data
+    let base = ((s.sess_sector & 0x3FF) << 7).to_u64()
+    let i: u64 = 0
+    if s.sess_port == 0 {
+        while i < 128 {
+            let idx = (base + i) & 0x1FFFF
+            s.card0.mem[idx] = data[i]
+            i += 1
+        }
+        if (s.card0.flag & 8) != 0 { s.card0.flag = s.card0.flag - 8 }
+    } else {
+        while i < 128 {
+            let idx = (base + i) & 0x1FFFF
+            s.card1.mem[idx] = data[i]
+            i += 1
+        }
+        if (s.card1.flag & 8) != 0 { s.card1.flag = s.card1.flag - 8 }
+    }
+    s.card_changed += 1
+    if s.sess_port == 0 { s.changed0 += 1 } else { s.changed1 += 1 }
+    0x47
+}
+
+priv fn sio_card_byte(mut s: Sio, b: u8) -> (u8, bool, i32) {
+    let idx = s.sess_step
+    let reply: u8 = 0
+    let more = false
+    let extra: i32 = 0
+    s.sess_step = idx + 1
+    if idx == 0 {
+        s.sess_cmd = b
+        reply = if s.sess_port == 0 { s.card0.flag } else { s.card1.flag }
+        more = b == 0x52 || b == 0x57 || b == 0x53
+        if b == 0x57 { s.sess_checksum = 0 }
+        (reply, more, 0)
+    } else if s.sess_cmd == 0x52 {
+        if idx == 1 { reply = 0x5A; more = true }
+        else if idx == 2 { reply = 0x5D; more = true }
+        else if idx == 3 { s.sess_msb = b; reply = 0; more = true }
+        else if idx == 4 {
+            s.sess_lsb = b
+            s.sess_sector = ((s.sess_msb.to_u32() << 8) | s.sess_lsb.to_u32()) & 0xFFFF
+            s.sess_invalid = s.sess_sector > 0x3FF
+            reply = 0; more = true
+        } else if idx == 5 {
+            reply = 0x5C; more = true; extra = 31000
+        } else if idx == 6 {
+            reply = 0x5D; more = true
+        } else if idx == 7 {
+            if s.sess_invalid { reply = 0xFF; more = false }
+            else { reply = ((s.sess_sector >> 8) & 0xFF).to_u8(); more = true }
+        } else if idx == 8 {
+            if s.sess_invalid { reply = 0xFF; more = false }
+            else { reply = (s.sess_sector & 0xFF).to_u8(); more = true }
+        } else if idx >= 9 && idx <= 136 {
+            reply = sio_card_get_byte(s, idx - 9)
+            more = true
+        } else if idx == 137 {
+            reply = sio_card_checksum(s); more = true
+        } else if idx == 138 {
+            reply = 0x47; more = false
+        } else {
+            reply = 0; more = false
+        }
+        (reply, more, extra)
+    } else if s.sess_cmd == 0x57 {
+        if idx == 1 { reply = 0x5A; more = true }
+        else if idx == 2 { reply = 0x5D; more = true }
+        else if idx == 3 { s.sess_msb = b; reply = 0; more = true }
+        else if idx == 4 {
+            s.sess_lsb = b
+            s.sess_sector = ((s.sess_msb.to_u32() << 8) | s.sess_lsb.to_u32()) & 0xFFFF
+            s.sess_invalid = s.sess_sector > 0x3FF
+            reply = 0; more = true
+        } else if idx >= 5 && idx <= 132 {
+            s.sess_data[((idx - 5) & 127).to_u64()] = b
+            reply = 0; more = true
+        } else if idx == 133 {
+            s.sess_checksum = b; reply = 0; more = true
+        } else if idx == 134 {
+            reply = 0x5C; more = true
+        } else if idx == 135 {
+            reply = 0x5D; more = true
+        } else if idx == 136 {
+            if s.sess_invalid {
+                reply = 0xFF
+            } else {
+                let x: u8 = ((s.sess_sector >> 8) & 0xFF).to_u8() ^ (s.sess_sector & 0xFF).to_u8()
+                let k: u64 = 0
+                while k < 128 {
+                    x = x ^ s.sess_data[k]
+                    k += 1
+                }
+                if x == s.sess_checksum { reply = sio_card_commit(mut s) } else { reply = 0x4E }
+            }
+            more = false
+        } else { reply = 0; more = false }
+        (reply, more, extra)
+    } else if s.sess_cmd == 0x53 {
+        if idx == 1 { reply = 0x5A; more = true }
+        else if idx == 2 { reply = 0x5D; more = true }
+        else if idx == 3 { reply = 0x5C; more = true }
+        else if idx == 4 { reply = 0x5D; more = true }
+        else if idx == 5 { reply = 0x04; more = true }
+        else if idx == 6 { reply = 0x00; more = true }
+        else if idx == 7 { reply = 0x00; more = true }
+        else if idx == 8 { reply = 0x80; more = false }
+        else { reply = 0; more = false }
+        (reply, more, extra)
+    } else {
+        (0xFF, false, 0)
+    }
+}
+
+priv fn sio_dev_byte(mut s: Sio, b: u8) -> (u8, bool, i32) {
+    if s.sess == 0 {
+        let port = ((s.cr >> 13) & 1).to_u32()
+        if b == 0x01 {
+            s.sess = 1
+            s.sess_port = port
+            s.sess_step = 0
+            s.sess_cmd = 0
+            (0xFF, true, 0)
+        } else if b == 0x81 {
+            s.sess = 2
+            s.sess_port = port
+            s.sess_step = 0
+            s.sess_cmd = 0
+            s.sess_msb = 0
+            s.sess_lsb = 0
+            s.sess_sector = 0
+            s.sess_checksum = 0
+            s.sess_invalid = false
+            (0xFF, true, 0)
+        } else {
+            (0xFF, false, 0)
+        }
+    } else if s.sess == 1 {
+        let (r, more) = sio_pad_byte(mut s, b)
+        (r, more, 0)
+    } else {
+        sio_card_byte(mut s, b)
+    }
+}
+
+priv fn sio_complete_byte(mut s: Sio) {
+    let reply: u8 = 0xFF
+    let more = false
+    let extra: i32 = 0
+    if (s.cr & 2) != 0 {
+        let (r, m, e) = sio_dev_byte(mut s, s.tx_byte)
+        reply = r
+        more = m
+        extra = e
+    }
+    sio_rx_push(mut s, reply)
+    if (s.cr & 4) != 0 { s.cr = s.cr & ~0x4 }
+    if more {
+        s.evt_left = sio_ACK_DELAY + extra
+        if s.evt_left < 1 { s.evt_left = 1 }
+    } else {
+        s.sess = 0
+        s.evt_left = -1
+        s.ack = false
+        s.ack_left = -1
+    }
+}
+
+priv fn sio_start_tx(mut s: Sio) {
+    s.tx_active = true
+    s.tx_byte = s.tx_pending_byte
+    s.tx_pending = false
+    s.tx_latched = false
+    s.tx_left = sio_byte_cycles(s)
+    s.evt_left = -1
+    s.ack = false
+    s.ack_left = -1
+}
+
+priv fn sio_pump(mut s: Sio) {
+    if !s.tx_active && s.tx_pending && ((s.cr & 1) != 0 || s.tx_latched) {
+        sio_start_tx(mut s)
+    }
+}
+
+@overflow(wrap)
+pub fn sio_tick(mut s: Sio, cycles: i32) -> bool {
+    let remaining: i32 = if cycles > 0 { cycles } else { 0 }
+    let raised = false
+    if !s.irq_flag && sio_irq_cond(s) {
+        s.irq_flag = true
+        raised = true
+    }
+    while remaining > 0 {
+        let best = sio_NEVER
+        if s.tx_active && s.tx_left >= 0 && s.tx_left < best { best = s.tx_left }
+        if s.evt_left >= 0 && s.evt_left < best { best = s.evt_left }
+        if s.ack_left >= 0 && s.ack_left < best { best = s.ack_left }
+        if best == sio_NEVER { break }
+        let step = if best > remaining { remaining } else { best }
+        if s.tx_active && s.tx_left >= 0 { s.tx_left -= step }
+        if s.evt_left >= 0 { s.evt_left -= step }
+        if s.ack_left >= 0 { s.ack_left -= step }
+        remaining -= step
+        if s.tx_active && s.tx_left <= 0 {
+            s.tx_active = false
+            s.tx_left = -1
+            sio_complete_byte(mut s)
+            sio_pump(mut s)
+        }
+        if s.evt_left == 0 {
+            s.evt_left = -1
+            s.ack = true
+            s.ack_left = sio_ACK_LEN
+        }
+        if !s.irq_flag && sio_irq_cond(s) {
+            s.irq_flag = true
+            raised = true
+        }
+        if s.ack_left == 0 {
+            s.ack_left = -1
+            s.ack = false
+        }
+        if step == 0 {
+            if remaining <= 0 { break }
+        }
+    }
+    if !s.irq_flag && sio_irq_cond(s) {
+        s.irq_flag = true
+        raised = true
+    }
+    raised
+}
+
+pub fn sio_next(s: Sio) -> i32 {
+    let best = sio_NEVER
+    if s.evt_left >= 0 && s.evt_left < best { best = s.evt_left }
+    if s.ack_left >= 0 && s.ack_left < best { best = s.ack_left }
+    if s.tx_active && s.tx_left >= 0 {
+        let cand = s.tx_left + sio_ACK_DELAY
+        if cand < best { best = cand }
+    }
+    if !s.irq_flag && sio_irq_cond(s) { return 0 }
+    best
+}
+
+pub fn sio_read(mut s: Sio, addr: u32, size: u32) -> u32 {
+    if addr < sio_BASE || addr >= sio_BASE + 0x10 { return 0 }
+    let r = addr - sio_BASE
+    if r == 0 {
+        return sio_dr_read(mut s, size)
+    } else if r == 4 {
+        let v = sio_sr(s)
+        if size == 1 { v & 0xFF } else if size == 2 { v & 0xFFFF } else { v }
+    } else if r == 8 {
+        if size == 1 { s.mr.to_u32() & 0xFF } else if size == 2 { s.mr.to_u32() } else { s.mr.to_u32() | (s.cr.to_u32() << 16) }
+    } else if r == 0x0A {
+        if size == 1 { (s.cr >> 8).to_u32() & 0xFF } else { s.cr.to_u32() }
+    } else if r == 0x0E {
+        s.br.to_u32()
+    } else if r == 0x0C {
+        if size == 2 { s.br.to_u32() } else { s.br.to_u32() << 16 }
+    } else {
+        0
+    }
+}
+
+pub fn sio_write(mut s: Sio, addr: u32, size: u32, v: u32) {
+    if addr < sio_BASE || addr >= sio_BASE + 0x10 { return }
+    let r = addr - sio_BASE
+    if r == 0 {
+        let b = (v & 0xFF).to_u8()
+        s.tx_pending_byte = b
+        s.tx_pending = true
+        s.tx_latched = (s.cr & 1) != 0
+        sio_pump(mut s)
+    } else if r == 8 {
+        if size == 2 { s.mr = (v & 0xFFFF).to_u16() }
+        else if size == 1 { s.mr = (v & 0xFF).to_u16() }
+        else {
+            s.mr = (v & 0xFFFF).to_u16()
+            sio_cr_write(mut s, (v >> 16) & 0xFFFF)
+        }
+    } else if r == 0x0A {
+        let cv = if size == 1 { ((s.cr >> 8) & 0xFF) | ((v & 0xFF).to_u16() << 8) } else { (v & 0xFFFF).to_u16() }
+        sio_cr_write(mut s, cv.to_u32())
+    } else if r == 0x0C {
+        if size == 2 { s.br = (v & 0xFFFF).to_u16() } else { s.br = ((v >> 16) & 0xFFFF).to_u16() }
+    } else if r == 0x0E {
+        s.br = (v & 0xFFFF).to_u16()
+    }
+}
+
+priv fn sio_cr_write(mut s: Sio, v: u32) {
+    let old_port = (s.cr >> 13) & 1
+    let old_dtr = (s.cr & 2) != 0
+    if (v & 0x40) != 0 {
+        s.mr = 0
+        s.br = 0
+        s.cr = (v & 0x3FFF).to_u16() & ~0x40
+        s.rx_count = 0
+        s.tx_active = false
+        s.tx_pending = false
+        s.tx_left = -1
+        s.ack = false
+        s.ack_left = -1
+        s.evt_left = -1
+        s.irq_flag = false
+        s.sess = 0
+    } else {
+        let nv = (v & 0x3FFF).to_u16()
+        s.cr = nv & ~0x10
+        if (v & 0x10) != 0 {
+            s.irq_flag = false
+        }
+    }
+    let new_port = (s.cr >> 13) & 1
+    let new_dtr = (s.cr & 2) != 0
+    if !new_dtr || new_port != old_port || (!old_dtr && new_dtr) {
+        s.sess = 0
+        if !new_dtr { s.ack = false; s.ack_left = -1 }
+    }
+    sio_pump(mut s)
+}
+
+/// How often each card has been written by the game.
+pub fn sio_card_writes(s: Sio, slot: u32) -> u32 {
+    if slot == 0 { s.changed0 } else { s.changed1 }
+}
+
+/// Reset the port and the pads, keeping the cards.
+pub fn sio_reset(mut s: Sio) {
+    sio_cr_write(mut s, 0x40)
+    s.pad0 = sio_Pad {}
+    s.pad1 = sio_Pad {}
+    s.card0.flag = 8
+    s.card1.flag = 8
+}

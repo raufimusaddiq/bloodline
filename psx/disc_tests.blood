@@ -1,0 +1,230 @@
+namespace psx
+
+priv fn disc_t_put_str(mut buf: [u8], off: u64, s: str) {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if off + i < buf.len() { buf[off + i] = b[i] }
+    }
+}
+
+priv fn disc_t_iso_rec(mut buf: [u8], off: u64, extent: u32, size: u32, name: str) {
+    let b: [u8] = name
+    let n = b.len()
+    let rec = 33 + n + (if (33 + n) % 2 == 1 { 1 } else { 0 })
+    buf[off] = rec.to_u8()
+    buf[off + 2] = (extent & 0xff).to_u8()
+    buf[off + 3] = ((extent >> 8) & 0xff).to_u8()
+    buf[off + 4] = ((extent >> 16) & 0xff).to_u8()
+    buf[off + 5] = ((extent >> 24) & 0xff).to_u8()
+    buf[off + 10] = (size & 0xff).to_u8()
+    buf[off + 11] = ((size >> 8) & 0xff).to_u8()
+    buf[off + 12] = ((size >> 16) & 0xff).to_u8()
+    buf[off + 13] = ((size >> 24) & 0xff).to_u8()
+    buf[off + 25] = 0x02
+    buf[off + 32] = n.to_u8()
+    for i in 0..n { buf[off + 33 + i] = b[i] }
+}
+
+priv fn disc_t_fill_boot_lba(lba: i32, mut out: [u8]) {
+    for i in 0..2048 { out[i] = 0 }
+    if lba == 166 {
+        out[0] = 1
+        disc_t_put_str(mut out, 1, "CD001")
+        // root directory record at offset 156 (0x9C): extent 20, size 2048
+        disc_t_iso_rec(mut out, 156, 20, 2048, "CDROM")
+    } else if lba == 170 {
+        disc_t_iso_rec(mut out, 0, 22, 64, "SYSTEM.CNF;1")
+    } else if lba == 172 {
+        disc_t_put_str(mut out, 0, "BOOT = cdrom:\\SCES_001.00;1\r\nTCB = 4\r\n")
+    }
+}
+
+priv fn disc_t_read_cb(lba: i32, mut out: [u8]) -> bool {
+    disc_t_fill_boot_lba(lba, mut out)
+    true
+}
+
+test "disc bcd and msf helpers" {
+    assert disc_bin_to_bcd(0) == 0
+    assert disc_bin_to_bcd(29) == 0x29
+    assert disc_bin_to_bcd(74) == 0x74
+    assert disc_bin_to_bcd(99) == 0x99
+    assert disc_bcd_to_bin(0x29) == 29
+    assert disc_is_bcd(0x59)
+    assert !disc_is_bcd(0x5a)
+    let (m, s, f) = disc_msf_from_lba(150)
+    assert m == 0 && s == 2 && f == 0
+    let (m2, s2, f2) = disc_msf_from_lba(150 + 60 * 75 + 3)
+    assert m2 == 1 && s2 == 2 && f2 == 3
+    assert disc_lba_from_msf(0, 2, 0) == 150
+    assert disc_lba_from_msf(1, 2, 3) == 150 + 60 * 75 + 3
+    let (bm, bs, bf) = disc_msf_bcd(150 + 60 * 75 + 3)
+    assert bm == 0x01 && bs == 0x02 && bf == 0x03
+    assert disc_lba_from_bcd(bm, bs, bf) == 150 + 60 * 75 + 3
+    assert disc_lba_from_bcd(0x00, 0x60, 0x00) == -1
+    assert disc_lba_from_bcd(0x00, 0x02, 0x75) == -1
+    assert disc_lba_from_bcd(0x00, 0x0a, 0x00) == -1
+}
+
+test "disc cue multi track pregap index zero and files" {
+    let cue = "FILE \"game.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n  TRACK 02 AUDIO\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:00:05\r\nFILE \"audio.bin\" BINARY\r\n  TRACK 03 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n"
+    let d = disc_parse_cue(cue)
+    assert disc_track_count(d) == 3
+    assert d.files.len() == 2
+    assert d.files[0] == "game.bin"
+    assert d.files[1] == "audio.bin"
+    assert d.first_track == 1 && d.last_track == 3
+    assert d.tracks[0].mode is .Mode2_2352
+    assert d.tracks[1].mode is .Audio
+    assert d.tracks[1].has_index0 == false
+    assert d.tracks[1].pregap_frames == 150
+    assert d.tracks[2].has_index0
+    assert d.tracks[2].pregap_frames == 150
+    disc_set_sizes(mut d, [2352 * 10, 2352 * 158])
+    assert d.tracks[0].index0_lba == 150
+    assert d.tracks[0].index1_lba == 150
+    assert d.tracks[0].end_lba == 155
+    assert d.tracks[1].index0_lba == 155
+    assert d.tracks[1].index1_lba == 305
+    assert d.tracks[1].end_lba == 310
+    assert d.tracks[2].index0_lba == 310
+    assert d.tracks[2].index1_lba == 460
+    assert d.tracks[2].end_lba == 468
+    assert d.leadout_lba == 468
+    let (f1, o1, l1) = disc_locate(d, 154)
+    assert f1 == 0 && o1 == 4 * 2352 && l1 == 2352
+    let (fx, ox, lx) = disc_locate(d, 155)
+    assert fx == -1 && ox == 0 && lx == 0
+    let (f2, o2, l2) = disc_locate(d, 305)
+    assert f2 == 0 && o2 == 5 * 2352 && l2 == 2352
+    let (f3, o3, l3) = disc_locate(d, 460)
+    assert f3 == 1 && o3 == 150 * 2352 && l3 == 2352
+    let (f4, o4, l4) = disc_locate(d, 468)
+    assert f4 == -1 && o4 == 0 && l4 == 0
+}
+
+test "disc cue multiple files and modes" {
+    let cue = "file data.iso BINARY\ntrack 01 mode1/2048\nindex 01 00:00:00\nfile \"raw bin.bin\" BINARY\ntrack 02 mode1/2352\nindex 01 00:00:00\nfile cdda.bin BINARY\ntrack 03 audio\nindex 01 00:00:00\n"
+    let d = disc_parse_cue_with_sizes(cue, [2048 * 4, 2352 * 2, 2352 * 3])
+    assert d.files.len() == 3
+    assert d.tracks[0].mode is .Mode1_2048
+    assert d.tracks[1].mode is .Mode1_2352
+    assert d.tracks[2].mode is .Audio
+    assert d.tracks[0].index1_lba == 150 && d.tracks[0].end_lba == 154
+    assert d.tracks[1].index1_lba == 154 && d.tracks[1].end_lba == 156
+    assert d.tracks[2].index1_lba == 156 && d.tracks[2].end_lba == 159
+    assert d.leadout_lba == 159
+    let (fa, oa, la) = disc_locate(d, 153)
+    assert fa == 0 && oa == 3 * 2048 && la == 2048
+    let (fb, ob, lb) = disc_locate(d, 155)
+    assert fb == 1 && ob == 2352 && lb == 2352
+    let (fc, oc, lc) = disc_locate(d, 158)
+    assert fc == 2 && oc == 2 * 2352 && lc == 2352
+}
+
+test "disc lone images detect format" {
+    let head: [u8] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 2, 0, 2]
+    let d = disc_from_size(2352 * 10, head)
+    assert d.tracks[0].mode is .Mode2_2352
+    assert d.tracks[0].index1_lba == 150
+    assert d.leadout_lba == 160
+    let (f1, o1, l1) = disc_locate(d, 155)
+    assert f1 == 0 && o1 == 5 * 2352 && l1 == 2352
+    let zero: [u8; 32] = [0u8; 32]
+    let iso = disc_from_size(2048 * 7, zero)
+    assert iso.tracks[0].mode is .Mode1_2048
+    assert iso.leadout_lba == 157
+    let (f2, o2, l2) = disc_locate(iso, 152)
+    assert f2 == 0 && o2 == 2 * 2048 && l2 == 2048
+    let head1: [u8] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 2, 0, 1]
+    let raw = disc_from_size(2352 * 3 + 10, head1)
+    assert raw.tracks[0].mode is .Mode1_2352
+    assert raw.leadout_lba == 153
+}
+
+test "disc build raw 2048 sector has sync header data edc and ecc" {
+    let data: [u8; 2048] = [0; 2048]
+    for i in 0..2048 { data[i] = (i * 7 + 3).to_u8() }
+    let raw: [u8; 2352] = [0; 2352]
+    assert disc_build_raw_2048(150, data, mut raw)
+    assert raw[0] == 0 && raw[1] == 255 && raw[10] == 255 && raw[11] == 0
+    assert raw[12] == 0x00 && raw[13] == 0x02 && raw[14] == 0x00 && raw[15] == 1
+    for i in 0..2048 { assert raw[16 + i] == data[i] }
+    let edc = raw[0x810].to_u32() | (raw[0x811].to_u32() << 8) | (raw[0x812].to_u32() << 16) | (raw[0x813].to_u32() << 24)
+    assert edc == disc_edc(raw, 0x810)
+    assert edc != 0
+    let ecc_nonzero = false
+    for i in 0x81c..0x930 {
+        if raw[i] != 0 { ecc_nonzero = true }
+    }
+    assert ecc_nonzero
+    let copy: [u8; 2352] = [0; 2352]
+    assert disc_raw_from_located(150, raw, mut copy)
+    for i in 0..2352 { assert copy[i] == raw[i] }
+    let two: [u8; 2048] = [0; 2048]
+    two[0] = 0xaa
+    two[2047] = 0x55
+    let raw2: [u8; 2352] = [0; 2352]
+    assert disc_build_raw_2048(150 + 75, two, mut raw2)
+    assert raw2[13] == 0x03 && raw2[16] == 0xaa && raw2[16 + 2047] == 0x55
+}
+
+test "disc system cnf parse handles spacing and case" {
+    let a: [u8] = "BOOT=cdrom:\\SLUS_123.45;1\r\nTCB=4\r\n"
+    assert disc_parse_system_cnf(a) == "SLUS_123.45"
+    let b: [u8] = "boot = cdrom:\\SCES_001.00;1\n"
+    assert disc_parse_system_cnf(b) == "SCES_001.00"
+    let c: [u8] = "TCB=4\nBOOT = cdrom:\\dir\\GAME.EXE;1"
+    assert disc_parse_system_cnf(c) == "dir/GAME.EXE"
+    let e: [u8] = "TCB=4\n"
+    assert disc_parse_system_cnf(e) == ""
+}
+
+test "disc boot state machine and callback find cnf" {
+    let b = disc_boot_new(150)
+    assert !disc_boot_done(b)
+    assert disc_boot_want(b) == 166
+    let buf: [u8; 2048] = [0; 2048]
+    disc_t_fill_boot_lba(166, mut buf)
+    disc_boot_feed(mut b, 166, buf)
+    assert disc_boot_want(b) == 170
+    disc_t_fill_boot_lba(170, mut buf)
+    disc_boot_feed(mut b, 170, buf)
+    assert disc_boot_want(b) == 172
+    disc_t_fill_boot_lba(172, mut buf)
+    disc_boot_feed(mut b, 172, buf)
+    assert disc_boot_done(b)
+    assert disc_boot_want(b) == -1
+    assert disc_boot_name(b) == "SCES_001.00"
+    assert b.found_boot
+    let b2 = disc_boot_read(disc_t_read_cb, 150)
+    assert disc_boot_done(b2)
+    assert disc_boot_name(b2) == "SCES_001.00"
+    // Missing SYSTEM.CNF defaults to PSX.EXE.
+    let b3 = disc_boot_new(150)
+    disc_t_fill_boot_lba(166, mut buf)
+    disc_boot_feed(mut b3, 166, buf)
+    // root sector 170 has neither SYSTEM.CNF nor another entry when written differently
+    let empty: [u8; 2048] = [0; 2048]
+    disc_boot_feed(mut b3, 170, empty)
+    assert disc_boot_done(b3)
+    assert !b3.found_boot
+    assert disc_boot_name(b3) == "PSX.EXE"
+}
+
+test "disc region helpers" {
+    let sec: [u8; 2048] = [0; 2048]
+    disc_t_put_str(mut sec, 100, "Licensed by Sony Computer Entertainment America")
+    assert disc_region_string(sec) == "SCEA"
+    let sec2: [u8; 2048] = [0; 2048]
+    disc_t_put_str(mut sec2, 200, "Sony Computer Entertainment Europe")
+    assert disc_region_string(sec2) == "SCEE"
+    let sec3: [u8; 2048] = [0; 2048]
+    disc_t_put_str(mut sec3, 0, "Licensed by Sony Computer Entertainment Inc.")
+    assert disc_region_string(sec3) == "SCEI"
+    let sec4: [u8; 2048] = [0; 2048]
+    assert disc_region_string(sec4) == ""
+    let hdr: [u8; 512] = [0; 512]
+    disc_t_put_str(mut hdr, 0x4c, "Sony Computer Entertainment Europe")
+    assert disc_region_from_exe_header(hdr) == "SCEE"
+}

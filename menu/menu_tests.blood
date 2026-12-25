@@ -1,0 +1,346 @@
+namespace menu
+
+priv fn index_of(s: State, action: u32) -> u64 {
+    for i in 0..s.plan.n { if s.items[i].action == action { return i } }
+    99
+}
+
+priv fn press(mut s: State, action: u32) {
+    let i = index_of(s, action)
+    assert i < s.plan.n
+    activate(mut s, i)
+}
+
+/// A font file of solid blocks, small but in the real format.
+priv fn block_font() -> Vec<u8> {
+    let f: Vec<u8> = []
+    f.push('B')
+    f.push('S')
+    f.push('D')
+    f.push('F')
+    let header: [u16; 10] = [32, 95, 4, 6, 48, 5, 6144, 6, 0, 0]
+    for v in header {
+        f.push((v % 256).to_u8())
+        f.push((v / 256).to_u8())
+    }
+    for _ in 0u64..2280 { f.push(200) }
+    f
+}
+
+/// Every item is a finger-sized target, on screen, above the logo and clear of the others.
+priv fn check_layout(s: State, css_w: f32, css_h: f32) {
+    let buf: [i32; 7] = [0; 7]
+    let other: [i32; 7] = [0; 7]
+    for i in 0..s.plan.n {
+        assert item_info(s, i, mut buf) == 1
+        assert buf[2] >= 44
+        assert buf[3] >= 44
+        assert buf[0] >= 0
+        assert buf[1] >= 0
+        assert (buf[0] + buf[2]).to_f32() <= css_w + 1.0
+        assert (buf[1] + buf[3]).to_f32() <= css_h - 58.0
+        for j in (i + 1)..s.plan.n {
+            assert item_info(s, j, mut other) == 1
+            let apart = buf[0] + buf[2] <= other[0] + 1 || other[0] + other[2] <= buf[0] + 1 || buf[1] + buf[3] <= other[1] + 1 || other[1] + other[3] <= buf[1] + 1
+            assert apart
+        }
+    }
+}
+
+priv fn check_screens(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
+    resize(mut s, css_w, css_h, dpr)
+    assert s.scale <= 2.0
+    assert (s.screen.w * s.screen.h).to_u64() <= MAX_PIXELS
+    for screen in HOME..=LOADING {
+        show(mut s, screen)
+        tick(mut s, 100.0)
+        check_layout(s, css_w, css_h)
+    }
+}
+
+test "layout holds on phones" {
+    let s = State.new()
+    set_flags(mut s, F_SOUND | F_FULLSCREEN | F_RESUME)
+    check_screens(mut s, 320.0, 480.0, 2.0)
+    check_screens(mut s, 390.0, 844.0, 3.0)
+    check_screens(mut s, 844.0, 390.0, 3.0)
+    check_screens(mut s, 480.0, 320.0, 1.0)
+    check_screens(mut s, 360.0, 640.0, 2.625)
+}
+
+test "layout holds on tablet and desktop" {
+    let s = State.new()
+    set_flags(mut s, F_SOUND | F_FULLSCREEN | F_RESUME)
+    check_screens(mut s, 820.0, 1180.0, 2.0)
+    check_screens(mut s, 1180.0, 820.0, 2.0)
+    check_screens(mut s, 1440.0, 900.0, 1.0)
+    check_screens(mut s, 1920.0, 1080.0, 1.25)
+    check_screens(mut s, 2560.0, 1440.0, 1.0)
+}
+
+test "safe area keeps items inside the insets" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 3.0)
+    safe_area(mut s, 47.0, 20.0, 34.0, 20.0)
+    let buf: [i32; 7] = [0; 7]
+    for screen in HOME..=LOADING {
+        show(mut s, screen)
+        for i in 0..s.plan.n {
+            assert item_info(s, i, mut buf) == 1
+            assert buf[0] >= 20
+            assert buf[1] >= 47
+            assert buf[0] + buf[2] <= 371
+            assert buf[1] + buf[3] <= 845 - 34 - 26
+        }
+    }
+}
+
+test "buttons walk the screens and report their action" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 1.0)
+    press(mut s, A_GBA)
+    assert s.at == GBA
+    assert take_action(mut s) == A_GBA
+    assert take_action(mut s) == 0
+    press(mut s, A_SAVES)
+    assert s.at == SAVES
+    press(mut s, A_BACK)
+    assert s.at == GBA
+    assert s.items[s.focus].action == A_SAVES
+    press(mut s, A_OPEN)
+    assert s.at == GBA
+    assert take_action(mut s) == A_OPEN
+    press(mut s, A_BACK)
+    assert s.at == HOME
+    assert s.focus == 1
+}
+
+test "the BIOS button follows the flag" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 1.0)
+    show(mut s, PS1)
+    assert index_of(s, A_LOAD_BIOS) < s.plan.n
+    set_flags(mut s, F_SOUND | F_BIOS)
+    assert index_of(s, A_REMOVE_BIOS) < s.plan.n
+    assert index_of(s, A_LOAD_BIOS) == 99
+}
+
+test "keys move focus, confirm and go back" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 1.0)
+    key(mut s, K_RIGHT)
+    assert s.focus == 1
+    key(mut s, K_CONFIRM)
+    assert s.at == GBA
+    key(mut s, K_DOWN)
+    assert s.items[s.focus].action == A_SAVES
+    key(mut s, K_BACK)
+    assert s.at == HOME
+}
+
+test "pause skips disabled items and escape resumes" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 1.0)
+    set_flags(mut s, F_SOUND | F_RESUME)
+    show(mut s, PAUSE)
+    for _ in 0..12 {
+        key(mut s, K_DOWN)
+        assert s.items[s.focus].enabled
+        assert s.items[s.focus].action != A_FULLSCREEN
+    }
+    let _ = take_action(mut s)
+    key(mut s, K_BACK)
+    assert take_action(mut s) == A_RESUME
+    set_flags(mut s, F_SOUND)
+    assert !s.items[index_of(s, A_RESUME)].enabled
+    activate(mut s, index_of(s, A_RESUME))
+    assert take_action(mut s) == 0
+}
+
+test "a message returns to where it came from" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 1.0)
+    show(mut s, PS1)
+    let words: [u8] = b"That file is not a PS1 game."
+    set_text(mut s, 0, words)
+    show(mut s, MESSAGE)
+    key(mut s, K_BACK)
+    assert s.at == PS1
+}
+
+test "pointer hover focuses the item under it and never activates" {
+    let s = State.new()
+    resize(mut s, 1440.0, 900.0, 1.0)
+    let buf: [i32; 7] = [0; 7]
+    assert item_info(s, 1, mut buf) == 1
+    let x = (buf[0] + buf[2] / 2).to_f32()
+    let y = (buf[1] + buf[3] / 2).to_f32()
+    pointer(mut s, x, y, 0)
+    assert s.focus == 1
+    pointer(mut s, x, y, 2)
+    assert s.at == HOME
+    assert take_action(mut s) == 0
+}
+
+test "fonts are checked before they are used" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 1.0)
+    let good = block_font()
+    assert set_font(mut s, 0, good.view_of())
+    assert !set_font(mut s, 1, good.view_of())
+    let n = good.len()
+    assert !set_font(mut s, 0, good.view_of()[0..(n - 1)])
+    assert !set_font(mut s, 0, good.view_of()[0..10])
+    let bad = block_font()
+    for at in 4u64..20 {
+        let keep = bad[at]
+        bad[at] = 255
+        let _ = set_font(mut s, 0, bad.view_of())
+        bad[at] = keep
+    }
+    for screen in HOME..=LOADING {
+        show(mut s, screen)
+        tick(mut s, 100.0)
+    }
+}
+
+test "hostile input changes nothing it should not" {
+    let s = State.new()
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    let sizes: [f32; 6] = [0.0, -5.0, 1.0, 1000000.0, nan, inf]
+    for a in sizes {
+        for b in sizes {
+            resize(mut s, a, b, b)
+            safe_area(mut s, a, b, a, b)
+            pointer(mut s, a, b, 1)
+            tick(mut s, a)
+            assert s.screen.w >= 1
+            assert s.screen.h >= 1
+            assert (s.screen.w * s.screen.h).to_u64() <= MAX_PIXELS
+        }
+    }
+    resize(mut s, 390.0, 844.0, 2.0)
+    safe_area(mut s, 0.0, 0.0, 0.0, 0.0)
+    let codes: [u32; 4] = [0, 8, 999, 4294967295]
+    for c in codes {
+        key(mut s, c)
+        show(mut s, c)
+        activate(mut s, c.to_u64())
+        set_focus(mut s, c.to_u64(), true)
+        pointer(mut s, 10.0, 10.0, c)
+    }
+    let good = block_font()
+    let _ = set_font(mut s, 0, good.view_of())
+    let bad: [u8; 6] = [0xFF, 0xC0, 0x80, 0x00, 0x0A, 0xE2]
+    let long: [u8; 600] = [0xF0; 600]
+    set_text(mut s, 0, bad)
+    set_text(mut s, 1, long)
+    set_text(mut s, 9, bad)
+    for screen in HOME..=LOADING {
+        show(mut s, screen)
+        tick(mut s, 1000000.0)
+        set_flags(mut s, 4294967295)
+        tick(mut s, -1.0)
+        set_flags(mut s, 0)
+    }
+}
+
+test "sound is silent until something happens" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 1.0)
+    let out: Vec<f32> = Vec.filled(SOUND_MAX_FRAMES * 2, 0.0)
+    let room = SOUND_MAX_FRAMES * 2
+    for _ in 0..20 { tick(mut s, 16.0) }
+    assert take_sound(mut s, mut out.items.slice_mut(0, room)) == 0
+    key(mut s, K_RIGHT)
+    assert take_sound(mut s, mut out.items.slice_mut(0, room)) > 0
+    assert take_sound(mut s, mut out.items.slice_mut(0, room)) == 0
+    set_flags(mut s, 0)
+    key(mut s, K_LEFT)
+    assert take_sound(mut s, mut out.items.slice_mut(0, room)) == 0
+}
+
+test "blood stays on the altar and its pool" {
+    let s = State.new()
+    resize(mut s, 1440.0, 900.0, 1.0)
+    // The first tick settles the picture; after that only the streams may change.
+    tick(mut s, 16.0)
+    let kept: Vec<u32> = []
+    let n = (s.screen.w * s.screen.h).to_u64()
+    for i in 0..n { kept.push(s.screen.px[i]) }
+    let area = stream_box(s.plan.a)
+    for _ in 0..60 {
+        tick(mut s, 97.0)
+        for i in 0..n {
+            if s.screen.px[i] == kept[i] { continue }
+            let x = (i % s.screen.w.to_u64()).to_i32()
+            let y = (i / s.screen.w.to_u64()).to_i32()
+            assert x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
+        }
+    }
+}
+
+test "dirty areas leave the same picture as a fresh copy" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 2.0)
+    for _ in 0..200 { tick(mut s, 50.0) }
+    let n = (s.screen.w * s.screen.h).to_u64()
+    let kept: Vec<u32> = []
+    for i in 0..n { kept.push(s.screen.px[i]) }
+    present(mut s)
+    let differ: u64 = 0
+    for i in 0..n { if s.screen.px[i] != kept[i] { differ += 1 } }
+    assert differ == 0
+}
+
+test "reduced motion holds the hall still" {
+    let s = State.new()
+    set_flags(mut s, F_SOUND | F_REDUCED)
+    resize(mut s, 390.0, 844.0, 1.0)
+    tick(mut s, 16.0)
+    let n = (s.screen.w * s.screen.h).to_u64()
+    let first: Vec<u32> = []
+    for i in 0..n { first.push(s.screen.px[i]) }
+    for _ in 0..60 { tick(mut s, 50.0) }
+    for i in 0..n { assert s.screen.px[i] == first[i] }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_frames(mut s: State) {
+    for screen in HOME..=LOADING {
+        show(mut s, screen)
+        for _ in 0..40 { tick(mut s, 33.0) }
+        key(mut s, K_DOWN)
+        pointer(mut s, 30.0, 700.0, 1)
+    }
+}
+
+test "running allocates nothing" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 2.0)
+    set_flags(mut s, F_SOUND | F_RESUME)
+    run_frames(mut s)
+    assert s.at == LOADING
+}
+
+test "shared pictures fill their size and take odd game pictures" {
+    let f = Font.new()
+    assert f.load(block_font().view_of())
+    let none: Vec<u32> = []
+    let shot: Vec<u32> = Vec.filled(64 * 48, 0xFF00FF00)
+    let sizes: [(i32, i32); 3] = [(270, 480), (360, 270), (300, 200)]
+    for (w, h) in sizes {
+        for kind in 1u32..3 {
+            let plain = card(f, w, h, kind, none.view_of(), 0, 0)
+            assert plain.w == w && plain.h == h
+            let hung = card(f, w, h, kind, shot.view_of(), 64, 48)
+            let green: u64 = 0
+            for i in 0..(w * h).to_u64() { if hung.px[i] == 0xFF00FF00 { green += 1 } }
+            assert green > (w * h).to_u64() / 5
+            // A picture smaller than it claims to be is left out.
+            let short = card(f, w, h, kind, shot.view_of(), 64, 49)
+            for i in 0..(w * h).to_u64() { assert short.px[i] != 0xFF00FF00 }
+        }
+    }
+}

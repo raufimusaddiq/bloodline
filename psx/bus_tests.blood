@@ -1,0 +1,59 @@
+namespace psx
+
+test "bus RAM mirrors and byte lanes are little-endian" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x8000_0100, 0x1234_5678)
+    assert m.bus_error == 0
+    assert bus_read32(mut m, 0x0000_0100) == 0x1234_5678
+    assert bus_read32(mut m, 0xA000_0100) == 0x1234_5678
+    assert bus_read8(mut m, 0x8000_0100) == 0x78
+    assert bus_read8(mut m, 0x8000_0103) == 0x12
+    assert bus_read16(mut m, 0x8000_0100) == 0x5678
+    assert bus_read16(mut m, 0x8000_0102) == 0x1234
+    bus_write8(mut m, 0x8000_0101, 0xAA)
+    bus_write16(mut m, 0x8000_0102, 0xBEEF)
+    assert bus_read32(mut m, 0x8000_0100) == 0xBEEF_AA78
+}
+
+test "bus scratchpad, BIOS read-only and I/O stubs" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x1F80_0000, 0xCAFE_1234)
+    assert bus_read32(mut m, 0xBF80_0000) == 0 // KSEG1 has no scratchpad mirror
+    assert m.bus_error == 7
+    assert bus_read32(mut m, 0x9F80_0000) == 0xCAFE_1234
+    // BIOS ROM is read-only.
+    m.bios[0] = 0xDEAD_BEEF
+    bus_write32(mut m, 0xBFC0_0000, 0x1111_1111)
+    assert bus_read32(mut m, 0x1FC0_0000) == 0xDEAD_BEEF
+    // IRQ status write-0-to-clear, mask masked to 11 bits.
+    m.irq_status = 0x7FF
+    assert bus_io_read32(mut m, 0x1F80_1070) == 0x7FF
+    bus_io_write32(mut m, 0x1F80_1070, 0xFFFF_FFFE)
+    assert m.irq_status == 0x7FE
+    bus_io_write32(mut m, 0x1F80_1074, 0xFFFF_FFFF)
+    assert m.irq_mask == 0x7FF
+    // Unused region faults with DBE=7.
+    let _ = bus_read32(mut m, 0x1F80_4000)
+    assert m.bus_error == 7
+}
+
+test "bus isolated cache tag and code-word accesses" {
+    let m = Machine.new()
+    m.cpu.sr = 0x0001_0000 // IsC
+    m.bcc = 0x800 // IS1 only: code words
+    bus_write32(mut m, 0x0000_0000, 0x1357_9BDF)
+    assert bus_read32(mut m, 0x0000_0000) == 0x1357_9BDF
+    // TAG mode writes valid bits + address tag for line 0, then flushes it.
+    m.bcc = 0x804 // TAG|IS1
+    bus_write32(mut m, 0x0000_0000, 0x0000_000F)
+    let r = bus_read32(mut m, 0x0000_0000)
+    assert (r & 0xF) == 0xF
+    assert (r & 0x10) != 0 // tag match
+    bus_write32(mut m, 0x0000_0000, 0)
+    let r2 = bus_read32(mut m, 0x0000_0000)
+    assert (r2 & 0xF) == 0
+    // Cache control register read/write at FFFE0130.
+    m.cpu.sr = 0
+    bus_write32(mut m, 0xFFFE_0130, 0x1F00_0000)
+    assert bus_read32(mut m, 0xFFFE_0130) == 0x1F00_0000
+}

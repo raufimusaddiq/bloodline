@@ -1,0 +1,68 @@
+namespace psx
+
+priv fn exe_tput32(mut v: Vec<u8>, off: u64, val: u32) {
+    v[off] = (val & 0xFF).to_u8()
+    v[off + 1] = ((val >> 8) & 0xFF).to_u8()
+    v[off + 2] = ((val >> 16) & 0xFF).to_u8()
+    v[off + 3] = ((val >> 24) & 0xFF).to_u8()
+}
+
+priv fn exe_tbytes() -> Vec<u8> {
+    let n: u64 = 0x800 + 16
+    let v = Vec.with_capacity<u8>(n)
+    for _ in 0..n { v.push(0u8) }
+    v[0] = 'P'
+    v[1] = 'S'
+    v[2] = '-'
+    v[3] = 'X'
+    v[4] = ' '
+    v[5] = 'E'
+    v[6] = 'X'
+    v[7] = 'E'
+    v
+}
+
+test "exe_load loads PS-X EXE header, text, bss and registers" {
+    let v = exe_tbytes()
+    exe_tput32(mut v, 0x10, 0x8001_0000) // pc
+    exe_tput32(mut v, 0x14, 0x8002_0000) // gp
+    exe_tput32(mut v, 0x18, 0x8001_0000) // text address
+    exe_tput32(mut v, 0x1C, 8) // text size
+    exe_tput32(mut v, 0x28, 0x8001_0100) // bss address
+    exe_tput32(mut v, 0x2C, 16) // bss size
+    exe_tput32(mut v, 0x30, 0x801F_FFF0) // sp base
+    exe_tput32(mut v, 0x34, 0) // sp offset
+    exe_tput32(mut v, 0x800, 0x2402_0007) // addiu r2,r0,7
+    exe_tput32(mut v, 0x804, 0x2403_0008) // addiu r3,r0,8
+    let m = Machine.new()
+    // pre-fill bss with garbage to confirm memfill zeroes it
+    bus_write32(mut m, 0x8001_0100, 0xFFFF_FFFF)
+    assert exe_load(mut m, v.view_of())
+    assert m.cpu.pc == 0x8001_0000
+    assert m.cpu.npc == 0x8001_0004
+    assert m.cpu.r[28] == 0x8002_0000
+    assert m.cpu.r[29] == 0x801F_FFF0
+    assert m.cpu.r[30] == 0x801F_FFF0
+    assert bus_read32(mut m, 0x8001_0000) == 0x2402_0007
+    assert bus_read32(mut m, 0x8001_0100) == 0
+    assert bus_read32(mut m, 0x8001_0104) == 0
+    assert !exe_load(mut m, [1, 2, 3])
+    v[0] = 'X'
+    assert !exe_load(mut m, v.view_of())
+}
+
+test "exe_load then cpu_run executes the entry code" {
+    let v = exe_tbytes()
+    exe_tput32(mut v, 0x10, 0x8001_0000)
+    exe_tput32(mut v, 0x14, 0)
+    exe_tput32(mut v, 0x18, 0x8001_0000)
+    exe_tput32(mut v, 0x1C, 8)
+    exe_tput32(mut v, 0x800, 0x2402_0005) // addiu r2,r0,5
+    exe_tput32(mut v, 0x804, 0x2443_0003) // addiu r3,r2,3
+    let m = Machine.new()
+    assert exe_load(mut m, v.view_of())
+    let _ = cpu_run(mut m, 2)
+    assert m.cpu.r[2] == 5
+    assert m.cpu.r[3] == 8
+    assert m.cpu.pc == 0x8001_0008
+}

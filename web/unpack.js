@@ -1,0 +1,86 @@
+// The host side of unpack.wasm, for worker.js: it copies bytes of the picked files in and results
+// out. All parsing and decompression is in the Wasm (unpack/).
+"use strict";
+(() => {
+const BUF = 1 << 20;
+const CONSOLE = { psx: 1, gba: 2 };
+const KINDS = { 1: "cue", 2: "image", 3: "exe", 5: "extract" };
+
+// inputs: [{ name, size, read(at, length) -> Uint8Array }]
+self.makeUnpacker = async (code, inputs) => {
+  let x = null;
+  const view = (p, n) => new Uint8Array(x.memory.buffer, p, n);
+  const hostRead = (file, at, ptr, length) => {
+    try {
+      const data = inputs[file >>> 0].read(at, length >>> 0);
+      view(ptr >>> 0, data.length).set(data);
+      return data.length;
+    } catch (e) { return 0; }
+  };
+  const { instance } = await WebAssembly.instantiate(code, { env: { host_read: hostRead } });
+  x = instance.exports;
+  if (x.__wasm_call_ctors) x.__wasm_call_ctors();
+  const h = x.unpack_create();
+  const alloc = n => {
+    const p = x.blood_alloc(n, 16) >>> 0;
+    if (!p) throw new Error("Not enough memory to open this file.");
+    return p;
+  };
+  const buf = alloc(BUF);
+  const text = n => new TextDecoder().decode(view(buf, n >>> 0).slice());
+  const lastError = () => text(x.unpack_text(h, 0, buf, BUF)) || "This file could not be opened.";
+  const give = (data, call) => {
+    const n = data.length, p = alloc(Math.max(1, n));
+    try { view(p, n).set(data); return call(p, n); }
+    finally { x.blood_free(p, Math.max(1, n)); }
+  };
+  for (const f of inputs) {
+    if (!give(new TextEncoder().encode(f.name).slice(0, 1024), (p, n) => x.unpack_add(h, p, n, f.size))) throw new Error("Too many files.");
+  }
+
+  function read(i, at, length, name) {
+    const out = new Uint8Array(length);
+    let got = 0;
+    while (got < length) {
+      const n = x.unpack_read(h, i, at + got, buf, Math.min(BUF, length - got)) >>> 0;
+      if (n === 0xffffffff) throw new Error(lastError());
+      if (!n) break;
+      out.set(view(buf, n), got);
+      got += n;
+    }
+    return got === length ? out : out.subarray(0, got);
+  }
+
+  return {
+    open(console) {
+      if (!x.unpack_open(h, CONSOLE[console])) throw new Error(lastError());
+      const kind = KINDS[x.unpack_kind(h)];
+      const files = [];
+      for (let i = 0, n = x.unpack_count(h) >>> 0; i < n; i++) {
+        const name = text(x.unpack_name(h, i, buf, BUF)), size = x.unpack_size(h, i);
+        files.push({ name, size, read: (at, length) => read(i, at, Math.max(0, Math.min(length, size - at)), name) });
+      }
+      return { kind, files, cue: text(x.unpack_text(h, 1, buf, BUF)), note: text(x.unpack_text(h, 2, buf, BUF)) };
+    },
+    // Takes member i out of an archive, handing each piece to sink(bytes, offset). Returns its size.
+    extract(i, sink) {
+      let at = 0;
+      for (;;) {
+        const n = x.unpack_extract(h, i, buf, BUF) >>> 0;
+        if (n === 0xffffffff) throw new Error(lastError());
+        if (!n) return at;
+        sink(view(buf, n), at);
+        at += n;
+      }
+    },
+    // The 128 KB card inside an emulator's save file, or null.
+    card(data) {
+      const out = alloc(131072);
+      try {
+        const n = give(data, (p, len) => x.unpack_card(p, len, out, 131072)) >>> 0;
+        return n === 131072 ? view(out, n).slice() : null;
+      } finally { x.blood_free(out, 131072); }
+    },
+  };
+};
+})();

@@ -1,0 +1,317 @@
+namespace menu
+
+/// CSS px room free of insets, the side margin, and the logo the page draws at the bottom.
+@derive(Copy)
+priv struct Room {
+    left: f32 = 0.0
+    top: f32 = 0.0
+    w: f32 = 1.0
+    bottom: f32 = 1.0
+    k: f32 = 1.0
+}
+
+priv fn room(s: State) -> Room {
+    let margin = std.f32.clamp(s.css_w * 0.055, 16.0, 120.0)
+    let left = s.safe_l + margin
+    Room {
+        left
+        top: s.safe_t
+        w: std.f32.max(s.css_w - left - margin - s.safe_r, 60.0)
+        bottom: s.css_h - std.f32.max(s.safe_b + 28.0, 64.0)
+        k: s.scale
+    }
+}
+
+/// Device pixels for a length in CSS px.
+priv fn dev(r: Room, v: f32) -> i32 { (v * r.k + 0.5).to_i32() }
+
+/// An altar, its arch and its floor standing as large as a box allows and wholly inside it, with
+/// `above` hundredths of clear air over the arch.
+priv fn station(r: Room, x: f32, y: f32, w: f32, h: f32, above: f32, kind: u32) -> Station {
+    let tall = 122.0 + above
+    let u = std.f32.min(std.f32.min(w / 116.0, h / tall), 4.2)
+    if u < 0.55 { return Station { cx: dev(r, x + w * 0.5), base: dev(r, y + h * 0.5), u: 0.0, kind } }
+    let base = y + (h - tall * u) * 0.5 + (109.0 + above) * u
+    Station { cx: dev(r, x + w * 0.5), base: dev(r, base), u: u * r.k, kind }
+}
+
+/// The largest heading size up to `want` that fits `chars` letters in `w`.
+priv fn fit(s: State, chars: u64, want: f32, w: f32) -> f32 {
+    let at = s.body.width(chars, 100.0, 6.0)
+    std.f32.min(want, w * 100.0 / std.f32.max(at, 1.0))
+}
+
+/// A word's clickable row, its text starting at `tx` and centred on the row.
+priv fn word_item(r: Room, x: f32, y: f32, w: f32, h: f32, tx: f32, px: f32, action: u32, enabled: bool) -> Item {
+    let top = std.f32.floor(y * r.k).to_i32()
+    let left = std.f32.floor(x * r.k).to_i32()
+    Item {
+        x: left
+        y: top
+        w: std.f32.ceil(w * r.k).to_i32()
+        h: std.f32.ceil(h * r.k).to_i32()
+        action
+        enabled
+        tx: dev(r, tx)
+        ty: dev(r, y + h * 0.5 + px * 0.34)
+    }
+}
+
+pub fn label_of(action: u32) -> str {
+    match action {
+        1 => "PSX"
+        2 => "GBA"
+        3 => "Open game"
+        4 => "Load your own BIOS"
+        5 => "Remove BIOS"
+        6 => "Saves"
+        7 => "Back"
+        8 => "Resume"
+        9 => "Reset"
+        10 => "Sound on"
+        11 => "Fullscreen"
+        12 => "Quit"
+        13 => "Export"
+        14 => "Import"
+        15 => "OK"
+        _ => ""
+    }
+}
+
+/// The label as shown, which for the sound switch follows the flag.
+pub fn label_now(s: State, action: u32) -> str {
+    if action == A_SOUND && (s.flags & F_SOUND) == 0 { "Sound off" } else { label_of(action) }
+}
+
+priv fn enabled(s: State, a: u32) -> bool {
+    if a == A_RESUME || a == A_RESET { (s.flags & F_RESUME) != 0 }
+    else if a == A_FULLSCREEN { (s.flags & F_FULLSCREEN) != 0 }
+    else { true }
+}
+
+priv fn home(mut s: State, r: Room) {
+    let wide = s.css_w > s.css_h * 0.95
+    let short = s.css_h < 500.0
+    let px = fit(s, 9, std.f32.clamp(s.css_w * (if wide { 0.04 } else { 0.098 }), 28.0, 58.0), r.w)
+    if short { px = std.f32.min(px, 34.0) }
+    let gap: f32 = if short { 10.0 } else { 28.0 }
+    s.plan.title_px = px
+    s.plan.title_x = dev(r, r.left + (r.w - s.body.width(9, px, px * 0.06)) * 0.5)
+    s.plan.title_y = dev(r, r.top + gap + px * 0.72)
+    let under = r.top + gap + px + (if short { 4.0 } else { 20.0 })
+    let name: f32 = if short { 24.0 } else { 34.0 }
+    s.plan.item_px = name
+    let row = std.f32.max(name * 1.9, 46.0)
+    let rest = std.f32.max(r.bottom - under, 100.0)
+    let colw = if wide { r.w * 0.5 } else { r.w }
+    let cellh = if wide { rest } else { rest * 0.5 }
+    for i in 0..2u64 {
+        let k = i.to_u32().to_f32()
+        let x = if wide { r.left + colw * k } else { r.left }
+        let y = if wide { under } else { under + cellh * k }
+        let st = station(r, x, y, colw, std.f32.max(cellh - row - 8.0, 1.0), 0.0, i.to_u32() + 1)
+        if i == 0 { s.plan.a = st } else { s.plan.b = st }
+        // The name stands centred under its altar.
+        let tx = st.cx.to_f32() / r.k - s.body.width(3, name, name * SIGN_SPACE) * 0.5
+        let it = word_item(r, x, y, colw, std.f32.max(cellh - 2.0, 46.0), tx, name, if i == 0 { A_PS1 } else { A_GBA }, true)
+        it.ty = dev(r, y + cellh - row * 0.5 + name * 0.34)
+        // No farther from its floor than a line's breadth.
+        if st.u > 0.0 { it.ty = std.num.min(it.ty, st.base + (st.u * 13.0).to_i32() + dev(r, name * 1.2)) }
+        s.items[i] = it
+    }
+    let a = s.plan.a
+    s.plan.horizon = if wide && a.u > 0.0 { a.base - (a.u * 12.0).to_i32() } else { 0 }
+    s.plan.n = 2
+}
+
+/// Title and a column of words, with the altar beside them or between them.
+priv fn menu_screen(mut s: State, r: Room, actions: [u32], sub: bool) {
+    let n = actions.len()
+    let count = n.to_u32().to_f32()
+    let wide = s.css_w > s.css_h * 1.05
+    let short = s.css_h < 500.0
+    let px = std.f32.clamp(if wide { s.css_h * 0.07 } else { s.css_w * 0.085 }, 28.0, 52.0)
+    s.plan.centred = !wide
+    let gap: f32 = if short { 10.0 } else { 36.0 }
+    let subh: f32 = if sub { 30.0 } else { 0.0 }
+    let item_px: f32 = if s.css_h < 640.0 { 19.0 } else { 23.0 }
+    let row: f32 = if s.css_h < 640.0 { 46.0 } else { 52.0 }
+    s.plan.item_px = item_px
+    s.plan.text_px = 16.0
+    s.plan.title_x = dev(r, r.left)
+    // The sign's metal takes this much more than the letters.
+    let metal = px * (SIGN_RISE * 2.0 - 0.265)
+    let under = r.top + gap + px + metal + subh + (if short { 4.0 } else { 16.0 })
+    let avail = std.f32.max(r.bottom - under, 46.0)
+    let cols: u64 = 1
+    if count * 46.0 > avail { cols = 2 }
+    let rows = ((n + cols - 1) / cols).to_u32().to_f32()
+    row = std.f32.max(std.f32.min(row, avail / rows), 44.0)
+    let block = rows * row
+    let colw = if wide { std.f32.min(r.w * (if cols > 1 { 0.62 } else { 0.42 }), 520.0) } else { r.w }
+    let title_top = r.top + gap
+    let start = if wide { under + std.f32.min(std.f32.max(avail - block, 0.0) * 0.3, 60.0) } else { r.bottom - block }
+    if wide {
+        let extra = start - under
+        title_top += extra * 0.7
+        under += extra * 0.7
+        s.plan.a = station(r, r.left + colw, r.top + 8.0, std.f32.max(r.w - colw, 1.0), std.f32.max(r.bottom - r.top - 8.0, 1.0), 0.0, s.console)
+    } else {
+        // Share the spare height out, so that sign, altar and words stand evenly apart.
+        let room = std.f32.max(start - under - 12.0, 1.0)
+        let tall = std.f32.min(std.f32.min(r.w / 116.0, room / 122.0), 4.2) * 122.0
+        let down = std.f32.min((room - tall) * 0.4, 90.0)
+        title_top += down
+        under += down
+        s.plan.a = station(r, r.left, under, r.w, std.f32.max(start - under - 12.0, 1.0), 0.0, s.console)
+    }
+    // The longest title is six letters, and its sign must fit the column too.
+    let sign_w = s.body.width(6, 1.0, SIGN_SPACE) + SIGN_PAD * 2.0
+    s.plan.title_px = std.f32.min(px, colw / sign_w)
+    s.plan.title_y = dev(r, title_top + px * (0.735 + SIGN_RISE))
+    s.plan.sub_y = dev(r, title_top + px + metal + 28.0)
+    let each = colw / cols.to_u32().to_f32()
+    for i in 0..n {
+        let col = (i % cols).to_u32().to_f32()
+        let line = (i / cols).to_u32().to_f32()
+        let x = r.left + each * col
+        let a = actions[i]
+        let label: [u8] = label_now(s, a)
+        let tx = if wide { x } else { x + (each - s.body.width(label.len(), item_px, item_px * 0.05)) * 0.5 }
+        s.items[i] = word_item(r, if wide { x - 8.0 } else { x }, start + line * row, each, row - 1.0, tx, item_px, a, enabled(s, a))
+    }
+    s.plan.n = n
+    s.plan.cols = cols
+    let st = s.plan.a
+    s.plan.horizon = if st.u > 0.0 { st.base - (st.u * 12.0).to_i32() } else { dev(r, r.bottom - 40.0) }
+}
+
+/// Where a line of at most `cols` characters ends and the next begins, breaking at spaces.
+pub fn wrap_line(text: [u8], from: u64, cols: u64) -> (u64, u64) {
+    let i = from
+    let used: u64 = 0
+    let space: u64 = 0
+    while i < text.len() {
+        let b = text[i]
+        if b == '\n' { return (i, i + 1) }
+        if b >= 0x80 && b < 0xC0 {
+            i += 1
+            continue
+        }
+        if used == cols {
+            if b == ' ' { return (i, i + 1) }
+            if space > from { return (space, space + 1) }
+            return (i, i)
+        }
+        if b == ' ' { space = i }
+        used += 1
+        i += 1
+    }
+    (i, i)
+}
+
+priv fn line_count(s: State, cols: u64, cap: u64) -> u64 {
+    let text = s.msg.view_of()[0..s.msg_len]
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len() && n < cap {
+        let (_, next) = wrap_line(text, at, cols)
+        at = if next > at { next } else { at + 1 }
+        n += 1
+    }
+    std.num.max(n, 1)
+}
+
+/// Characters of body text that fit across `w` device pixels.
+pub fn columns(s: State, w: i32, px: f32) -> u64 {
+    let cell = s.body.adv * px * s.scale / 48.0
+    let n = (w.to_f32() / std.f32.max(cell, 1.0)).to_i32()
+    std.num.max(n, 1).to_u64()
+}
+
+priv fn message(mut s: State, r: Room) {
+    let wide = s.css_w > s.css_h * 1.05
+    let px: f32 = if s.css_w < 500.0 || s.css_h < 500.0 { 17.0 } else { 21.0 }
+    let line = px * 1.6
+    s.plan.text_px = px
+    s.plan.item_px = 23.0
+    let colw = if wide { std.f32.min(r.w * 0.52, 520.0) } else { std.f32.min(r.w, 520.0) }
+    let cols = columns(s, dev(r, colw), px)
+    let most = std.num.max(((r.bottom - r.top - 90.0) / line).to_i32(), 1).to_u64()
+    let lines = line_count(s, cols, most).to_u32().to_f32()
+    let block = lines * line + 20.0 + 50.0
+    let y = if wide { r.top + std.f32.max(r.bottom - r.top - block, 0.0) * 0.5 } else { std.f32.max(r.bottom - block - 8.0, r.top) }
+    s.plan.a = if wide {
+        station(r, r.left + colw, r.top + 8.0, std.f32.max(r.w - colw, 1.0), std.f32.max(r.bottom - r.top - 8.0, 1.0), 0.0, s.console)
+    } else {
+        station(r, r.left, r.top + 8.0, r.w, std.f32.max(y - r.top - 24.0, 1.0), 0.0, s.console)
+    }
+    s.plan.msg = Box { x: dev(r, if wide { r.left } else { r.left + (r.w - colw) * 0.5 }), y: dev(r, y), w: dev(r, colw), h: dev(r, lines * line) }
+    s.plan.centred = !wide
+    let mid = r.left + r.w * 0.5
+    s.items[0] = if wide { word_item(r, r.left - 8.0, y + lines * line + 20.0, 120.0, 48.0, r.left, 23.0, A_OK, true) }
+        else { word_item(r, mid - 60.0, y + lines * line + 20.0, 120.0, 48.0, mid - s.body.width(2, 23.0, 1.15) * 0.5, 23.0, A_OK, true) }
+    s.plan.n = 1
+    s.plan.cols = 1
+    let st = s.plan.a
+    s.plan.horizon = if st.u > 0.0 { st.base - (st.u * 12.0).to_i32() } else { dev(r, r.bottom - 40.0) }
+}
+
+priv fn loading(mut s: State, r: Room) {
+    let wide = s.css_w > s.css_h * 1.05
+    let short = s.css_h < 500.0
+    let px = std.f32.clamp(if wide { s.css_h * 0.11 } else { s.css_w * 0.13 }, 32.0, 68.0)
+    s.plan.title_px = px
+    s.plan.text_px = 17.0
+    s.plan.title_x = dev(r, r.left)
+    let above: f32 = 32.0
+    if wide {
+        let colw = r.w * 0.42
+        let mid = r.top + (r.bottom - r.top) * 0.5
+        s.plan.title_y = dev(r, mid)
+        s.plan.sub_y = dev(r, mid + 36.0)
+        s.plan.a = station(r, r.left + colw, r.top + 4.0, r.w - colw, std.f32.max(r.bottom - r.top - 8.0, 1.0), above, s.console)
+    } else {
+        let sub = r.bottom - (if short { 10.0 } else { 26.0 })
+        s.plan.sub_y = dev(r, sub)
+        s.plan.title_y = dev(r, sub - 34.0)
+        s.plan.a = station(r, r.left, r.top + 8.0, r.w, std.f32.max(sub - 34.0 - px - r.top - 12.0, 1.0), above, s.console)
+    }
+    let st = s.plan.a
+    s.plan.horizon = if st.u > 0.0 { st.base - (st.u * 12.0).to_i32() } else { dev(r, r.bottom - 40.0) }
+    s.plan.n = 0
+}
+
+/// Places everything for the screen shown, without drawing.
+pub fn plan_layout(mut s: State) {
+    let r = room(s)
+    s.plan = Plan {}
+    for i in 0..MAX_ITEMS { s.items[i] = Item {} }
+    if s.at == HOME {
+        home(mut s, r)
+    } else if s.at == PS1 {
+        let bios = if (s.flags & F_BIOS) != 0 { A_REMOVE_BIOS } else { A_LOAD_BIOS }
+        let list: [u32; 4] = [A_OPEN, bios, A_SAVES, A_BACK]
+        menu_screen(mut s, r, list, false)
+    } else if s.at == GBA {
+        let list: [u32; 3] = [A_OPEN, A_SAVES, A_BACK]
+        menu_screen(mut s, r, list, false)
+    } else if s.at == PAUSE {
+        let list: [u32; 6] = [A_RESUME, A_RESET, A_SOUND, A_FULLSCREEN, A_SAVES, A_QUIT]
+        menu_screen(mut s, r, list, false)
+    } else if s.at == SAVES {
+        let list: [u32; 3] = [A_EXPORT, A_IMPORT, A_BACK]
+        menu_screen(mut s, r, list, true)
+    } else if s.at == MESSAGE {
+        message(mut s, r)
+    } else {
+        loading(mut s, r)
+    }
+}
+
+/// Plans, then redraws the hall and everything on it.
+pub fn relayout(mut s: State) {
+    plan_layout(mut s)
+    skip_disabled(mut s)
+    repaint(mut s)
+}

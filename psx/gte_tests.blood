@@ -1,0 +1,141 @@
+namespace psx
+
+test "LZCR counts leading zeros or ones" {
+    let g = Gte.new()
+    gte_write(mut g, 30, 0x00000000)
+    assert gte_read(g, 31) == 32
+    gte_write(mut g, 30, 0x80000000)
+    assert gte_read(g, 31) == 1
+    gte_write(mut g, 30, 0xffffffff)
+    assert gte_read(g, 31) == 32
+    gte_write(mut g, 30, 0x7fffffff)
+    assert gte_read(g, 31) == 1
+    gte_write(mut g, 30, 0x12345678)
+    assert gte_read(g, 31) == 3
+}
+
+test "IRGB and ORGB convert 5:5:5 and 16:16:16" {
+    let g = Gte.new()
+    gte_write(mut g, 28, (31 << 10) | (16 << 5) | 8)
+    assert gte_read(g, 9) == 8 * 0x80
+    assert gte_read(g, 10) == 16 * 0x80
+    assert gte_read(g, 11) == 31 * 0x80
+    assert gte_read(g, 29) == ((31 << 10) | (16 << 5) | 8)
+    assert gte_read(g, 28) == ((31 << 10) | (16 << 5) | 8)
+    gte_write(mut g, 9, 0xffff8000)
+    assert gte_read(g, 29) == ((31 << 10) | (16 << 5))
+}
+
+test "SXY FIFO mirrors SXYP with move on write" {
+    let g = Gte.new()
+    gte_write(mut g, 12, 0x11112222)
+    gte_write(mut g, 13, 0x33334444)
+    gte_write(mut g, 14, 0x55556666)
+    assert gte_read(g, 15) == 0x55556666
+    gte_write(mut g, 15, 0x77778888)
+    assert gte_read(g, 12) == 0x33334444
+    assert gte_read(g, 13) == 0x55556666
+    assert gte_read(g, 14) == 0x77778888
+    gte_write(mut g, 14, 0x9999aaaa)
+    assert gte_read(g, 12) == 0x33334444
+    assert gte_read(g, 14) == 0x9999aaaa
+}
+
+test "register sign extension and FLAG readback" {
+    let g = Gte.new()
+    gte_write(mut g, 1, 0x1234ffff)
+    assert gte_read(g, 1) == 0xffffffff
+    gte_write(mut g, 58, 0x8000)
+    assert gte_read(g, 58) == 0xffff8000
+    gte_write(mut g, 36, 0x00008000)
+    assert gte_read(g, 36) == 0xffff8000
+    gte_write(mut g, 63, 0xffffffff)
+    assert gte_read(g, 63) == 0xfffff000
+    gte_write(mut g, 63, 0x1000)
+    assert gte_read(g, 63) == 0x00001000
+    gte_write(mut g, 63, 0x00800000)
+    assert gte_read(g, 63) == 0x80800000
+}
+
+test "NCLIP signed area goes to MAC0" {
+    let g = Gte.new()
+    gte_write(mut g, 12, 0)
+    gte_write(mut g, 13, (0 << 16) | 10)
+    gte_write(mut g, 14, (10 << 16) | 0)
+    gte_op(mut g, 0x1400006)
+    assert gte_read(g, 24) == 100
+    gte_op(mut g, 0x168002d)
+    assert gte_read(g, 24) == 0
+}
+
+test "AVSZ3 averages three Z values" {
+    let g = Gte.new()
+    gte_write(mut g, 17, 0x1000)
+    gte_write(mut g, 18, 0x1000)
+    gte_write(mut g, 19, 0x1000)
+    gte_write(mut g, 61, 0x555)
+    gte_op(mut g, 0x158002d)
+    assert gte_read(g, 7) == 4095
+}
+
+test "SQR squares IR and saturates" {
+    let g = Gte.new()
+    gte_write(mut g, 9, 2)
+    gte_write(mut g, 10, 3)
+    gte_write(mut g, 11, 4)
+    gte_op(mut g, 0x28)
+    assert gte_read(g, 25) == 4
+    assert gte_read(g, 26) == 9
+    assert gte_read(g, 27) == 16
+    assert gte_read(g, 9) == 4
+    assert gte_read(g, 10) == 9
+    assert gte_read(g, 11) == 16
+    gte_write(mut g, 9, 0xffff8000)
+    gte_op(mut g, 0x28)
+    assert gte_read(g, 9) == 0x7fff
+}
+
+test "GPF interpolates and pushes color FIFO with CODE" {
+    let g = Gte.new()
+    gte_write(mut g, 8, 2)
+    gte_write(mut g, 9, 16)
+    gte_write(mut g, 10, 32)
+    gte_write(mut g, 11, 48)
+    gte_write(mut g, 6, 0x1f000000)
+    gte_op(mut g, 0x3d)
+    assert gte_read(g, 25) == 32
+    assert gte_read(g, 26) == 64
+    assert gte_read(g, 27) == 96
+    assert gte_read(g, 22) == 0x1f060402
+}
+
+test "RTPT transforms three vertices with hardware division" {
+    let g = Gte.new()
+    // Identity rotation, zero translation, H = 0x1000, OFX/OFY = 0.
+    gte_write(mut g, 32, 0x1000)
+    gte_write(mut g, 34, 0x1000)
+    gte_write(mut g, 36, 0x1000)
+    gte_write(mut g, 58, 0x1000)
+    gte_write(mut g, 0, 0x01000200)   // V0 = (0x200, 0x100, 0x1000)
+    gte_write(mut g, 1, 0x1000)
+    gte_write(mut g, 2, 0x02000200)   // V1
+    gte_write(mut g, 3, 0x1000)
+    gte_write(mut g, 4, 0x03000200)   // V2
+    gte_write(mut g, 5, 0x1000)
+    gte_op(mut g, 0x1680030)
+    // Z = 0x1000, H*0x10000/SZ3 ~= 0x10000 -> n = 0x10000/2? check positive SX/SY
+    assert gte_read(g, 19) == 0x1000
+    assert gte_read(g, 12) == 0x01000200
+    assert gte_read(g, 13) == 0x02000200
+    assert gte_read(g, 14) == 0x03000200
+}
+
+test "cycles match the GTE table" {
+    assert gte_cycles(0x01) == 15
+    assert gte_cycles(0x06) == 8
+    assert gte_cycles(0x12) == 8
+    assert gte_cycles(0x16) == 44
+    assert gte_cycles(0x30) == 23
+    assert gte_cycles(0x3f) == 39
+    assert gte_cycles(0x3b) == 0
+}

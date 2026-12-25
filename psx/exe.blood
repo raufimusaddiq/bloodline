@@ -1,0 +1,68 @@
+namespace psx
+
+@inline
+priv fn exe_u32(data: [u8], off: u64) -> u32 {
+    let b0 = data[off].to_u32()
+    let b1 = data[off + 1].to_u32()
+    let b2 = data[off + 2].to_u32()
+    let b3 = data[off + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+@overflow(wrap)
+pub fn exe_load(mut m: Machine, data: [u8]) -> bool {
+    if data.len() < 0x800 { return false }
+    if data[0] != 'P' || data[1] != 'S' || data[2] != '-' || data[3] != 'X' ||
+       data[4] != ' ' || data[5] != 'E' || data[6] != 'X' || data[7] != 'E' {
+        return false
+    }
+    let entry = exe_u32(data, 0x10)
+    let gp = exe_u32(data, 0x14)
+    let t_addr = exe_u32(data, 0x18)
+    let t_size = exe_u32(data, 0x1C)
+    let b_addr = exe_u32(data, 0x28)
+    let b_size = exe_u32(data, 0x2C)
+    let s_base = exe_u32(data, 0x30)
+    let s_offs = exe_u32(data, 0x34)
+    let t_size64 = t_size.to_u64()
+    if t_size64 > data.len() - 0x800 { return false }
+    let tp = t_addr & 0x1FFF_FFFF
+    if tp >= 0x0020_0000 || (tp & 0x001F_FFFF).to_u64() + t_size64 > 0x0020_0000 {
+        return false
+    }
+    let bp = b_addr & 0x1FFF_FFFF
+    if b_size != 0 {
+        if b_addr == 0 { return false }
+        if bp >= 0x0020_0000 || (bp & 0x001F_FFFF).to_u64() + b_size.to_u64() > 0x0020_0000 {
+            return false
+        }
+    }
+    let i: u64 = 0
+    while i < t_size64 {
+        bus_write8(mut m, tp + i.to_u32(), data[0x800 + i].to_u32())
+        i += 1
+    }
+    if b_size != 0 {
+        let j: u64 = 0
+        let bsz = b_size.to_u64()
+        while j < bsz {
+            bus_write8(mut m, bp + j.to_u32(), 0)
+            j += 1
+        }
+    }
+    m.cpu.pc = entry
+    m.cpu.npc = entry + 4
+    m.cpu.r[28] = gp
+    if s_base != 0 {
+        let sp = s_base + s_offs
+        m.cpu.r[29] = sp
+        m.cpu.r[30] = sp
+    }
+    m.cpu.r[4] = 1
+    m.cpu.r[5] = 0
+    m.cpu.r[31] = 0
+    m.cpu.in_delay = false
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+    true
+}

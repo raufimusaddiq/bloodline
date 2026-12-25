@@ -1,0 +1,550 @@
+namespace psx
+
+// Software rasteriser for the PSX GPU. Vertices arrive already offset by the
+// drawing offset; clipping to the drawing area happens here.
+
+const RAS_DITHER: [i32; 16] = [-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2]
+
+@derive(Copy)
+priv struct RasVert {
+    pub x: i32
+    pub y: i32
+    pub c: u32
+    pub u: i32
+    pub v: i32
+}
+
+@derive(Copy)
+priv struct RasCtx {
+    pub clip_x1: i32
+    pub clip_y1: i32
+    pub clip_x2: i32
+    pub clip_y2: i32
+    pub texpage: u32
+    pub texwin: u32
+    pub mask_set: bool
+    pub mask_check: bool
+    pub abr: i32
+    pub dither: bool
+    pub depth: i32
+    pub clut: u32
+    pub abe: bool
+    pub raw: bool
+    pub flip_x: bool
+    pub flip_y: bool
+}
+
+@derive(Copy)
+struct RasGrad {
+    x: i64
+    y: i64
+}
+
+
+@derive(Copy)
+struct RasTex {
+    page_x: i32
+    page_y: i32
+    clut_x: i32
+    clut_y: i32
+    mx: i32
+    my: i32
+    ox: i32
+    oy: i32
+    depth: i32
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_tex_new(ctx: RasCtx) -> RasTex {
+    let tw = ctx.texwin
+    RasTex {
+        page_x: (((ctx.texpage & 15) * 64).to_i32()),
+        page_y: ((((ctx.texpage >> 4) & 1) * 256).to_i32()),
+        clut_x: (((ctx.clut & 63) * 16).to_i32()),
+        clut_y: ((ctx.clut >> 6) & 511).to_i32(),
+        mx: (((tw & 31) << 3).to_i32()),
+        my: ((((tw >> 5) & 31) << 3).to_i32()),
+        ox: ((((tw >> 10) & 31) << 3).to_i32()),
+        oy: ((((tw >> 15) & 31) << 3).to_i32()),
+        depth: ctx.depth,
+    }
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_clamp8(v: i32) -> i32 {
+    if v < 0 { 0 } else if v > 255 { 255 } else { v }
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_floor_div(a: i64, b: i64) -> i64 {
+    if a >= 0 { a / b } else { - ((- a + b - 1) / b) }
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_ceil_div(a: i64, b: i64) -> i64 {
+    if a >= 0 { (a + b - 1) / b } else { - ((- a) / b) }
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_vram_idx(x: i32, y: i32) -> u64 {
+    (((y & 511) * 1024 + (x & 1023)) & 524287).to_u64()
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_dither_offset(x: i32, y: i32) -> i32 {
+    RAS_DITHER[(((y & 3) * 4 + (x & 3)) & 15).to_u64()]
+}
+
+// 8-bit channels -> 15-bit BGR555 with optional dithering.
+@overflow(wrap)
+@inline
+priv fn ras_pack5(r: i32, g: i32, b: i32, x: i32, y: i32, dither: bool) -> u32 {
+    let rr: i32 = r
+    let gg: i32 = g
+    let bb: i32 = b
+    if dither {
+        let d = ras_dither_offset(x, y)
+        rr = ras_clamp8(rr + d)
+        gg = ras_clamp8(gg + d)
+        bb = ras_clamp8(bb + d)
+    }
+    ((rr >> 3) | ((gg >> 3) << 5) | ((bb >> 3) << 10)).to_u32()
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_blend(back: u32, front: u32, mode: i32) -> u32 {
+    let br = (back & 31).to_i32()
+    let bg = ((back >> 5) & 31).to_i32()
+    let bb = ((back >> 10) & 31).to_i32()
+    let fr = (front & 31).to_i32()
+    let fg = ((front >> 5) & 31).to_i32()
+    let fb = ((front >> 10) & 31).to_i32()
+    let br2: i32 = br
+    let bg2: i32 = bg
+    let bb2: i32 = bb
+    if mode == 0 {
+        br2 = (br + fr) >> 1
+        bg2 = (bg + fg) >> 1
+        bb2 = (bb + fb) >> 1
+    } else if mode == 1 {
+        br2 = br + fr
+        bg2 = bg + fg
+        bb2 = bb + fb
+    } else if mode == 2 {
+        br2 = br - fr
+        bg2 = bg - fg
+        bb2 = bb - fb
+        if br2 < 0 { br2 = 0 }
+        if bg2 < 0 { bg2 = 0 }
+        if bb2 < 0 { bb2 = 0 }
+    } else {
+        br2 = br + (fr >> 2)
+        bg2 = bg + (fg >> 2)
+        bb2 = bb + (fb >> 2)
+    }
+    if br2 > 31 { br2 = 31 }
+    if bg2 > 31 { bg2 = 31 }
+    if bb2 > 31 { bb2 = 31 }
+    (br2 | (bg2 << 5) | (bb2 << 10)).to_u32()
+}
+
+// Fetch a texel for the given 8-bit coordinates. Returns 0x0000 for transparent.
+@overflow(wrap)
+@inline
+priv fn ras_texel(g: Gpu, ti: RasTex, u_in: i32, v_in: i32) -> u32 {
+    let u: i32 = u_in & 255
+    let v: i32 = v_in & 255
+    let uu: i32 = (u & (~ ti.mx)) | (ti.ox & ti.mx)
+    let vv: i32 = (v & (~ ti.my)) | (ti.oy & ti.my)
+    if ti.depth == 0 {
+        let word = g.vram[ras_vram_idx(ti.page_x + (uu >> 2), ti.page_y + vv)].to_i32()
+        let idx = (word >> ((uu & 3) * 4)) & 15
+        g.vram[ras_vram_idx(ti.clut_x + idx, ti.clut_y)].to_u32()
+    } else if ti.depth == 1 {
+        let word = g.vram[ras_vram_idx(ti.page_x + (uu >> 1), ti.page_y + vv)].to_i32()
+        let idx = (word >> ((uu & 1) * 8)) & 255
+        g.vram[ras_vram_idx(ti.clut_x + idx, ti.clut_y)].to_u32()
+    } else {
+        g.vram[ras_vram_idx(ti.page_x + uu, ti.page_y + vv)].to_u32()
+    }
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_shade_texel(texel: u32, c: u32, raw: bool, x: i32, y: i32, dither: bool) -> u32 {
+    if raw {
+        return texel & 0x7fff
+    }
+    let tr = ((texel & 31) * 8).to_i32()
+    let tg = (((texel >> 5) & 31) * 8).to_i32()
+    let tb = (((texel >> 10) & 31) * 8).to_i32()
+    let cr = (c & 255).to_i32()
+    let cg = ((c >> 8) & 255).to_i32()
+    let cb = ((c >> 16) & 255).to_i32()
+    let r = ras_clamp8((tr * cr) >> 7)
+    let g = ras_clamp8((tg * cg) >> 7)
+    let b = ras_clamp8((tb * cb) >> 7)
+    ras_pack5(r, g, b, x, y, dither)
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_write_pixel(mut g: Gpu, ctx: RasCtx, x: i32, y: i32, color: u32, blend_on: bool, out_bit15: bool) -> () {
+    let idx = ras_vram_idx(x, y)
+    let old = g.vram[idx].to_u32()
+    if ctx.mask_check && (old & 0x8000) != 0 {
+        return
+    }
+    let final15: u32 = if blend_on {
+        ras_blend(old & 0x7fff, color & 0x7fff, ctx.abr)
+    } else {
+        color & 0x7fff
+    }
+    let bit15: u32 = if ctx.mask_set || out_bit15 { 0x8000 } else { 0 }
+    g.vram[idx] = (final15 | bit15).to_u16()
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_too_big(x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    let dx: i32 = x1 - x0
+    let dy: i32 = y1 - y0
+    if dx < 0 { if - dx > 1023 { return true } } else { if dx > 1023 { return true } }
+    if dy < 0 { if - dy > 511 { return true } } else { if dy > 511 { return true } }
+    false
+}
+
+@overflow(wrap)
+@inline
+priv fn ras_grad(a0: i32, a1: i32, a2: i32, x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32, area: i64) -> RasGrad {
+    let dx0: i64 = (a1 - a0).to_i64()
+    let dx1: i64 = (a2 - a0).to_i64()
+    let nx: i64 = dx0 * (y2 - y0).to_i64() - dx1 * (y1 - y0).to_i64()
+    let ny: i64 = (x1 - x0).to_i64() * dx1 - (x2 - x0).to_i64() * dx0
+    RasGrad { x: (nx << 12) / area, y: (ny << 12) / area }
+}
+
+// Draw one triangle. Vertices must already have the drawing offset applied.
+@overflow(wrap)
+priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, gouraud: bool, textured: bool) -> () {
+    if ras_too_big(va.x, va.y, vb.x, vb.y) || ras_too_big(vb.x, vb.y, vc.x, vc.y) || ras_too_big(va.x, va.y, vc.x, vc.y) {
+        return
+    }
+    let area0: i64 = (vb.x - va.x).to_i64() * (vc.y - va.y).to_i64() - (vc.x - va.x).to_i64() * (vb.y - va.y).to_i64()
+    if area0 == 0 { return }
+    let v0: RasVert = va
+    let v1: RasVert = if area0 < 0 { vc } else { vb }
+    let v2: RasVert = if area0 < 0 { vb } else { vc }
+    let area: i64 = if area0 < 0 { - area0 } else { area0 }
+    let x0: i32 = v0.x
+    let y0: i32 = v0.y
+    let x1: i32 = v1.x
+    let y1: i32 = v1.y
+    let x2: i32 = v2.x
+    let y2: i32 = v2.y
+    let ymin: i32 = std.num.min(x0 * 0 + y0, std.num.min(y1, y2))
+    let ymax: i32 = std.num.max(y0, std.num.max(y1, y2))
+    let mut_y_lo: i32 = ymin
+    if mut_y_lo < ctx.clip_y1 { mut_y_lo = ctx.clip_y1 }
+    if mut_y_lo < 0 { mut_y_lo = 0 }
+    let mut_y_hi: i32 = ymax
+    if mut_y_hi > ctx.clip_y2 { mut_y_hi = ctx.clip_y2 }
+    if mut_y_hi > 511 { mut_y_hi = 511 }
+    if mut_y_lo > mut_y_hi { return }
+
+    // precompute edge data
+    let e0dx: i64 = (x1 - x0).to_i64()
+    let e0dy: i64 = (y1 - y0).to_i64()
+    let e0b: i64 = if e0dy < 0 || (e0dy == 0 && e0dx > 0) { 0 } else { 1 }
+    let e1dx: i64 = (x2 - x1).to_i64()
+    let e1dy: i64 = (y2 - y1).to_i64()
+    let e1b: i64 = if e1dy < 0 || (e1dy == 0 && e1dx > 0) { 0 } else { 1 }
+    let e2dx: i64 = (x0 - x2).to_i64()
+    let e2dy: i64 = (y0 - y2).to_i64()
+    let e2b: i64 = if e2dy < 0 || (e2dy == 0 && e2dx > 0) { 0 } else { 1 }
+
+    let c0: u32 = v0.c
+    let c1: u32 = v1.c
+    let c2: u32 = v2.c
+    let r0 = (c0 & 255).to_i32()
+    let g0 = ((c0 >> 8) & 255).to_i32()
+    let b0 = ((c0 >> 16) & 255).to_i32()
+    let r1 = (c1 & 255).to_i32()
+    let g1 = ((c1 >> 8) & 255).to_i32()
+    let b1 = ((c1 >> 16) & 255).to_i32()
+    let r2 = (c2 & 255).to_i32()
+    let g2 = ((c2 >> 8) & 255).to_i32()
+    let b2 = ((c2 >> 16) & 255).to_i32()
+    let grx = ras_grad(r0, r1, r2, x0, y0, x1, y1, x2, y2, area)
+    let ggy = ras_grad(g0, g1, g2, x0, y0, x1, y1, x2, y2, area)
+    let gbx = ras_grad(b0, b1, b2, x0, y0, x1, y1, x2, y2, area)
+    let gux = ras_grad(v0.u, v1.u, v2.u, x0, y0, x1, y1, x2, y2, area)
+    let gvx = ras_grad(v0.v, v1.v, v2.v, x0, y0, x1, y1, x2, y2, area)
+
+    let flat_color: u32 = if !gouraud && !textured {
+        ras_pack5(r0, g0, b0, 0, 0, false)
+    } else { 0 }
+
+    let y = mut_y_lo
+    while y <= mut_y_hi {
+        let yl: i64 = y.to_i64()
+        let mut_x_lo: i32 = ctx.clip_x1
+        if mut_x_lo < 0 { mut_x_lo = 0 }
+        let mut_x_hi: i32 = ctx.clip_x2
+        if mut_x_hi > 1023 { mut_x_hi = 1023 }
+        let c0e: i64 = e0dx * (yl - y0.to_i64()) + e0dy * x0.to_i64() - e0b
+        if e0dy > 0 {
+            let xb: i64 = ras_floor_div(c0e, e0dy)
+            if xb < mut_x_hi.to_i64() { mut_x_hi = xb.to_i32() }
+        } else if e0dy < 0 {
+            let xa: i64 = ras_ceil_div(- c0e, - e0dy)
+            if xa > mut_x_lo.to_i64() { mut_x_lo = xa.to_i32() }
+        } else if c0e < 0 {
+            mut_x_lo = mut_x_hi + 1
+        }
+        let c1e: i64 = e1dx * (yl - y1.to_i64()) + e1dy * x1.to_i64() - e1b
+        if e1dy > 0 {
+            let xb: i64 = ras_floor_div(c1e, e1dy)
+            if xb < mut_x_hi.to_i64() { mut_x_hi = xb.to_i32() }
+        } else if e1dy < 0 {
+            let xa: i64 = ras_ceil_div(- c1e, - e1dy)
+            if xa > mut_x_lo.to_i64() { mut_x_lo = xa.to_i32() }
+        } else if c1e < 0 {
+            mut_x_lo = mut_x_hi + 1
+        }
+        let c2e: i64 = e2dx * (yl - y2.to_i64()) + e2dy * x2.to_i64() - e2b
+        if e2dy > 0 {
+            let xb: i64 = ras_floor_div(c2e, e2dy)
+            if xb < mut_x_hi.to_i64() { mut_x_hi = xb.to_i32() }
+        } else if e2dy < 0 {
+            let xa: i64 = ras_ceil_div(- c2e, - e2dy)
+            if xa > mut_x_lo.to_i64() { mut_x_lo = xa.to_i32() }
+        } else if c2e < 0 {
+            mut_x_lo = mut_x_hi + 1
+        }
+        if mut_x_lo <= mut_x_hi {
+            let xl = mut_x_lo
+            let xh = mut_x_hi
+            let base = (y * 1024 + xl).to_u64()
+            let fast = !ctx.mask_check && !ctx.mask_set && !ctx.abe
+            if !textured && !gouraud {
+                if fast {
+                    let idx = base
+                    let c16 = flat_color.to_u16()
+                    let x = xl
+                    while x <= xh {
+                        g.vram[idx] = c16
+                        idx += 1
+                        x += 1
+                    }
+                } else {
+                    let x = xl
+                    while x <= xh {
+                        ras_write_pixel(mut g, ctx, x, y, flat_color, ctx.abe, false)
+                        x += 1
+                    }
+                }
+            } else if !textured {
+                let dx0: i64 = (xl - x0).to_i64()
+                let dy0: i64 = (y - y0).to_i64()
+                let fr: i64 = (r0.to_i64() << 12) + dx0 * grx.x + dy0 * grx.y
+                let fg: i64 = (g0.to_i64() << 12) + dx0 * ggy.x + dy0 * ggy.y
+                let fb: i64 = (b0.to_i64() << 12) + dx0 * gbx.x + dy0 * gbx.y
+                let idx = base
+                let x = xl
+                if fast {
+                    if ctx.dither {
+                        while x <= xh {
+                            let r = ras_clamp8(((fr + 2048) >> 12).to_i32())
+                            let gg = ras_clamp8(((fg + 2048) >> 12).to_i32())
+                            let b = ras_clamp8(((fb + 2048) >> 12).to_i32())
+                            g.vram[idx] = ras_pack5(r, gg, b, x, y, true).to_u16()
+                            fr += grx.x
+                            fg += ggy.x
+                            fb += gbx.x
+                            idx += 1
+                            x += 1
+                        }
+                    } else {
+                        while x <= xh {
+                            let r = ras_clamp8(((fr + 2048) >> 12).to_i32())
+                            let gg = ras_clamp8(((fg + 2048) >> 12).to_i32())
+                            let b = ras_clamp8(((fb + 2048) >> 12).to_i32())
+                            g.vram[idx] = ras_pack5(r, gg, b, x, y, false).to_u16()
+                            fr += grx.x
+                            fg += ggy.x
+                            fb += gbx.x
+                            idx += 1
+                            x += 1
+                        }
+                    }
+                } else {
+                    while x <= xh {
+                        let r = ras_clamp8(((fr + 2048) >> 12).to_i32())
+                        let gg = ras_clamp8(((fg + 2048) >> 12).to_i32())
+                        let b = ras_clamp8(((fb + 2048) >> 12).to_i32())
+                        let col = ras_pack5(r, gg, b, x, y, ctx.dither)
+                        ras_write_pixel(mut g, ctx, x, y, col, ctx.abe, false)
+                        fr += grx.x
+                        fg += ggy.x
+                        fb += gbx.x
+                        idx += 1
+                        x += 1
+                    }
+                }
+            } else {
+                let dx0: i64 = (xl - x0).to_i64()
+                let dy0: i64 = (y - y0).to_i64()
+                let fu: i64 = (v0.u.to_i64() << 12) + dx0 * gux.x + dy0 * gux.y
+                let fv: i64 = (v0.v.to_i64() << 12) + dx0 * gvx.x + dy0 * gvx.y
+                let fr: i64 = (r0.to_i64() << 12) + dx0 * grx.x + dy0 * grx.y
+                let fg: i64 = (g0.to_i64() << 12) + dx0 * ggy.x + dy0 * ggy.y
+                let fb: i64 = (b0.to_i64() << 12) + dx0 * gbx.x + dy0 * gbx.y
+                let ti = ras_tex_new(ctx)
+                let idx = base
+                let x = xl
+                while x <= xh {
+                    let u: i32 = (((fu + 2048) >> 12).to_i32()) & 255
+                    let v: i32 = (((fv + 2048) >> 12).to_i32()) & 255
+                    let texel = ras_texel(g, ti, u, v)
+                    if texel != 0 {
+                        let col = if gouraud {
+                            let r = ras_clamp8(((fr + 2048) >> 12).to_i32())
+                            let gg = ras_clamp8(((fg + 2048) >> 12).to_i32())
+                            let b = ras_clamp8(((fb + 2048) >> 12).to_i32())
+                            ras_shade_texel(texel, (r | (gg << 8) | (b << 16)).to_u32(), ctx.raw, x, y, ctx.dither)
+                        } else {
+                            ras_shade_texel(texel, c0, ctx.raw, x, y, ctx.dither)
+                        }
+                        let has15: bool = (texel & 0x8000) != 0
+                        if fast {
+                            let bit: u16 = if has15 { 0x8000 } else { 0 }
+                            g.vram[idx] = ((col & 0x7fff) | bit.to_u32()).to_u16()
+                        } else {
+                            ras_write_pixel(mut g, ctx, x, y, col, ctx.abe && has15, has15)
+                        }
+                    }
+                    fu += gux.x
+                    fv += gvx.x
+                    fr += grx.x
+                    fg += ggy.x
+                    fb += gbx.x
+                    idx += 1
+                    x += 1
+                }
+            }
+        }
+        y += 1
+    }
+}
+
+priv fn ras_quad(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, vd: RasVert, gouraud: bool, textured: bool) -> () {
+    ras_tri(mut g, ctx, va, vb, vc, gouraud, textured)
+    ras_tri(mut g, ctx, vb, vc, vd, gouraud, textured)
+}
+
+@overflow(wrap)
+priv fn ras_line(mut g: Gpu, ctx: RasCtx, xa: i32, ya: i32, ca: u32, xb: i32, yb: i32, cb: u32, gouraud: bool) -> () {
+    if ras_too_big(xa, ya, xb, yb) { return }
+    let dx: i32 = xb - xa
+    let dy: i32 = yb - ya
+    let adx: i32 = if dx < 0 { - dx } else { dx }
+    let ady: i32 = if dy < 0 { - dy } else { dy }
+    let major: i32 = if adx >= ady { adx } else { ady }
+    let sx: i32 = if dx < 0 { - 1 } else if dx > 0 { 1 } else { 0 }
+    let sy: i32 = if dy < 0 { - 1 } else if dy > 0 { 1 } else { 0 }
+    let r0 = (ca & 255).to_i32()
+    let g0 = ((ca >> 8) & 255).to_i32()
+    let b0 = ((ca >> 16) & 255).to_i32()
+    let r1 = (cb & 255).to_i32()
+    let g1 = ((cb >> 8) & 255).to_i32()
+    let b1 = ((cb >> 16) & 255).to_i32()
+    let steps: i32 = major
+    let dr: i64 = if steps > 0 { ((r1 - r0).to_i64() << 12) / steps.to_i64() } else { 0 }
+    let dg: i64 = if steps > 0 { ((g1 - g0).to_i64() << 12) / steps.to_i64() } else { 0 }
+    let db: i64 = if steps > 0 { ((b1 - b0).to_i64() << 12) / steps.to_i64() } else { 0 }
+    let i: i32 = 0
+    let xmajor: bool = adx >= ady
+    let mden: i64 = major.to_i64() * 2
+    let i64m: i64 = major.to_i64()
+    while i <= steps {
+        let ii: i64 = i.to_i64()
+        let px: i32 = if xmajor {
+            xa + i * sx
+        } else if adx == 0 {
+            xa
+        } else {
+            let q: i64 = (ii * (adx * 2).to_i64() + i64m - 1) / mden
+            xa + sx * q.to_i32()
+        }
+        let py: i32 = if !xmajor {
+            ya + i * sy
+        } else if ady == 0 {
+            ya
+        } else {
+            let q: i64 = (ii * (ady * 2).to_i64() + i64m) / mden
+            ya + sy * q.to_i32()
+        }
+        if px >= ctx.clip_x1 && px <= ctx.clip_x2 && py >= ctx.clip_y1 && py <= ctx.clip_y2 && px >= 0 && px <= 1023 && py >= 0 && py <= 511 {
+            let ii: i64 = i.to_i64()
+            let r = ras_clamp8((((r0.to_i64() << 12) + ii * dr + 2048) >> 12).to_i32())
+            let gg = ras_clamp8((((g0.to_i64() << 12) + ii * dg + 2048) >> 12).to_i32())
+            let b = ras_clamp8((((b0.to_i64() << 12) + ii * db + 2048) >> 12).to_i32())
+            let col = ras_pack5(r, gg, b, px, py, ctx.dither)
+            ras_write_pixel(mut g, ctx, px, py, col, ctx.abe, false)
+        }
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn ras_rect(mut g: Gpu, ctx: RasCtx, x0: i32, y0: i32, w: i32, h: i32, color: u32, u0: i32, v0: i32, textured: bool) -> () {
+    if w <= 0 || h <= 0 { return }
+    let xa: i32 = if x0 < ctx.clip_x1 { ctx.clip_x1 } else if x0 < 0 { 0 } else { x0 }
+    let ya: i32 = if y0 < ctx.clip_y1 { ctx.clip_y1 } else if y0 < 0 { 0 } else { y0 }
+    let xb0: i32 = x0 + w - 1
+    let yb0: i32 = y0 + h - 1
+    let xb: i32 = if xb0 > ctx.clip_x2 { ctx.clip_x2 } else if xb0 > 1023 { 1023 } else { xb0 }
+    let yb: i32 = if yb0 > ctx.clip_y2 { ctx.clip_y2 } else if yb0 > 511 { 511 } else { yb0 }
+    if xa > xb || ya > yb { return }
+    let r0 = (color & 255).to_i32()
+    let g0 = ((color >> 8) & 255).to_i32()
+    let b0 = ((color >> 16) & 255).to_i32()
+    let flat_col: u32 = ras_pack5(r0, g0, b0, 0, 0, false)
+    let ti = ras_tex_new(ctx)
+    let y = ya
+    while y <= yb {
+        let x = xa
+        let dy: i32 = y - y0
+        let vv: i32 = if ctx.flip_y { v0 - dy } else { v0 + dy }
+        if !textured {
+            while x <= xb {
+                ras_write_pixel(mut g, ctx, x, y, flat_col, ctx.abe, false)
+                x += 1
+            }
+        } else {
+            let dx0: i32 = x - x0
+            let uu0: i32 = if ctx.flip_x { u0 + 1 - dx0 } else { u0 + dx0 }
+            let stepu: i32 = if ctx.flip_x { - 1 } else { 1 }
+            let uu: i32 = uu0
+            while x <= xb {
+                let texel = ras_texel(g, ti, uu, vv)
+                if texel != 0 {
+                    let col = ras_shade_texel(texel, color, ctx.raw, x, y, false)
+                    let has15: bool = (texel & 0x8000) != 0
+                    ras_write_pixel(mut g, ctx, x, y, col, ctx.abe && has15, has15)
+                }
+                uu += stepu
+                x += 1
+            }
+        }
+        y += 1
+    }
+}

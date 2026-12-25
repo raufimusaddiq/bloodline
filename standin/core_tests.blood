@@ -1,0 +1,117 @@
+namespace standin
+
+priv fn rom() -> Vec<u8> {
+    let v: Vec<u8> = []
+    for _ in 0..1024 { v.push(0) }
+    v[178] = 0x96
+    v
+}
+
+priv fn zeros(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for _ in 0..n { v.push(0) }
+    v
+}
+
+/// One test-disc sector, as the browser test builds it.
+priv fn sector(file: u32, n: u32) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for b in std.bytes.of_str("STND") { v.push(b) }
+    for word in [file, n] {
+        for i in 0..4u32 { v.push((word >> (8 * i)).to_u8()) }
+    }
+    for i in 12..2352u32 { v.push(((i * 7 + n + file * 13) & 255).to_u8()) }
+    v
+}
+
+priv fn disc() -> Core {
+    let c = Core.new()
+    assert c.add_disc_file(0, 2352 * 20)
+    assert c.add_disc_file(1, 2352 * 10)
+    let cue: str = "FILE \"a.bin\" BINARY\n TRACK 01 MODE2/2352\nFILE \"b.bin\" BINARY\n TRACK 02 AUDIO\n"
+    assert c.load(KIND_CUE, std.bytes.of_str(cue))
+    c
+}
+
+priv fn serve(mut c: Core, corrupt: bool) {
+    let .Some(lba) = c.wanted_lba() else { return }
+    let .Some((file, offset, length)) = c.place(lba) else { return }
+    let data: Vec<u8> = []
+    for n in 0..length / 2352 {
+        for b in sector(file, offset / 2352 + n) { data.push(b) }
+    }
+    if corrupt { data[data.len() - 1] = data[data.len() - 1].wrapping_add(1) }
+    assert c.supply(lba, data)
+}
+
+test "a gba rom is checked by its fixed header byte" {
+    let c = Core.new()
+    assert !c.load(KIND_GBA_ROM, zeros(1024))
+    assert c.error == "This is not a GBA game."
+    assert c.load(KIND_GBA_ROM, rom())
+    assert c.is_gba()
+    assert c.save_size(0) == 32768
+}
+
+test "programs, bios and cards are size checked" {
+    let c = Core.new()
+    assert !c.load(KIND_PS1_EXE, zeros(4096))
+    assert !c.load(KIND_PS1_BIOS, zeros(1000))
+    assert c.load(KIND_PS1_BIOS, zeros(524288))
+    assert !c.load(KIND_CARD_0, zeros(100))
+    assert c.load(KIND_CARD_0, zeros(131072))
+    assert !c.load(99, zeros(1))
+}
+
+test "a disc frame waits for its sector and checks it" {
+    let c = disc()
+    assert c.run_frame() == FRAME_NEEDS_DISC
+    assert c.run_frame() == FRAME_NEEDS_DISC
+    assert c.frame == 0
+    for _ in 0..200 {
+        if c.run_frame() == FRAME_NEEDS_DISC { serve(mut c, false) }
+    }
+    assert c.good > 50 && c.bad == 0
+}
+
+test "a wrong disc slice is counted" {
+    let c = disc()
+    assert c.run_frame() == FRAME_NEEDS_DISC
+    serve(mut c, true)
+    assert c.bad == 1
+}
+
+test "a cue with too few files is refused" {
+    let c = Core.new()
+    assert c.add_disc_file(0, 2352)
+    assert !c.load(KIND_CUE, std.bytes.of_str("FILE a.bin BINARY\nTRACK 01 AUDIO\nFILE b.bin BINARY\n"))
+}
+
+test "a press bumps the save once, however long it is held, and survives reset" {
+    let c = Core.new()
+    assert c.load(KIND_GBA_ROM, rom())
+    c.buttons(0, 1)
+    c.buttons(0, 0)
+    assert c.run_frame() == FRAME_DONE
+    assert c.counter() == 1 && c.save_changed(0) == 1
+    for _ in 0..5 {
+        c.buttons(0, 1)
+        assert c.run_frame() == FRAME_DONE
+    }
+    assert c.counter() == 2
+    c.reset()
+    assert c.counter() == 2 && c.frame == 0
+}
+
+test "each frame makes its share of 48 kHz sound" {
+    let c = Core.new()
+    assert c.load(KIND_GBA_ROM, rom())
+    let out: Vec<f32> = []
+    for _ in 0..2000 { out.push(0.0) }
+    let total: u64 = 0
+    for _ in 0..600 {
+        assert c.run_frame() == FRAME_DONE
+        total += c.take_audio(mut out.items.slice_mut(0, 2000))
+    }
+    assert total > 482000 && total < 482200
+}

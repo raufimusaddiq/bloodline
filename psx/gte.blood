@@ -1,0 +1,987 @@
+namespace psx
+
+// PlayStation 1 Geometry Transformation Engine (GTE).
+// State is held inline (no heap allocation during execution).
+
+const GTE_UNR: [u8; 257] = [
+    0xff, 0xfd, 0xfb, 0xf9, 0xf7, 0xf5, 0xf3, 0xf1, 0xef, 0xee, 0xec, 0xea, 0xe8, 0xe6, 0xe4, 0xe3,
+    0xe1, 0xdf, 0xdd, 0xdc, 0xda, 0xd8, 0xd6, 0xd5, 0xd3, 0xd1, 0xd0, 0xce, 0xcd, 0xcb, 0xc9, 0xc8,
+    0xc6, 0xc5, 0xc3, 0xc1, 0xc0, 0xbe, 0xbd, 0xbb, 0xba, 0xb8, 0xb7, 0xb5, 0xb4, 0xb2, 0xb1, 0xb0,
+    0xae, 0xad, 0xab, 0xaa, 0xa9, 0xa7, 0xa6, 0xa4, 0xa3, 0xa2, 0xa0, 0x9f, 0x9e, 0x9c, 0x9b, 0x9a,
+    0x99, 0x97, 0x96, 0x95, 0x94, 0x92, 0x91, 0x90, 0x8f, 0x8d, 0x8c, 0x8b, 0x8a, 0x89, 0x87, 0x86,
+    0x85, 0x84, 0x83, 0x82, 0x81, 0x7f, 0x7e, 0x7d, 0x7c, 0x7b, 0x7a, 0x79, 0x78, 0x77, 0x75, 0x74,
+    0x73, 0x72, 0x71, 0x70, 0x6f, 0x6e, 0x6d, 0x6c, 0x6b, 0x6a, 0x69, 0x68, 0x67, 0x66, 0x65, 0x64,
+    0x63, 0x62, 0x61, 0x60, 0x5f, 0x5e, 0x5d, 0x5d, 0x5c, 0x5b, 0x5a, 0x59, 0x58, 0x57, 0x56, 0x55,
+    0x54, 0x53, 0x53, 0x52, 0x51, 0x50, 0x4f, 0x4e, 0x4d, 0x4d, 0x4c, 0x4b, 0x4a, 0x49, 0x48, 0x48,
+    0x47, 0x46, 0x45, 0x44, 0x43, 0x43, 0x42, 0x41, 0x40, 0x3f, 0x3f, 0x3e, 0x3d, 0x3c, 0x3c, 0x3b,
+    0x3a, 0x39, 0x39, 0x38, 0x37, 0x36, 0x36, 0x35, 0x34, 0x33, 0x33, 0x32, 0x31, 0x31, 0x30, 0x2f,
+    0x2e, 0x2e, 0x2d, 0x2c, 0x2c, 0x2b, 0x2a, 0x2a, 0x29, 0x28, 0x28, 0x27, 0x26, 0x26, 0x25, 0x24,
+    0x24, 0x23, 0x22, 0x22, 0x21, 0x20, 0x20, 0x1f, 0x1e, 0x1e, 0x1d, 0x1d, 0x1c, 0x1b, 0x1b, 0x1a,
+    0x19, 0x19, 0x18, 0x18, 0x17, 0x16, 0x16, 0x15, 0x15, 0x14, 0x14, 0x13, 0x12, 0x12, 0x11, 0x11,
+    0x10, 0x0f, 0x0f, 0x0e, 0x0e, 0x0d, 0x0d, 0x0c, 0x0c, 0x0b, 0x0a, 0x0a, 0x09, 0x09, 0x08, 0x08,
+    0x07, 0x07, 0x06, 0x06, 0x05, 0x05, 0x04, 0x04, 0x03, 0x03, 0x02, 0x02, 0x01, 0x01, 0x00, 0x00,
+    0x00,
+]
+
+/// GTE register file and flags.
+pub struct Gte {
+    d: [u32; 32]
+    c: [u32; 32]
+    flag: u32
+}
+
+/// Fresh GTE with all registers and FLAG cleared.
+pub fn Gte.new() -> Gte {
+    Gte { d: [0u32; 32], c: [0u32; 32], flag: 0 }
+}
+
+@derive(Copy)
+priv struct GteMat {
+    m11: i32,
+    m12: i32,
+    m13: i32,
+    m21: i32,
+    m22: i32,
+    m23: i32,
+    m31: i32,
+    m32: i32,
+    m33: i32,
+}
+
+@derive(Copy)
+priv struct GteVec {
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
+@derive(Copy)
+priv struct GteVec3 {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_s16(x: u32) -> i32 {
+    (x.to_i32() << 16) >> 16
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_s8(x: u32) -> i32 {
+    (x.to_i32() << 24) >> 24
+}
+
+@inline
+priv fn gte_lo16(x: u32) -> i32 {
+    gte_s16(x)
+}
+
+@inline
+priv fn gte_hi16(x: u32) -> i32 {
+    gte_s16(x >> 16)
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_lzcr(v: u32) -> u32 {
+    let x = if (v & 0x80000000) != 0 { ~v } else { v }
+    std.u32.leading_zeros(x)
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_irgb_from_ir(g: Gte) -> u32 {
+    let v: u32 = 0
+    let k: u32 = 0
+    while k < 3 {
+        let ir = gte_s16(g.d[(9 + k).to_u64()]) >> 7
+        let c = if ir < 0 { 0 } else if ir > 31 { 31 } else { ir }
+        v |= c.to_u32() << (5 * k)
+        k += 1
+    }
+    v
+}
+
+/// Read a GTE register (0..31 data, 32..63 control).
+@overflow(wrap)
+pub fn gte_read(g: Gte, reg: u32) -> u32 {
+    let r = reg & 63
+    if r < 32 {
+        let i = r & 31
+        if i == 1 || i == 3 || i == 5 || i == 8 || i == 9 || i == 10 || i == 11 {
+            return gte_s16(g.d[i.to_u64()]).to_u32()
+        }
+        if i == 7 || (i >= 16 && i <= 19) {
+            return g.d[i.to_u64()] & 0xffff
+        }
+        if i == 15 {
+            return g.d[14]
+        }
+        if i == 28 || i == 29 {
+            return gte_irgb_from_ir(g)
+        }
+        return g.d[i.to_u64()]
+    }
+    let i = (r - 32) & 31
+    if i == 4 || i == 12 || i == 20 || i == 26 || i == 27 || i == 29 || i == 30 {
+        return gte_s16(g.c[i.to_u64()]).to_u32()
+    }
+    if i == 31 {
+        let stored = g.flag & 0x7ffff000
+        let b31 = if (stored & 0x7f87e000) != 0 { 0x80000000 } else { 0 }
+        return stored | b31
+    }
+    g.c[i.to_u64()]
+}
+
+/// Write a GTE register (0..31 data, 32..63 control).
+@overflow(wrap)
+pub fn gte_write(mut g: Gte, reg: u32, v: u32) {
+    let r = reg & 63
+    if r < 32 {
+        let i = r & 31
+        if i == 1 || i == 3 || i == 5 || i == 7 || i == 8 || i == 9 || i == 10 || i == 11 || (i >= 16 && i <= 19) {
+            g.d[i.to_u64()] = v & 0xffff
+            return
+        }
+        if i == 15 {
+            g.d[12] = g.d[13]
+            g.d[13] = g.d[14]
+            g.d[14] = v
+            return
+        }
+        if i == 28 {
+            let x = v & 0x7fff
+            g.d[9] = (x & 0x1f) << 7
+            g.d[10] = ((x >> 5) & 0x1f) << 7
+            g.d[11] = ((x >> 10) & 0x1f) << 7
+            return
+        }
+        if i == 29 || i == 31 {
+            return
+        }
+        if i == 30 {
+            g.d[30] = v
+            g.d[31] = gte_lzcr(v)
+            return
+        }
+        g.d[i.to_u64()] = v
+        return
+    }
+    let i = (r - 32) & 31
+    if i == 4 || i == 12 || i == 20 || i == 26 || i == 27 || i == 29 || i == 30 {
+        g.c[i.to_u64()] = v & 0xffff
+        return
+    }
+    if i == 31 {
+        g.flag = v & 0x7ffff000
+        return
+    }
+    g.c[i.to_u64()] = v
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_set_flag(mut g: Gte, bit: u32) {
+    g.flag |= 1u32 << bit
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_mac_check(mut g: Gte, acc: i64, idx: u32) {
+    if acc > 0x7FFFFFFFFFF {
+        gte_set_flag(mut g, 30 - idx)
+    } else if acc < -0x80000000000 {
+        gte_set_flag(mut g, 27 - idx)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_acc_step(mut g: Gte, idx: u32, acc: i64, term: i64) -> i64 {
+    let nxt = acc + term
+    let u = (nxt + 0x80000000000).to_u64()
+    if u >= 0x100000000000 {
+        if nxt > 0x7FFFFFFFFFF {
+            gte_set_flag(mut g, 30 - idx)
+            return nxt - 0x100000000000
+        }
+        gte_set_flag(mut g, 27 - idx)
+        return nxt + 0x100000000000
+    }
+    nxt
+}
+
+@inline
+priv fn gte_acc2(mut g: Gte, idx: u32, start: i64, t0: i64, t1: i64) -> i64 {
+    let a = gte_acc_step(mut g, idx, start, t0)
+    gte_acc_step(mut g, idx, a, t1)
+}
+
+@inline
+priv fn gte_acc4(mut g: Gte, idx: u32, start: i64, t0: i64, t1: i64, t2: i64) -> i64 {
+    let a = gte_acc_step(mut g, idx, start, t0)
+    let b = gte_acc_step(mut g, idx, a, t1)
+    gte_acc_step(mut g, idx, b, t2)
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_shift_acc(acc: i64, sf: bool) -> i32 {
+    if sf { (acc >> 12).to_i32() } else { acc.to_i32() }
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_set_ir(mut g: Gte, idx: u32, mac: i32, lm: bool) {
+    let lo: i32 = if lm { 0 } else { -0x8000 }
+    let val = if mac > 0x7fff {
+        gte_set_flag(mut g, 24 - idx)
+        0x7fff
+    } else if mac < lo {
+        gte_set_flag(mut g, 24 - idx)
+        lo
+    } else {
+        mac
+    }
+    g.d[(9 + idx).to_u64()] = (val & 0xffff).to_u32()
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_set_ir_forced(mut g: Gte, idx: u32, mac: i32, lm: bool) {
+    let lo: i32 = if lm { 0 } else { -0x8000 }
+    let val = if mac > 0x7fff { 0x7fff } else if mac < lo { lo } else { mac }
+    g.d[(9 + idx).to_u64()] = (val & 0xffff).to_u32()
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_set_mac_shift(mut g: Gte, idx: u32, acc: i64, sf: bool) -> i32 {
+    gte_mac_check(mut g, acc, idx)
+    let mac = gte_shift_acc(acc, sf)
+    g.d[(25 + idx).to_u64()] = mac.to_u32()
+    mac
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_set_mac0(mut g: Gte, acc: i64) {
+    if acc > 0x7fffffff {
+        gte_set_flag(mut g, 16)
+    } else if acc < -0x80000000 {
+        gte_set_flag(mut g, 15)
+    }
+    g.d[24] = acc.to_i32().to_u32()
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_clamp(mut g: Gte, val: i64, lo: i64, hi: i64, bit: u32) -> i64 {
+    if val < lo {
+        gte_set_flag(mut g, bit)
+        lo
+    } else if val > hi {
+        gte_set_flag(mut g, bit)
+        hi
+    } else {
+        val
+    }
+}
+
+@inline
+priv fn gte_ir(g: Gte, i: u32) -> i32 {
+    gte_s16(g.d[(9 + i).to_u64()])
+}
+
+@inline
+priv fn gte_mac(g: Gte, i: u32) -> i32 {
+    g.d[(25 + i).to_u64()].to_i32()
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_matrix(g: Gte, kind: u32) -> GteMat {
+    if kind == 3 {
+        let r = g.d[6] & 0xff
+        let ir0 = gte_s16(g.d[8])
+        let rt13 = gte_s16(g.c[1])
+        let rt22 = gte_s16(g.c[2])
+        let a = gte_s16(((0 - r.to_i32()) << 4).to_u32())
+        let b = gte_s16((r.to_i32() << 4).to_u32())
+        return GteMat {
+            m11: a, m12: b, m13: ir0,
+            m21: rt13, m22: rt13, m23: rt13,
+            m31: rt22, m32: rt22, m33: rt22,
+        }
+    }
+    let base: u64 = if kind == 0 { 0 } else if kind == 1 { 8 } else { 16 }
+    GteMat {
+        m11: gte_lo16(g.c[base]),
+        m12: gte_hi16(g.c[base]),
+        m13: gte_lo16(g.c[base + 1]),
+        m21: gte_hi16(g.c[base + 1]),
+        m22: gte_lo16(g.c[base + 2]),
+        m23: gte_hi16(g.c[base + 2]),
+        m31: gte_lo16(g.c[base + 3]),
+        m32: gte_hi16(g.c[base + 3]),
+        m33: gte_s16(g.c[base + 4]),
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_vec(g: Gte, vx: u32) -> GteVec {
+    if vx == 0 {
+        return GteVec { x: gte_lo16(g.d[0]), y: gte_hi16(g.d[0]), z: gte_lo16(g.d[1]) }
+    }
+    if vx == 1 {
+        return GteVec { x: gte_lo16(g.d[2]), y: gte_hi16(g.d[2]), z: gte_lo16(g.d[3]) }
+    }
+    if vx == 2 {
+        return GteVec { x: gte_lo16(g.d[4]), y: gte_hi16(g.d[4]), z: gte_lo16(g.d[5]) }
+    }
+    GteVec { x: gte_s16(g.d[9]), y: gte_s16(g.d[10]), z: gte_s16(g.d[11]) }
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_trans(g: Gte, tx: u32) -> GteVec3 {
+    if tx == 0 {
+        return GteVec3 { x: g.c[5].to_i32().to_i64(), y: g.c[6].to_i32().to_i64(), z: g.c[7].to_i32().to_i64() }
+    }
+    if tx == 1 {
+        return GteVec3 { x: g.c[13].to_i32().to_i64(), y: g.c[14].to_i32().to_i64(), z: g.c[15].to_i32().to_i64() }
+    }
+    if tx == 2 {
+        return GteVec3 { x: g.c[21].to_i32().to_i64(), y: g.c[22].to_i32().to_i64(), z: g.c[23].to_i32().to_i64() }
+    }
+    GteVec3 { x: 0, y: 0, z: 0 }
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_prod(a: i32, b: i32) -> i64 {
+    (a * b).to_i64()
+}
+
+@overflow(wrap)
+priv fn gte_mvmva_rows(mut g: Gte, m: GteMat, v: GteVec, tv: GteVec3, sf: bool, lm: bool) {
+    let p00 = gte_prod(m.m11, v.x)
+    let p01 = gte_prod(m.m12, v.y)
+    let p02 = gte_prod(m.m13, v.z)
+    let acc0 = gte_acc4(mut g, 0, tv.x << 12, p00, p01, p02)
+    let mac0 = gte_shift_acc(acc0, sf)
+    g.d[25] = mac0.to_u32()
+    gte_set_ir(mut g, 0, mac0, lm)
+
+    let p10 = gte_prod(m.m21, v.x)
+    let p11 = gte_prod(m.m22, v.y)
+    let p12 = gte_prod(m.m23, v.z)
+    let acc1 = gte_acc4(mut g, 1, tv.y << 12, p10, p11, p12)
+    let mac1 = gte_shift_acc(acc1, sf)
+    g.d[26] = mac1.to_u32()
+    gte_set_ir(mut g, 1, mac1, lm)
+
+    let p20 = gte_prod(m.m31, v.x)
+    let p21 = gte_prod(m.m32, v.y)
+    let p22 = gte_prod(m.m33, v.z)
+    let acc2 = gte_acc4(mut g, 2, tv.z << 12, p20, p21, p22)
+    let mac2 = gte_shift_acc(acc2, sf)
+    g.d[27] = mac2.to_u32()
+    gte_set_ir(mut g, 2, mac2, lm)
+}
+
+@overflow(wrap)
+priv fn gte_cmd_mvmva(mut g: Gte, sf: bool, lm: bool, mx: u32, vx: u32, tx: u32) {
+    let m = gte_matrix(g, mx)
+    let v = gte_vec(g, vx)
+    if tx == 2 {
+        let tv = gte_trans(g, 2)
+        let lo: i32 = if lm { 0 } else { -0x8000 }
+        // MAC1
+        let full0 = gte_acc2(mut g, 0, tv.x << 12, gte_prod(m.m11, v.x), 0)
+        let red0 = gte_prod(m.m12, v.y) + gte_prod(m.m13, v.z)
+        let rmac0 = gte_shift_acc(red0, sf)
+        g.d[25] = rmac0.to_u32()
+        let fv0 = gte_shift_acc(full0, sf)
+        if fv0 > 0x7fff || fv0 < lo { gte_set_flag(mut g, 24) }
+        if rmac0 > 0x7fff || rmac0 < lo { gte_set_flag(mut g, 24) }
+        gte_set_ir_forced(mut g, 0, rmac0, lm)
+        // MAC2
+        let full1 = gte_acc2(mut g, 1, tv.y << 12, gte_prod(m.m21, v.x), 0)
+        let red1 = gte_prod(m.m22, v.y) + gte_prod(m.m23, v.z)
+        let rmac1 = gte_shift_acc(red1, sf)
+        g.d[26] = rmac1.to_u32()
+        let fv1 = gte_shift_acc(full1, sf)
+        if fv1 > 0x7fff || fv1 < lo { gte_set_flag(mut g, 23) }
+        if rmac1 > 0x7fff || rmac1 < lo { gte_set_flag(mut g, 23) }
+        gte_set_ir_forced(mut g, 1, rmac1, lm)
+        // MAC3
+        let full2 = gte_acc2(mut g, 2, tv.z << 12, gte_prod(m.m31, v.x), 0)
+        let red2 = gte_prod(m.m32, v.y) + gte_prod(m.m33, v.z)
+        let rmac2 = gte_shift_acc(red2, sf)
+        g.d[27] = rmac2.to_u32()
+        let fv2 = gte_shift_acc(full2, sf)
+        if fv2 > 0x7fff || fv2 < lo { gte_set_flag(mut g, 22) }
+        if rmac2 > 0x7fff || rmac2 < lo { gte_set_flag(mut g, 22) }
+        gte_set_ir_forced(mut g, 2, rmac2, lm)
+        return
+    }
+    let tv = if tx == 3 { GteVec3 { x: 0, y: 0, z: 0 } } else { gte_trans(g, tx) }
+    gte_mvmva_rows(mut g, m, v, tv, sf, lm)
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_clz16(x: u32) -> u32 {
+    std.u32.leading_zeros(x) - 16
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn gte_rtps_vertex(mut g: Gte, m: GteMat, tr: GteVec3, sf: bool, lm: bool, vx: i32, vy: i32, vz: i32, is_last: bool) {
+    let p00 = gte_prod(m.m11, vx)
+    let p01 = gte_prod(m.m12, vy)
+    let p02 = gte_prod(m.m13, vz)
+    let acc0 = gte_acc4(mut g, 0, tr.x << 12, p00, p01, p02)
+    let mac0 = gte_shift_acc(acc0, sf)
+    g.d[25] = mac0.to_u32()
+
+    let p10 = gte_prod(m.m21, vx)
+    let p11 = gte_prod(m.m22, vy)
+    let p12 = gte_prod(m.m23, vz)
+    let acc1 = gte_acc4(mut g, 1, tr.y << 12, p10, p11, p12)
+    let mac1 = gte_shift_acc(acc1, sf)
+    g.d[26] = mac1.to_u32()
+
+    let p20 = gte_prod(m.m31, vx)
+    let p21 = gte_prod(m.m32, vy)
+    let p22 = gte_prod(m.m33, vz)
+    let acc2 = gte_acc4(mut g, 2, tr.z << 12, p20, p21, p22)
+    let mac2 = gte_shift_acc(acc2, sf)
+    g.d[27] = mac2.to_u32()
+
+    let lo: i32 = if lm { 0 } else { -0x8000 }
+    let ir1 = if mac0 > 0x7fff {
+        gte_set_flag(mut g, 24)
+        0x7fff
+    } else if mac0 < lo {
+        gte_set_flag(mut g, 24)
+        lo
+    } else {
+        mac0
+    }
+    g.d[9] = (ir1 & 0xffff).to_u32()
+    let ir2 = if mac1 > 0x7fff {
+        gte_set_flag(mut g, 23)
+        0x7fff
+    } else if mac1 < lo {
+        gte_set_flag(mut g, 23)
+        lo
+    } else {
+        mac1
+    }
+    g.d[10] = (ir2 & 0xffff).to_u32()
+
+    let checkval = (acc2 >> 12).to_i32()
+    if checkval > 0x7fff || checkval < -0x8000 {
+        gte_set_flag(mut g, 22)
+    }
+    let ir3 = if mac2 > 0x7fff { 0x7fff } else if mac2 < lo { lo } else { mac2 }
+    g.d[11] = (ir3 & 0xffff).to_u32()
+
+    let zval: u32 = 0
+    if checkval < 0 {
+        gte_set_flag(mut g, 18)
+        zval = 0
+    } else if checkval > 0xffff {
+        gte_set_flag(mut g, 18)
+        zval = 0xffff
+    } else {
+        zval = checkval.to_u32()
+    }
+    g.d[16] = g.d[17]
+    g.d[17] = g.d[18]
+    g.d[18] = g.d[19]
+    g.d[19] = zval
+
+    let h = g.c[26] & 0xffff
+    let n: u32 = if h < zval * 2 {
+        let z = std.u32.leading_zeros(zval) - 16
+        let nn = h << z
+        let dd = zval << z
+        let idx = ((dd - 0x7fc0) >> 7).to_u64() & 0x1ff
+        let u = GTE_UNR[idx].to_u32() + 0x101
+        let d1 = ((0x2000080 - dd * u) >> 8) & 0xffffffff
+        let d2 = ((0x80 + d1 * u) >> 8) & 0xffffffff
+        let prod = (nn.to_u64() * d2.to_u64() + 0x8000) >> 16
+        if prod > 0x1ffff { 0x1ffff } else { prod.to_u32() }
+    } else {
+        gte_set_flag(mut g, 17)
+        0x1ffff
+    }
+
+    let ni = n.to_i64()
+    let ofx = g.c[24].to_i32().to_i64()
+    let ofy = g.c[25].to_i32().to_i64()
+    let ax = ni * ir1.to_i64() + ofx
+    if ax > 0x7fffffff {
+        gte_set_flag(mut g, 16)
+    } else if ax < -0x80000000 {
+        gte_set_flag(mut g, 15)
+    }
+    g.d[24] = ax.to_i32().to_u32()
+    let sx: i32 = 0
+    let axs = ax >> 16
+    if axs < -0x400 {
+        gte_set_flag(mut g, 14)
+        sx = -0x400
+    } else if axs > 0x3ff {
+        gte_set_flag(mut g, 14)
+        sx = 0x3ff
+    } else {
+        sx = axs.to_i32()
+    }
+
+    let ay = ni * ir2.to_i64() + ofy
+    if ay > 0x7fffffff {
+        gte_set_flag(mut g, 16)
+    } else if ay < -0x80000000 {
+        gte_set_flag(mut g, 15)
+    }
+    g.d[24] = ay.to_i32().to_u32()
+    let sy: i32 = 0
+    let ays = ay >> 16
+    if ays < -0x400 {
+        gte_set_flag(mut g, 13)
+        sy = -0x400
+    } else if ays > 0x3ff {
+        gte_set_flag(mut g, 13)
+        sy = 0x3ff
+    } else {
+        sy = ays.to_i32()
+    }
+
+    let dqa = gte_s16(g.c[27]).to_i64()
+    let dqb = g.c[28].to_i32().to_i64()
+    let a0 = ni * dqa + dqb
+    if is_last {
+        if a0 > 0x7fffffff {
+            gte_set_flag(mut g, 16)
+        } else if a0 < -0x80000000 {
+            gte_set_flag(mut g, 15)
+        }
+    }
+    g.d[24] = a0.to_i32().to_u32()
+    let ir0v = a0 >> 12
+    let ir0c: i64 = 0
+    if ir0v < 0 {
+        if is_last { gte_set_flag(mut g, 12) }
+        ir0c = 0
+    } else if ir0v > 0x1000 {
+        if is_last { gte_set_flag(mut g, 12) }
+        ir0c = 0x1000
+    } else {
+        ir0c = ir0v
+    }
+    g.d[8] = (ir0c & 0xffff).to_u32()
+
+    let val = ((sy.to_u32() & 0xffff) << 16) | (sx.to_u32() & 0xffff)
+    g.d[12] = g.d[13]
+    g.d[13] = g.d[14]
+    g.d[14] = val
+}
+
+@overflow(wrap)
+priv fn gte_cmd_rtps(mut g: Gte, sf: bool, lm: bool, triple: bool) {
+    let m = gte_matrix(g, 0)
+    let tr = GteVec3 { x: g.c[5].to_i32().to_i64(), y: g.c[6].to_i32().to_i64(), z: g.c[7].to_i32().to_i64() }
+    if triple {
+        let x0 = gte_lo16(g.d[0])
+        let y0 = gte_hi16(g.d[0])
+        let z0 = gte_lo16(g.d[1])
+        let x1 = gte_lo16(g.d[2])
+        let y1 = gte_hi16(g.d[2])
+        let z1 = gte_lo16(g.d[3])
+        let x2 = gte_lo16(g.d[4])
+        let y2 = gte_hi16(g.d[4])
+        let z2 = gte_lo16(g.d[5])
+        gte_rtps_vertex(mut g, m, tr, sf, lm, x0, y0, z0, false)
+        gte_rtps_vertex(mut g, m, tr, sf, lm, x1, y1, z1, false)
+        gte_rtps_vertex(mut g, m, tr, sf, lm, x2, y2, z2, true)
+    } else {
+        gte_rtps_vertex(mut g, m, tr, sf, lm, gte_lo16(g.d[0]), gte_hi16(g.d[0]), gte_lo16(g.d[1]), true)
+    }
+}
+
+@overflow(wrap)
+priv fn gte_cmd_nclip(mut g: Gte) {
+    let s0 = g.d[12]
+    let s1 = g.d[13]
+    let s2 = g.d[14]
+    let x0 = gte_lo16(s0).to_i64()
+    let y0 = gte_hi16(s0).to_i64()
+    let x1 = gte_lo16(s1).to_i64()
+    let y1 = gte_hi16(s1).to_i64()
+    let x2 = gte_lo16(s2).to_i64()
+    let y2 = gte_hi16(s2).to_i64()
+    let acc = x0 * y1 + x1 * y2 + x2 * y0 - x0 * y2 - x1 * y0 - x2 * y1
+    gte_set_mac0(mut g, acc)
+}
+
+@overflow(wrap)
+priv fn gte_cmd_avsz(mut g: Gte, four: bool) {
+    let zsum: i64 = 0
+    let zsf: i64 = 0
+    if four {
+        zsum = ((g.d[16] & 0xffff) + (g.d[17] & 0xffff) + (g.d[18] & 0xffff) + (g.d[19] & 0xffff)).to_i64()
+        zsf = gte_s16(g.c[30]).to_i64()
+    } else {
+        zsum = ((g.d[17] & 0xffff) + (g.d[18] & 0xffff) + (g.d[19] & 0xffff)).to_i64()
+        zsf = gte_s16(g.c[29]).to_i64()
+    }
+    let acc = zsf * zsum
+    gte_set_mac0(mut g, acc)
+    let otz = gte_clamp(mut g, acc >> 12, 0, 0xffff, 18)
+    g.d[7] = (otz.to_u32() & 0xffff)
+}
+
+@overflow(wrap)
+priv fn gte_cmd_op(mut g: Gte, sf: bool, lm: bool) {
+    let m = gte_matrix(g, 0)
+    let ir1 = gte_ir(g, 0).to_i64()
+    let ir2 = gte_ir(g, 1).to_i64()
+    let ir3 = gte_ir(g, 2).to_i64()
+    let d1 = m.m11.to_i64()
+    let d2 = m.m22.to_i64()
+    let d3 = m.m33.to_i64()
+    let a0 = ir3 * d2 - ir2 * d3
+    let mac0 = gte_set_mac_shift(mut g, 0, a0, sf)
+    gte_set_ir(mut g, 0, mac0, lm)
+    let a1 = ir1 * d3 - ir3 * d1
+    let mac1 = gte_set_mac_shift(mut g, 1, a1, sf)
+    gte_set_ir(mut g, 1, mac1, lm)
+    let a2 = ir2 * d1 - ir1 * d2
+    let mac2 = gte_set_mac_shift(mut g, 2, a2, sf)
+    gte_set_ir(mut g, 2, mac2, lm)
+}
+
+@overflow(wrap)
+priv fn gte_cmd_sqr(mut g: Gte, sf: bool, lm: bool) {
+    let ir1 = gte_ir(g, 0).to_i64()
+    let ir2 = gte_ir(g, 1).to_i64()
+    let ir3 = gte_ir(g, 2).to_i64()
+    let mac0 = gte_set_mac_shift(mut g, 0, ir1 * ir1, sf)
+    gte_set_ir(mut g, 0, mac0, lm)
+    let mac1 = gte_set_mac_shift(mut g, 1, ir2 * ir2, sf)
+    gte_set_ir(mut g, 1, mac1, lm)
+    let mac2 = gte_set_mac_shift(mut g, 2, ir3 * ir3, sf)
+    gte_set_ir(mut g, 2, mac2, lm)
+}
+
+@overflow(wrap)
+priv fn gte_color_step_b(mut g: Gte, sf: bool, lm: bool) {
+    let m = gte_matrix(g, 2)
+    let v = GteVec { x: gte_ir(g, 0), y: gte_ir(g, 1), z: gte_ir(g, 2) }
+    let tv = GteVec3 { x: g.c[13].to_i32().to_i64(), y: g.c[14].to_i32().to_i64(), z: g.c[15].to_i32().to_i64() }
+    gte_mvmva_rows(mut g, m, v, tv, sf, lm)
+}
+
+@overflow(wrap)
+priv fn gte_depth_interpolate(mut g: Gte, sf: bool, lm: bool) {
+    let fcx = g.c[21].to_i32().to_i64()
+    let fcy = g.c[22].to_i32().to_i64()
+    let fcz = g.c[23].to_i32().to_i64()
+    let ir0 = gte_s16(g.d[8])
+    let om0 = g.d[25].to_i32()
+    let om1 = g.d[26].to_i32()
+    let om2 = g.d[27].to_i32()
+
+    let a0 = gte_acc2(mut g, 0, fcx << 12, (-om0.to_i64()), 0)
+    let v0 = gte_shift_acc(a0, sf)
+    let d0 = if v0 > 0x7fff { gte_set_flag(mut g, 24); 0x7fff } else if v0 < -0x8000 { gte_set_flag(mut g, 24); -0x8000 } else { v0 }
+    g.d[9] = (d0 & 0xffff).to_u32()
+
+    let a1 = gte_acc2(mut g, 1, fcy << 12, (-om1.to_i64()), 0)
+    let v1 = gte_shift_acc(a1, sf)
+    let d1 = if v1 > 0x7fff { gte_set_flag(mut g, 23); 0x7fff } else if v1 < -0x8000 { gte_set_flag(mut g, 23); -0x8000 } else { v1 }
+    g.d[10] = (d1 & 0xffff).to_u32()
+
+    let a2 = gte_acc2(mut g, 2, fcz << 12, (-om2.to_i64()), 0)
+    let v2 = gte_shift_acc(a2, sf)
+    let d2 = if v2 > 0x7fff { gte_set_flag(mut g, 22); 0x7fff } else if v2 < -0x8000 { gte_set_flag(mut g, 22); -0x8000 } else { v2 }
+    g.d[11] = (d2 & 0xffff).to_u32()
+
+    let i0 = ir0.to_i64()
+    let b0 = gte_acc2(mut g, 0, 0, d0.to_i64() * i0, om0.to_i64())
+    let m0 = gte_shift_acc(b0, sf)
+    g.d[25] = m0.to_u32()
+    gte_set_ir(mut g, 0, m0, lm)
+
+    let b1 = gte_acc2(mut g, 1, 0, d1.to_i64() * i0, om1.to_i64())
+    let m1 = gte_shift_acc(b1, sf)
+    g.d[26] = m1.to_u32()
+    gte_set_ir(mut g, 1, m1, lm)
+
+    let b2 = gte_acc2(mut g, 2, 0, d2.to_i64() * i0, om2.to_i64())
+    let m2 = gte_shift_acc(b2, sf)
+    g.d[27] = m2.to_u32()
+    gte_set_ir(mut g, 2, m2, lm)
+}
+
+@overflow(wrap)
+priv fn gte_color_multiply(mut g: Gte, sf: bool, lm: bool, then_depth: bool) {
+    let rgbc = g.d[6]
+    let r = (rgbc & 0xff).to_i64()
+    let gg = ((rgbc >> 8) & 0xff).to_i64()
+    let b = ((rgbc >> 16) & 0xff).to_i64()
+    let ir1 = gte_ir(g, 0).to_i64()
+    let ir2 = gte_ir(g, 1).to_i64()
+    let ir3 = gte_ir(g, 2).to_i64()
+    let a0 = (r * ir1) << 4
+    gte_mac_check(mut g, a0, 0)
+    g.d[25] = a0.to_i32().to_u32()
+    let a1 = (gg * ir2) << 4
+    gte_mac_check(mut g, a1, 1)
+    g.d[26] = a1.to_i32().to_u32()
+    let a2 = (b * ir3) << 4
+    gte_mac_check(mut g, a2, 2)
+    g.d[27] = a2.to_i32().to_u32()
+    if then_depth {
+        gte_depth_interpolate(mut g, sf, lm)
+        return
+    }
+    let m0 = gte_shift_acc(g.d[25].to_i32().to_i64(), sf)
+    g.d[25] = m0.to_u32()
+    gte_set_ir(mut g, 0, m0, lm)
+    let m1 = gte_shift_acc(g.d[26].to_i32().to_i64(), sf)
+    g.d[26] = m1.to_u32()
+    gte_set_ir(mut g, 1, m1, lm)
+    let m2 = gte_shift_acc(g.d[27].to_i32().to_i64(), sf)
+    g.d[27] = m2.to_u32()
+    gte_set_ir(mut g, 2, m2, lm)
+}
+
+@overflow(wrap)
+priv fn gte_push_fifo(mut g: Gte) {
+    let code = (g.d[6] >> 24) & 0xff
+    let c0 = gte_clamp_color(mut g, (g.d[25].to_i32() >> 4).to_i64(), 21)
+    let c1 = gte_clamp_color(mut g, (g.d[26].to_i32() >> 4).to_i64(), 20)
+    let c2 = gte_clamp_color(mut g, (g.d[27].to_i32() >> 4).to_i64(), 19)
+    let val = (code << 24) | (c2 << 16) | (c1 << 8) | c0
+    g.d[20] = g.d[21]
+    g.d[21] = g.d[22]
+    g.d[22] = val
+}
+
+@overflow(wrap)
+priv fn gte_do_color_based(mut g: Gte, sf: bool, lm: bool, kind: u32) {
+    // kind: 0 ncs, 1 nct, 2 nccs, 3 ncct, 4 ncds, 5 ncdt
+    let count: u32 = if kind == 1 || kind == 3 || kind == 5 { 3 } else { 1 }
+    let k: u32 = 0
+    while k < count {
+        let v = GteVec {
+            x: gte_lo16(g.d[(2 * k).to_u64()]),
+            y: gte_hi16(g.d[(2 * k).to_u64()]),
+            z: gte_lo16(g.d[(2 * k + 1).to_u64()]),
+        }
+        let m = gte_matrix(g, 1)
+        gte_mvmva_rows(mut g, m, v, GteVec3 { x: 0, y: 0, z: 0 }, sf, lm)
+        gte_color_step_b(mut g, sf, lm)
+        if kind == 2 || kind == 3 {
+            gte_color_multiply(mut g, sf, lm, false)
+        } else if kind == 4 || kind == 5 {
+            gte_color_multiply(mut g, sf, lm, true)
+        }
+        gte_push_fifo(mut g)
+        k += 1
+    }
+}
+
+priv fn gte_cmd_cc(mut g: Gte, sf: bool, lm: bool, depth: bool) {
+    gte_color_step_b(mut g, sf, lm)
+    gte_color_multiply(mut g, sf, lm, depth)
+    gte_push_fifo(mut g)
+}
+
+@overflow(wrap)
+priv fn gte_cmd_dpcs(mut g: Gte, sf: bool, lm: bool, triple: bool) {
+    let count: u32 = if triple { 3 } else { 1 }
+    let k: u32 = 0
+    while k < count {
+        let src = if triple { g.d[20] } else { g.d[6] }
+        let r = (src & 0xff).to_i64()
+        let gg = ((src >> 8) & 0xff).to_i64()
+        let b = ((src >> 16) & 0xff).to_i64()
+        g.d[25] = ((r << 16) & 0xffffffff).to_u32()
+        g.d[26] = ((gg << 16) & 0xffffffff).to_u32()
+        g.d[27] = ((b << 16) & 0xffffffff).to_u32()
+        gte_depth_interpolate(mut g, sf, lm)
+        gte_push_fifo(mut g)
+        k += 1
+    }
+}
+
+@overflow(wrap)
+priv fn gte_cmd_intpl(mut g: Gte, sf: bool, lm: bool) {
+    let ir1 = gte_ir(g, 0).to_i64()
+    let ir2 = gte_ir(g, 1).to_i64()
+    let ir3 = gte_ir(g, 2).to_i64()
+    g.d[25] = ((ir1 << 12) & 0xffffffff).to_u32()
+    g.d[26] = ((ir2 << 12) & 0xffffffff).to_u32()
+    g.d[27] = ((ir3 << 12) & 0xffffffff).to_u32()
+    gte_depth_interpolate(mut g, sf, lm)
+    gte_push_fifo(mut g)
+}
+
+@overflow(wrap)
+priv fn gte_cmd_dcpl(mut g: Gte, sf: bool, lm: bool) {
+    let rgbc = g.d[6]
+    let r = (rgbc & 0xff).to_i64()
+    let gg = ((rgbc >> 8) & 0xff).to_i64()
+    let b = ((rgbc >> 16) & 0xff).to_i64()
+    let ir1 = gte_ir(g, 0).to_i64()
+    let ir2 = gte_ir(g, 1).to_i64()
+    let ir3 = gte_ir(g, 2).to_i64()
+    let a0 = (r * ir1) << 4
+    gte_mac_check(mut g, a0, 0)
+    g.d[25] = a0.to_i32().to_u32()
+    let a1 = (gg * ir2) << 4
+    gte_mac_check(mut g, a1, 1)
+    g.d[26] = a1.to_i32().to_u32()
+    let a2 = (b * ir3) << 4
+    gte_mac_check(mut g, a2, 2)
+    g.d[27] = a2.to_i32().to_u32()
+    gte_depth_interpolate(mut g, sf, lm)
+    gte_push_fifo(mut g)
+}
+
+@inline
+@overflow(wrap)
+priv fn gte_clamp_color(mut g: Gte, v: i64, bit: u32) -> u32 {
+    if v < 0 {
+        gte_set_flag(mut g, bit)
+        return 0
+    }
+    if v > 255 {
+        gte_set_flag(mut g, bit)
+        return 255
+    }
+    v.to_u32()
+}
+
+@overflow(wrap)
+priv fn gte_cmd_gpf(mut g: Gte, sf: bool, lm: bool, base: bool) {
+    let ir0 = gte_s16(g.d[8]).to_i64()
+    let ir1 = gte_ir(g, 0).to_i64()
+    let ir2 = gte_ir(g, 1).to_i64()
+    let ir3 = gte_ir(g, 2).to_i64()
+    let om0 = g.d[25].to_i32().to_i64()
+    let om1 = g.d[26].to_i32().to_i64()
+    let om2 = g.d[27].to_i32().to_i64()
+    let s0 = if base { if sf { om0 << 12 } else { om0 } } else { 0 }
+    let s1 = if base { if sf { om1 << 12 } else { om1 } } else { 0 }
+    let s2 = if base { if sf { om2 << 12 } else { om2 } } else { 0 }
+    let a0 = gte_acc2(mut g, 0, s0, ir1 * ir0, 0)
+    let m0 = gte_shift_acc(a0, sf)
+    g.d[25] = m0.to_u32()
+    gte_set_ir(mut g, 0, m0, lm)
+    let a1 = gte_acc2(mut g, 1, s1, ir2 * ir0, 0)
+    let m1 = gte_shift_acc(a1, sf)
+    g.d[26] = m1.to_u32()
+    gte_set_ir(mut g, 1, m1, lm)
+    let a2 = gte_acc2(mut g, 2, s2, ir3 * ir0, 0)
+    let m2 = gte_shift_acc(a2, sf)
+    g.d[27] = m2.to_u32()
+    gte_set_ir(mut g, 2, m2, lm)
+    gte_push_fifo(mut g)
+}
+
+/// Execute a GTE command (low 6 bits are the real opcode).
+@overflow(wrap)
+pub fn gte_op(mut g: Gte, cmd: u32) {
+    let op = cmd & 0x3f
+    let sf = ((cmd >> 19) & 1) != 0
+    let lm = ((cmd >> 10) & 1) != 0
+    let mx = (cmd >> 17) & 3
+    let vx = (cmd >> 15) & 3
+    let tx = (cmd >> 13) & 3
+    g.flag = 0
+    if op == 0x30 {
+        gte_cmd_rtps(mut g, sf, lm, true)
+    } else if op == 0x01 {
+        gte_cmd_rtps(mut g, sf, lm, false)
+    } else if op == 0x06 {
+        gte_cmd_nclip(mut g)
+    } else if op == 0x12 {
+        gte_cmd_mvmva(mut g, sf, lm, mx, vx, tx)
+    } else if op == 0x13 {
+        gte_do_color_based(mut g, sf, lm, 4)
+    } else if op == 0x16 {
+        gte_do_color_based(mut g, sf, lm, 5)
+    } else if op == 0x1b {
+        gte_do_color_based(mut g, sf, lm, 2)
+    } else if op == 0x1c {
+        gte_cmd_cc(mut g, sf, lm, false)
+    } else if op == 0x1e {
+        gte_do_color_based(mut g, sf, lm, 0)
+    } else if op == 0x20 {
+        gte_do_color_based(mut g, sf, lm, 1)
+    } else if op == 0x3f {
+        gte_do_color_based(mut g, sf, lm, 3)
+    } else if op == 0x14 {
+        gte_cmd_cc(mut g, sf, lm, true)
+    } else if op == 0x0c {
+        gte_cmd_op(mut g, sf, lm)
+    } else if op == 0x28 {
+        gte_cmd_sqr(mut g, sf, lm)
+    } else if op == 0x10 {
+        gte_cmd_dpcs(mut g, sf, lm, false)
+    } else if op == 0x2a {
+        gte_cmd_dpcs(mut g, sf, lm, true)
+    } else if op == 0x11 {
+        gte_cmd_intpl(mut g, sf, lm)
+    } else if op == 0x29 {
+        gte_cmd_dcpl(mut g, sf, lm)
+    } else if op == 0x2d {
+        gte_cmd_avsz(mut g, false)
+    } else if op == 0x2e {
+        gte_cmd_avsz(mut g, true)
+    } else if op == 0x3d {
+        gte_cmd_gpf(mut g, sf, lm, false)
+    } else if op == 0x3e {
+        gte_cmd_gpf(mut g, sf, lm, true)
+    }
+}
+
+/// Cycles taken by a GTE command (0 for unknown).
+pub fn gte_cycles(cmd: u32) -> i32 {
+    let op = cmd & 0x3f
+    if op == 0x01 { 15 }
+    else if op == 0x06 { 8 }
+    else if op == 0x0c { 6 }
+    else if op == 0x10 { 8 }
+    else if op == 0x11 { 8 }
+    else if op == 0x12 { 8 }
+    else if op == 0x13 { 19 }
+    else if op == 0x14 { 13 }
+    else if op == 0x16 { 44 }
+    else if op == 0x1b { 17 }
+    else if op == 0x1c { 11 }
+    else if op == 0x1e { 14 }
+    else if op == 0x20 { 30 }
+    else if op == 0x28 { 5 }
+    else if op == 0x29 { 8 }
+    else if op == 0x2a { 17 }
+    else if op == 0x2d { 5 }
+    else if op == 0x2e { 6 }
+    else if op == 0x30 { 23 }
+    else if op == 0x3d { 5 }
+    else if op == 0x3e { 5 }
+    else if op == 0x3f { 39 }
+    else { 0 }
+}

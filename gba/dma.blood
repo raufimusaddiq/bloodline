@@ -1,0 +1,200 @@
+namespace gba
+
+@derive(Copy)
+pub struct DmaChannel {
+    sad: u32
+    dad: u32
+    cnt_l: u16
+    cnt_h: u16
+    cur_sad: u32
+    cur_dad: u32
+    cur_count: u32
+}
+
+pub struct Dma {
+    ch: [DmaChannel; 4]
+}
+
+pub fn Dma.new() -> Dma {
+    let z = DmaChannel { sad: 0, dad: 0, cnt_l: 0, cnt_h: 0, cur_sad: 0, cur_dad: 0, cur_count: 0 }
+    Dma { ch: [z, z, z, z] }
+}
+
+priv fn dma_src_mask(ch: u32) -> u32 {
+    if ch == 0 { 0x07FFFFFF } else { 0x0FFFFFFF }
+}
+
+priv fn dma_dst_mask(ch: u32) -> u32 {
+    if ch == 3 { 0x0FFFFFFF } else { 0x07FFFFFF }
+}
+
+priv fn dma_cnt_mask(ch: u32) -> u16 {
+    if ch == 3 { 0xFFFF } else { 0x3FFF }
+}
+
+priv fn dma_cnt_h_mask(ch: u32) -> u16 {
+    if ch == 3 { 0xFFE0 } else { 0xF7E0 }
+}
+
+priv fn dma_initial_count(ch: u32, cnt_l: u16) -> u32 {
+    let raw = (cnt_l & dma_cnt_mask(ch)).to_u32()
+    if raw == 0 { if ch == 3 { 65536 } else { 16384 } } else { raw }
+}
+
+priv fn dma_addr_part(addr: u32) -> (u32, u32) {
+    let rel = (addr & 0xFFF) - 0xB0
+    let ch: u32 = if rel < 12 { 0 } else if rel < 24 { 1 } else if rel < 36 { 2 } else { 3 }
+    (ch, rel - ch * 12)
+}
+
+pub fn dma_read(d: Dma, addr: u32) -> u16 {
+    let off = addr & 0xFFF
+    if off < 0xB0 || off > 0xDE { return 0 }
+    let (ch, r) = dma_addr_part(addr)
+    let c = d.ch[ch.to_u64()]
+    if r == 0 { (c.sad & 0xFFFF).to_u16() }
+    else if r == 2 { ((c.sad >> 16) & 0xFFFF).to_u16() }
+    else if r == 4 { (c.dad & 0xFFFF).to_u16() }
+    else if r == 6 { ((c.dad >> 16) & 0xFFFF).to_u16() }
+    else if r == 8 { c.cnt_l & dma_cnt_mask(ch) }
+    else if r == 10 { c.cnt_h & dma_cnt_h_mask(ch) }
+    else { 0 }
+}
+
+pub fn dma_write16(mut d: Dma, addr: u32, v: u16) {
+    let off = addr & 0xFFE
+    if off < 0xB0 || off > 0xDE { return }
+    let (ch, r) = dma_addr_part(off)
+    let idx = ch.to_u64()
+    let c = d.ch[idx]
+    if r == 0 {
+        c.sad = ((c.sad & 0xFFFF0000) | v.to_u32()) & dma_src_mask(ch)
+    } else if r == 2 {
+        c.sad = ((c.sad & 0xFFFF) | (v.to_u32() << 16)) & dma_src_mask(ch)
+    } else if r == 4 {
+        c.dad = ((c.dad & 0xFFFF0000) | v.to_u32()) & dma_dst_mask(ch)
+    } else if r == 6 {
+        c.dad = ((c.dad & 0xFFFF) | (v.to_u32() << 16)) & dma_dst_mask(ch)
+    } else if r == 8 {
+        c.cnt_l = v & dma_cnt_mask(ch)
+    } else if r == 10 {
+        let old = c.cnt_h
+        let nv = v & dma_cnt_h_mask(ch)
+        c.cnt_h = nv
+        let was_on = (old & 0x8000) != 0
+        let is_on = (nv & 0x8000) != 0
+        if !was_on && is_on {
+            c.cur_sad = c.sad & dma_src_mask(ch)
+            c.cur_dad = c.dad & dma_dst_mask(ch)
+            c.cur_count = dma_initial_count(ch, c.cnt_l)
+        }
+        d.ch[idx] = c
+        return
+    }
+    d.ch[idx] = c
+}
+
+pub fn dma_write32(mut d: Dma, addr: u32, v: u32) {
+    dma_write16(mut d, addr, (v & 0xFFFF).to_u16())
+    dma_write16(mut d, addr + 2, (v >> 16).to_u16())
+}
+
+pub fn dma_pending(d: Dma, timing: u32) -> u32 {
+    let t = timing & 3
+    let bits: u32 = 0
+    for i in 0..4 {
+        let ch = i.to_u32()
+        let c = d.ch[i]
+        if (c.cnt_h & 0x8000) != 0 && ((c.cnt_h >> 12) & 3) == t {
+            if t != 3 || ch != 0 {
+                let flag: u32 = 1
+                bits |= flag << ch
+            }
+        }
+    }
+    bits
+}
+
+/// Run channel `ch` to the end of its transfer.
+@overflow(wrap)
+pub fn dma_exec(mut m: Machine, ch_in: u32) {
+    let ch = ch_in & 3
+    let idx = ch.to_u64()
+    let c = m.dma.ch[idx]
+    let ctrl = c.cnt_h
+    if (ctrl & 0x8000) == 0 { return }
+    let timing = (ctrl >> 12) & 3
+    let repeat = (ctrl & 0x0200) != 0
+    let fifo_mode = (ch == 1 || ch == 2) && timing == 3
+    let unit32 = (ctrl & 0x0400) != 0 || fifo_mode
+    let dst_mode = (ctrl >> 5) & 3
+    let src_mode = (ctrl >> 7) & 3
+    let smask = dma_src_mask(ch)
+    let dmask = dma_dst_mask(ch)
+    let step: u32 = if unit32 { 4 } else { 2 }
+    let sad = c.cur_sad & ~(step - 1)
+    let dad = c.cur_dad & ~(step - 1)
+    let units: u32 = if fifo_mode { 4 } else if c.cur_count == 0 { dma_initial_count(ch, c.cnt_l) } else { c.cur_count }
+    // Cartridge ROM can only be read upwards.
+    let in_rom: bool = (sad >> 24) >= 8 && (sad >> 24) <= 13
+    let sstep: u32 = if in_rom || src_mode == 0 || src_mode == 3 { step } else if src_mode == 1 { 0 - step } else { 0 }
+    let dstep: u32 = if fifo_mode || dst_mode == 2 { 0 } else if dst_mode == 1 { 0 - step } else { step }
+    let srow: u64 = ((sad >> 24) & 0xF).to_u64()
+    let drow: u64 = ((dad >> 24) & 0xF).to_u64()
+    let each: u32 = if unit32 { m.cyc_word_s[srow] + m.cyc_word_s[drow] } else { m.cyc_small_s[srow] + m.cyc_small_s[drow] }
+    if !unit32 && (dad >> 24) == 0x0D && dma_eeprom_cart(m, units) {
+        // A serial transfer to the EEPROM: one bit per halfword.
+        let n: u32 = if units > 96 { 96 } else { units }
+        for i in 0..n { m.eeprom_bits[i.to_u64()] = bus_read16(m, sad + i * sstep) }
+        cart_eeprom_write(mut m.cart, m.eeprom_bits.view_of()[0..n.to_u64()])
+        sad += units * sstep
+        dad += units * dstep
+    } else if !unit32 && bus_is_eeprom(m, sad) {
+        let n: u32 = if units > 96 { 96 } else { units }
+        cart_eeprom_read(mut m.cart, mut m.eeprom_bits.items.slice_mut(0, n.to_u64()))
+        for i in 0..n { bus_write16(mut m, dad + i * dstep, m.eeprom_bits[i.to_u64()]) }
+        sad += units * sstep
+        dad += units * dstep
+    } else {
+        for _ in 0..units {
+            let s: u32 = sad & smask
+            if s >= 0x02000000 {
+                if unit32 {
+                    m.dma_latch = bus_read32(m, s)
+                } else {
+                    let h: u32 = bus_read16(m, s).to_u32()
+                    m.dma_latch = h | (h << 16)
+                }
+            }
+            let to: u32 = dad & dmask
+            if unit32 {
+                bus_write32(mut m, to, m.dma_latch)
+            } else {
+                bus_write16(mut m, to, (m.dma_latch >> ((to & 2) * 8)).to_u16())
+            }
+            sad += sstep
+            dad += dstep
+        }
+    }
+    m.cycles += 2 + units.to_u64() * each.to_u64()
+    c.cur_sad = sad & smask
+    c.cur_dad = dad & dmask
+    c.cur_count = 0
+    if repeat && timing != 0 {
+        if dst_mode == 3 { c.cur_dad = c.dad & dmask }
+    } else {
+        c.cnt_h = ctrl & 0x7FFF
+    }
+    // A register write from inside the transfer wins over the state saved here.
+    if m.dma.ch[idx].cnt_h == ctrl { m.dma.ch[idx] = c }
+    if (ctrl & 0x4000) != 0 {
+        let bit: u16 = 0x0100 << ch.to_u16()
+        bus_raise(mut m, bit)
+    }
+}
+
+priv fn dma_eeprom_cart(m: Machine, units: u32) -> bool {
+    if bus_is_eeprom(m, 0x0DFFFF00) { return true }
+    m.cart.kind == CART_SAVE_NONE && m.rom_len <= 0x1000000
+        && (units == 9 || units == 17 || units == 73 || units == 81)
+}

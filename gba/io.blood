@@ -1,0 +1,180 @@
+namespace gba
+
+// I/O registers, 0x04000000. `m.io[offset / 2]` holds what was written for the plain ones.
+
+priv fn io_timer_now(m: Machine, off: u32) -> u16 {
+    let t: Timers = m.timers
+    let _bits = tim_tick(mut t, (m.cycles - m.tim_at).to_i32())
+    tim_read(t, off)
+}
+
+@overflow(wrap)
+pub fn bus_io_read16(m: Machine, addr: u32) -> u16 {
+    let off: u32 = addr & 0xFFFFFF
+    if off >= 0x400 {
+        return 0
+    }
+    let v: u16 = m.io[(off >> 1).to_u64()]
+    if off < 0x60 {
+        if off == 0x04 {
+            let line: u32 = m.line
+            let s: u16 = v & 0xFF38
+            let flags: u16 = (if line >= 160 && line < 227 { 1 } else { 0 })
+                | (if m.in_hblank { 2 } else { 0 })
+                | (if line == (v >> 8).to_u32() { 4 } else { 0 })
+            return s | flags
+        }
+        if off == 0x06 { return m.line.to_u16() }
+        if off == 0x00 || off == 0x02 { return v }
+        if off == 0x08 || off == 0x0A { return v & 0xDFFF }
+        if off == 0x0C || off == 0x0E { return v }
+        if off == 0x48 || off == 0x4A { return v & 0x3F3F }
+        if off == 0x50 { return v & 0x3FFF }
+        if off == 0x52 { return v & 0x1F1F }
+        return 0
+    }
+    if off < 0xA8 { return apu_read(m.apu, off) }
+    if off >= 0xB0 && off < 0xE0 {
+        let r: u32 = (off - 0xB0) % 12
+        return if r == 10 { dma_read(m.dma, off) } else { 0 }
+    }
+    if off >= 0x100 && off < 0x110 {
+        return if (off & 2) == 0 { io_timer_now(m, off) } else { tim_read(m.timers, off) }
+    }
+    if off == 0x130 { return (~m.keys & 0x3FF).to_u16() }
+    if off >= 0xA8 && off < 0x120 { return 0 }
+    if off >= 0x400 - 4 { return 0 }
+    v
+}
+
+pub fn bus_update_irq(mut m: Machine) {
+    let hit: bool = (m.io[0x100] & m.io[0x101] & 0x3FFF) != 0
+    m.irq_pending = hit && (m.io[0x104] & 1) != 0
+    if hit { m.next_event = 0 }
+}
+
+pub fn bus_raise(mut m: Machine, bits: u16) {
+    m.io[0x101] |= bits
+    bus_update_irq(mut m)
+}
+
+pub fn bus_check_keys(mut m: Machine) {
+    let c: u16 = m.io[0x99]
+    if (c & 0x4000) == 0 { return }
+    let sel: u32 = (c & 0x3FF).to_u32()
+    let hit: bool = if (c & 0x8000) != 0 { sel != 0 && (m.keys & sel) == sel } else { (m.keys & sel) != 0 }
+    if hit { bus_raise(mut m, 0x1000) }
+}
+
+@overflow(wrap)
+priv fn io_dma_write(mut m: Machine, off: u32, v: u16) {
+    let ch: u32 = (off - 0xB0) / 12
+    let was: bool = (dma_read(m.dma, 0xBA + ch * 12) & 0x8000) != 0
+    dma_write16(mut m.dma, off, v)
+    if (off - 0xB0) % 12 == 10 {
+        let now: u16 = dma_read(m.dma, off)
+        if (now & 0x8000) == 0 {
+            m.dma_due &= ~(1u32 << ch)
+        } else if !was && ((now >> 12) & 3) == 0 {
+            m.dma_due |= 1u32 << ch
+            m.next_event = 0
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn bus_io_write16(mut m: Machine, off: u32, v: u16) {
+    if off >= 0x400 { return }
+    let i: u64 = (off >> 1).to_u64()
+    if off < 0x60 {
+        if off == 0x06 { return }
+        m.io[i] = v
+        if off >= 0x28 && off < 0x40 && (off & 0xF) >= 8 {
+            let which: u32 = (if off >= 0x30 { 2 } else { 0 }) + (if (off & 7) >= 4 { 1 } else { 0 })
+            let base: u64 = ((off & 0xFFFFFFFC) >> 1).to_u64()
+            ppu_ref_write(mut m.ppu, which, m.io[base].to_u32() | (m.io[base + 1].to_u32() << 16))
+        }
+        return
+    }
+    if off < 0xA8 {
+        sys_sync_apu(mut m)
+        apu_write16(mut m.apu, off, v)
+        // The timer that feeds the sound FIFOs may have changed.
+        m.next_event = 0
+        return
+    }
+    if off >= 0xB0 && off < 0xE0 {
+        io_dma_write(mut m, off, v)
+        return
+    }
+    if off >= 0x100 && off < 0x110 {
+        sys_sync_timers(mut m)
+        tim_write16(mut m.timers, off, v)
+        m.next_event = 0
+        return
+    }
+    if off == 0x200 || off == 0x208 {
+        m.io[i] = v
+        bus_update_irq(mut m)
+    } else if off == 0x202 {
+        m.io[i] &= ~v
+        bus_update_irq(mut m)
+    } else if off == 0x204 {
+        m.io[i] = v & 0x5FFF
+        bus_wait_update(mut m)
+    } else if off == 0x130 {
+        return
+    } else if off == 0x132 {
+        m.io[i] = v
+        bus_check_keys(mut m)
+    } else if off == 0x128 {
+        // No link cable: a transfer on our own clock ends at once with all ones.
+        m.io[i] = v
+        if (v & 0x0081) == 0x0081 && (m.io[0x9A] & 0x8000) == 0 {
+            m.io[i] = v & 0xFF7F
+            m.io[0x90] = 0xFFFF
+            m.io[0x91] = 0xFFFF
+            m.io[0x95] = 0xFFFF
+            if (v & 0x4000) != 0 { bus_raise(mut m, 0x0080) }
+        }
+    } else if off == 0x300 {
+        m.io[i] = v & 1
+        // HALTCNT is the high byte.
+        m.halted = true
+        m.next_event = 0
+    } else {
+        m.io[i] = v
+    }
+}
+
+@overflow(wrap)
+pub fn bus_io_write8(mut m: Machine, addr: u32, v: u8) {
+    let off: u32 = addr & 0xFFFFFF
+    if off >= 0x400 { return }
+    let even: u32 = off & 0xFFFFFFFE
+    let high: bool = (off & 1) != 0
+    let part: u16 = if high { v.to_u16() << 8 } else { v.to_u16() }
+    let mask: u16 = if high { 0x00FF } else { 0xFF00 }
+    if off >= 0x60 && off < 0xA8 {
+        sys_sync_apu(mut m)
+        apu_write8(mut m.apu, off, v)
+        m.next_event = 0
+    } else if even == 0x202 {
+        bus_io_write16(mut m, even, part)
+    } else if off == 0x301 {
+        m.halted = true
+        m.next_event = 0
+    } else if off == 0x300 {
+        m.io[0x180] = (v & 1).to_u16()
+    } else if off >= 0xB0 && off < 0xE0 {
+        let old: u16 = dma_read(m.dma, even)
+        bus_io_write16(mut m, even, (old & mask) | part)
+    } else if off >= 0x100 && off < 0x110 {
+        let n: u64 = ((off - 0x100) >> 2).to_u64()
+        let old: u16 = if (off & 2) == 0 { m.timers.reload[n] } else { m.timers.control[n] }
+        bus_io_write16(mut m, even, (old & mask) | part)
+    } else {
+        let old: u16 = m.io[(off >> 1).to_u64()]
+        bus_io_write16(mut m, even, (old & mask) | part)
+    }
+}

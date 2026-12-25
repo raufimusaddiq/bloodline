@@ -1,0 +1,5 @@
+Package {
+    name: "gba"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["core_*"] }
+}

@@ -1,0 +1,94 @@
+namespace menu
+
+pub const S_MOVE: u64 = 0
+pub const S_SELECT: u64 = 1
+pub const S_BACK: u64 = 2
+pub const S_DROP: u64 = 3
+pub const S_ALERT: u64 = 4
+const NO_SOUND: u64 = 5
+pub const SOUND_MAX_FRAMES: u64 = 28800
+
+const CLIP_FRAMES: [u64; 5] = [2160, 11520, 8160, 28800, 15360]
+const CLIP_STARTS: [u64; 5] = [0, 2160, 13680, 21840, 50640]
+
+/// The short clips, synthesised once, and the one waiting for the host.
+pub struct Sounds {
+    data: Vec<f32>
+    pending: u64 = 5
+}
+
+priv struct Voice {
+    /// Start and end pitch in Hz.
+    from: f32
+    to: f32
+    level: f32
+    noise: f32
+    /// Envelope left at the end of the voice's span, as an exponent.
+    fall: f32
+    start: u64
+    len: u64
+}
+
+priv fn add_voice(mut data: Vec<f32>, clip: u64, v: Voice) {
+    let total = CLIP_FRAMES[clip]
+    let base = CLIP_STARTS[clip]
+    let phase: f32 = 0.0
+    let low: f32 = 0.0
+    let seed: u32 = 0x1234567 + clip.to_u32() * 977 + v.start.to_u32()
+    for i in 0..v.len {
+        let at = v.start + i
+        if at >= total { return }
+        let k = i.to_f32() / v.len.to_f32()
+        let hz = v.from + (v.to - v.from) * k
+        phase += hz / 48000.0
+        if phase >= 1.0 { phase -= 1.0 }
+        seed = step_seed(seed)
+        let white = (seed >> 16).to_f32() / 32768.0 - 1.0
+        low += (white - low) * 0.18
+        let env = std.f32.exp(-v.fall * k) * std.f32.min(i.to_f32() / 96.0, 1.0) * std.f32.min((v.len - i).to_f32() / 240.0, 1.0)
+        let tone = std.f32.sin(phase * 6.2831853)
+        let y = (tone * (1.0 - v.noise) + low * 2.2 * v.noise) * env * v.level
+        data[(base + at) * 2] += y
+        data[(base + at) * 2 + 1] += y
+    }
+}
+
+@overflow(wrap)
+priv fn step_seed(s: u32) -> u32 { s * 1664525 + 1013904223 }
+
+pub fn Sounds.new() -> Sounds {
+    let data: Vec<f32> = Vec.filled(132000, 0.0)
+    add_voice(mut data, S_MOVE, Voice { from: 320.0, to: 190.0, level: 0.22, noise: 0.45, fall: 6.0, start: 0, len: 2160 })
+    // A stone set down, then a wet note.
+    add_voice(mut data, S_SELECT, Voice { from: 140.0, to: 55.0, level: 0.55, noise: 0.25, fall: 5.0, start: 0, len: 7000 })
+    add_voice(mut data, S_SELECT, Voice { from: 520.0, to: 880.0, level: 0.18, noise: 0.0, fall: 4.0, start: 3600, len: 5200 })
+    add_voice(mut data, S_BACK, Voice { from: 420.0, to: 130.0, level: 0.3, noise: 0.15, fall: 4.0, start: 0, len: 8160 })
+    // The tray takes the game, the lid shuts, something splashes.
+    add_voice(mut data, S_DROP, Voice { from: 110.0, to: 38.0, level: 0.7, noise: 0.3, fall: 5.0, start: 0, len: 14000 })
+    add_voice(mut data, S_DROP, Voice { from: 900.0, to: 250.0, level: 0.3, noise: 0.85, fall: 6.0, start: 2200, len: 9000 })
+    add_voice(mut data, S_DROP, Voice { from: 70.0, to: 45.0, level: 0.6, noise: 0.2, fall: 6.0, start: 11500, len: 9000 })
+    add_voice(mut data, S_DROP, Voice { from: 300.0, to: 620.0, level: 0.12, noise: 0.0, fall: 3.0, start: 16000, len: 12800 })
+    add_voice(mut data, S_ALERT, Voice { from: 196.0, to: 190.0, level: 0.35, noise: 0.05, fall: 4.0, start: 0, len: 15360 })
+    add_voice(mut data, S_ALERT, Voice { from: 233.0, to: 228.0, level: 0.25, noise: 0.0, fall: 4.0, start: 4800, len: 10560 })
+    Sounds { data }
+}
+
+pub fn State.play(mut s: State, clip: u64) {
+    if (s.flags & F_SOUND) == 0 { return }
+    // A focus tick never replaces a louder cue still waiting.
+    if clip == S_MOVE && s.sounds.pending != NO_SOUND { return }
+    s.sounds.pending = clip
+}
+
+/// Copies the waiting clip as interleaved stereo and answers its length in frames.
+pub fn take_sound(mut s: State, mut out: [f32]) -> u64 {
+    let clip = s.sounds.pending
+    if clip >= NO_SOUND { return 0 }
+    let frames = CLIP_FRAMES[clip]
+    if out.len() < frames * 2 { return 0 }
+    s.sounds.pending = NO_SOUND
+    if (s.flags & F_SOUND) == 0 { return 0 }
+    let base = CLIP_STARTS[clip] * 2
+    for i in 0..(frames * 2) { out[i] = std.f32.clamp(s.sounds.data[base + i], -1.0, 1.0) }
+    frames
+}

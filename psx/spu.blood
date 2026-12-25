@@ -1,0 +1,711 @@
+namespace psx
+
+// PlayStation SPU: 24 voices, ADPCM, ADSR, reverb, capture, FIFO/DMA.
+const spu_ADPCM_C1: [i32; 5] = [0, 60, 115, 98, 122]
+const spu_ADPCM_C2: [i32; 5] = [0, 0, -52, -55, -60]
+const spu_GAUSS: [i32; 512] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 24, 25, 27, 28, 30, 32, 33, 35, 37, 39, 41, 44, 46, 48, 51, 53, 56, 58, 61, 64, 67, 70, 73, 77, 80, 84, 87, 91, 95, 99, 103, 107, 111, 116, 120, 125, 130, 135, 140, 145, 150, 156, 161, 167, 173, 179, 186, 192, 199, 205, 212, 219, 227, 234, 242, 250, 257, 266, 274, 283, 291, 300, 309, 319, 328, 338, 348, 358, 369, 379, 390, 401, 412, 424, 436, 448, 460, 473, 485, 498, 512, 525, 539, 553, 567, 582, 597, 612, 627, 643, 659, 675, 692, 708, 726, 743, 761, 779, 797, 816, 835, 854, 874, 894, 914, 935, 956, 977, 999, 1020, 1043, 1066, 1089, 1112, 1136, 1160, 1184, 1209, 1234, 1260, 1286, 1312, 1339, 1366, 1394, 1422, 1450, 1479, 1508, 1537, 1567, 1598, 1628, 1660, 1691, 1723, 1756, 1789, 1822, 1856, 1890, 1924, 1959, 1995, 2031, 2067, 2104, 2141, 2179, 2217, 2256, 2295, 2334, 2374, 2415, 2456, 2497, 2539, 2582, 2624, 2668, 2712, 2756, 2801, 2846, 2892, 2938, 2985, 3032, 3079, 3128, 3176, 3225, 3275, 3325, 3376, 3427, 3479, 3531, 3584, 3637, 3691, 3745, 3799, 3855, 3910, 3967, 4023, 4081, 4138, 4197, 4255, 4315, 4374, 4435, 4495, 4557, 4619, 4681, 4744, 4807, 4871, 4935, 5000, 5065, 5131, 5197, 5264, 5332, 5399, 5468, 5536, 5606, 5676, 5746, 5817, 5888, 5959, 6032, 6104, 6177, 6251, 6325, 6400, 6475, 6550, 6626, 6702, 6779, 6856, 6934, 7012, 7091, 7170, 7249, 7329, 7409, 7490, 7571, 7653, 7735, 7817, 7900, 7983, 8066, 8150, 8234, 8319, 8404, 8489, 8575, 8661, 8748, 8834, 8922, 9009, 9097, 9185, 9273, 9362, 9451, 9541, 9630, 9720, 9811, 9901, 9992, 10083, 10174, 10266, 10358, 10450, 10542, 10635, 10727, 10820, 10913, 11007, 11100, 11194, 11288, 11382, 11476, 11571, 11665, 11760, 11855, 11950, 12045, 12140, 12236, 12331, 12427, 12522, 12618, 12714, 12809, 12905, 13001, 13097, 13193, 13289, 13385, 13481, 13577, 13673, 13769, 13865, 13961, 14056, 14152, 14248, 14343, 14439, 14534, 14630, 14725, 14820, 14915, 15010, 15104, 15199, 15293, 15387, 15481, 15575, 15669, 15762, 15855, 15948, 16041, 16133, 16226, 16317, 16409, 16500, 16592, 16682, 16773, 16863, 16953, 17042, 17131, 17220, 17308, 17396, 17484, 17571, 17658, 17744, 17830, 17916, 18001, 18086, 18170, 18254, 18337, 18420, 18502, 18584, 18665, 18746, 18826, 18905, 18985, 19063, 19141, 19219, 19295, 19372, 19447, 19522, 19597, 19671, 19744, 19816, 19888, 19959, 20030, 20100, 20169, 20238, 20306, 20373, 20439, 20505, 20570, 20634, 20698, 20760, 20822, 20884, 20944, 21004, 21063, 21121, 21178, 21235, 21290, 21345, 21399, 21452, 21505, 21556, 21607, 21657, 21706, 21754, 21801, 21848, 21893, 21938, 21982, 22025, 22066, 22107, 22148, 22187, 22225, 22262, 22299, 22334, 22369, 22402, 22435, 22467, 22498, 22527, 22556, 22584, 22611, 22637, 22662, 22686, 22709, 22731, 22752, 22772, 22791, 22809, 22826, 22842, 22857, 22872, 22885, 22897, 22908, 22918, 22927, 22935, 22942, 22948, 22953, 22957, 22960, 22962, 22963]
+
+priv struct SpuVoice {
+    phase: u8
+    env: i32
+    env_counter: u32
+    pitch_counter: u32
+    cur_l: i32
+    cur_r: i32
+    vol_counter_l: u32
+    vol_counter_r: u32
+    addr: u32
+    repeat: u32
+    shift: u32
+    filter: u32
+    flags: u32
+    nib: u32
+    p1: i32
+    p2: i32
+    h0: i32
+    h1: i32
+    h2: i32
+    h3: i32
+    active: bool
+}
+
+pub struct Spu {
+    priv ram: Vec<u16>
+    priv regs: Vec<u16>
+    priv voices: Vec<SpuVoice>
+    priv fifo: [u16; 32]
+    priv fifo_len: u32
+    priv xfer_addr: u32
+    priv endx: u32
+    priv irq_pending: bool
+    priv capture_pos: u32
+    priv rev_phase: u32
+    priv reverb_cur: u32
+    priv rev_out_l: i32
+    priv rev_out_r: i32
+    priv noise_level: u16
+    priv noise_timer: i32
+    priv mvol_cur_l: i32
+    priv mvol_cur_r: i32
+}
+
+pub fn Spu.new() -> Spu {
+    let ram: Vec<u16> = Vec.filled(262144, 0)
+    let regs: Vec<u16> = Vec.filled(512, 0)
+    let voices = Vec.with_capacity<SpuVoice>(24)
+    for _ in 0..24 {
+        voices.push(SpuVoice {
+            phase: 0, env: 0, env_counter: 0, pitch_counter: 0,
+            cur_l: 0, cur_r: 0, vol_counter_l: 0, vol_counter_r: 0,
+            addr: 0, repeat: 0, shift: 0, filter: 0, flags: 0, nib: 28,
+            p1: 0, p2: 0, h0: 0, h1: 0, h2: 0, h3: 0, active: false
+        })
+    }
+    Spu {
+        ram, regs, voices,
+        fifo: [0; 32], fifo_len: 0, xfer_addr: 0,
+        endx: 0, irq_pending: false, capture_pos: 0,
+        rev_phase: 0, reverb_cur: 0, rev_out_l: 0, rev_out_r: 0,
+        noise_level: 0, noise_timer: 0,
+        mvol_cur_l: 0, mvol_cur_r: 0
+    }
+}
+
+@inline
+priv fn spu_s16(v: u16) -> i32 {
+    v.to_i16().to_i32()
+}
+
+@inline
+priv fn spu_clamp16(v: i32) -> i32 {
+    if v > 32767 { return 32767 }
+    if v < -32768 { return -32768 }
+    v
+}
+
+@overflow(wrap)
+@inline
+priv fn spu_mul(a: i32, b: i32) -> i32 { (a * b) >> 15 }
+
+@inline
+priv fn spu_ram_get(s: Spu, byte_addr: u32) -> i32 {
+    let a = byte_addr & 0x7fffe
+    s.ram[(a >> 1).to_u64()].to_i16().to_i32()
+}
+
+@inline
+priv fn spu_ram_set(mut s: Spu, byte_addr: u32, val: i32) {
+    let a = byte_addr & 0x7fffe
+    s.ram[(a >> 1).to_u64()] = val.to_i16().to_u16()
+}
+
+@inline
+priv fn spu_check_irq(mut s: Spu, byte_addr: u32) {
+    let attr = s.regs[0xD5]
+    if (attr & 0x8040) == 0x8040 {
+        if ((byte_addr & 0x7ffff) >> 3) == s.regs[0xD2].to_u32() {
+            s.irq_pending = true
+        }
+    }
+}
+
+@inline
+priv fn spu_cap_write(mut s: Spu, byte_addr: u32, val: i32) {
+    spu_ram_set(mut s, byte_addr, val)
+    if (s.regs[0xD6] & 0x0c) != 0 {
+        spu_check_irq(mut s, byte_addr)
+    }
+}
+
+@overflow(wrap)
+priv fn spu_key_on(mut s: Spu, vi: u64) {
+    let base = vi * 8
+    let ssa = (s.regs[base + 3].to_u32() * 8) & 0x7fffe
+    let v = s.voices[vi].clone()
+    v.phase = 1
+    v.env = 0
+    v.env_counter = 0
+    v.pitch_counter = 0
+    v.vol_counter_l = 0
+    v.vol_counter_r = 0
+    v.addr = ssa
+    v.repeat = (s.regs[base + 7].to_u32() * 8) & 0x7fffe
+    v.nib = 28
+    v.flags = 0
+    v.p1 = 0
+    v.p2 = 0
+    v.h0 = 0
+    v.h1 = 0
+    v.h2 = 0
+    v.h3 = 0
+    v.active = true
+    let voll = s.regs[base]
+    let volr = s.regs[base + 1]
+    if (voll & 0x8000) == 0 {
+        let z = (voll & 0x7fff).to_i32()
+        v.cur_l = if (z & 0x4000) != 0 { (z - 0x8000) << 1 } else { z << 1 }
+    }
+    if (volr & 0x8000) == 0 {
+        let z = (volr & 0x7fff).to_i32()
+        v.cur_r = if (z & 0x4000) != 0 { (z - 0x8000) << 1 } else { z << 1 }
+    }
+    let cl = v.cur_l
+    let cr = v.cur_r
+    s.voices[vi] = v
+    s.regs[base + 6] = 0
+    s.regs[0x100 + vi * 2] = cl.to_i16().to_u16()
+    s.regs[0x101 + vi * 2] = cr.to_i16().to_u16()
+    s.endx = s.endx & (0xffffffffu32 ^ (1u32 << vi.to_u32()))
+}
+
+priv fn spu_key_off(mut s: Spu, vi: u64) {
+    let v = s.voices[vi].clone()
+    if v.active && v.phase != 0 {
+        v.phase = 4
+        v.env_counter = 0
+        s.voices[vi] = v
+    }
+}
+
+priv fn Spu.flush_fifo(mut s: Spu) {
+    let n = s.fifo_len
+    for i in 0..n {
+        let v = s.fifo[i.to_u64()]
+        spu_ram_set(mut s, s.xfer_addr, v.to_i32())
+        spu_check_irq(mut s, s.xfer_addr)
+        s.xfer_addr = (s.xfer_addr + 2) & 0x7ffff
+    }
+    s.fifo_len = 0
+}
+
+pub fn spu_write16(mut s: Spu, addr: u32, v: u16) {
+    let a = addr & 0x3fe
+    let idx = (a >> 1).to_u64()
+    if a < 0x180 {
+        let vi = (a >> 4).to_u64()
+        let off = a & 0xf
+        s.regs[idx] = v
+        if off == 0 {
+            if (v & 0x8000) == 0 {
+                let z = (v & 0x7fff).to_i32()
+                let cv = if (z & 0x4000) != 0 { (z - 0x8000) << 1 } else { z << 1 }
+                s.voices[vi].cur_l = cv
+                s.voices[vi].vol_counter_l = 0
+                s.regs[0x100 + vi * 2] = cv.to_i16().to_u16()
+            }
+        } else if off == 2 {
+            if (v & 0x8000) == 0 {
+                let z = (v & 0x7fff).to_i32()
+                let cv = if (z & 0x4000) != 0 { (z - 0x8000) << 1 } else { z << 1 }
+                s.voices[vi].cur_r = cv
+                s.voices[vi].vol_counter_r = 0
+                s.regs[0x101 + vi * 2] = cv.to_i16().to_u16()
+            }
+        } else if off == 0xc {
+            s.voices[vi].env = v.to_i16().to_i32()
+        } else if off == 0xe {
+            s.voices[vi].repeat = (v.to_u32() * 8) & 0x7fffe
+        }
+        return
+    }
+    if a >= 0x200 && a < 0x260 {
+        let vi = ((a - 0x200) >> 2).to_u64()
+        s.regs[idx] = v
+        if (a & 2) == 0 { s.voices[vi].cur_l = v.to_i16().to_i32() }
+        else { s.voices[vi].cur_r = v.to_i16().to_i32() }
+        return
+    }
+    if a == 0x188 || a == 0x18a {
+        s.regs[idx] = v
+        let base: u32 = if a == 0x188 { 0 } else { 16 }
+        let b: u32 = 0
+        while b < 16 {
+            if base + b < 24 && ((v.to_u32() >> b) & 1) != 0 {
+                spu_key_on(mut s, (base + b).to_u64())
+            }
+            b += 1
+        }
+        return
+    }
+    if a == 0x18c || a == 0x18e {
+        s.regs[idx] = v
+        let base: u32 = if a == 0x18c { 0 } else { 16 }
+        let b: u32 = 0
+        while b < 16 {
+            if base + b < 24 && ((v.to_u32() >> b) & 1) != 0 {
+                spu_key_off(mut s, (base + b).to_u64())
+            }
+            b += 1
+        }
+        return
+    }
+    if a == 0x19c || a == 0x19e { return }
+    if a == 0x1a2 {
+        s.regs[idx] = v
+        s.reverb_cur = (v.to_u32() * 8) & 0x7fffe
+        return
+    }
+    if a == 0x1a6 {
+        s.regs[idx] = v
+        s.xfer_addr = (v.to_u32() * 8) & 0x7ffff
+        return
+    }
+    if a == 0x1a8 {
+        if ((s.regs[0xD5] >> 4) & 3) == 1 {
+            spu_ram_set(mut s, s.xfer_addr, v.to_i32())
+            spu_check_irq(mut s, s.xfer_addr)
+            s.xfer_addr = (s.xfer_addr + 2) & 0x7ffff
+        } else if s.fifo_len < 32 {
+            s.fifo[s.fifo_len.to_u64()] = v
+            s.fifo_len += 1
+        }
+        return
+    }
+    if a == 0x1aa {
+        let old_mode = (s.regs[idx] >> 4) & 3
+        s.regs[idx] = v
+        let mode = (v >> 4) & 3
+        if (v & 0x40) == 0 { s.irq_pending = false }
+        if mode == 1 && (old_mode != 1 || s.fifo_len > 0) { s.flush_fifo() }
+        return
+    }
+    if a == 0x1ae { return }
+    if a == 0x180 {
+        s.regs[idx] = v
+        s.mvol_cur_l = v.to_i16().to_i32()
+        s.regs[0xDC] = v
+        return
+    }
+    if a == 0x182 {
+        s.regs[idx] = v
+        s.mvol_cur_r = v.to_i16().to_i32()
+        s.regs[0xDD] = v
+        return
+    }
+    if a == 0x1b8 {
+        s.regs[idx] = v
+        s.mvol_cur_l = v.to_i16().to_i32()
+        return
+    }
+    if a == 0x1ba {
+        s.regs[idx] = v
+        s.mvol_cur_r = v.to_i16().to_i32()
+        return
+    }
+    s.regs[idx] = v
+}
+
+pub fn spu_read16(s: Spu, addr: u32) -> u16 {
+    let a = addr & 0x3fe
+    let idx = (a >> 1).to_u64()
+    if a == 0x1ae {
+        let attr = s.regs[0xD5]
+        let mode = (attr >> 4) & 3
+        let st: u16 = attr & 0x3f
+        if s.irq_pending { st |= 0x40 }
+        if mode >= 2 { st |= 0x80 }
+        if mode == 2 { st |= 0x100 }
+        if mode == 3 { st |= 0x200 }
+        if (s.regs[0xD6] & 0x0c) != 0 && s.capture_pos >= 0x100 { st |= 0x800 }
+        return st
+    }
+    if a == 0x19c { return (s.endx & 0xffff).to_u16() }
+    if a == 0x19e { return ((s.endx >> 16) & 0xff).to_u16() }
+    if a == 0x1a8 { return 0 }
+    if a < 0x180 {
+        let off = a & 0xf
+        let vi = (a >> 4).to_u64()
+        if off == 0xc { return s.voices[vi].env.to_i16().to_u16() }
+        if off == 0xe { return ((s.voices[vi].repeat >> 3) & 0xffff).to_u16() }
+    }
+    if a >= 0x200 && a < 0x260 {
+        let vi = ((a - 0x200) >> 2).to_u64()
+        if (a & 2) == 0 { return s.voices[vi].cur_l.to_i16().to_u16() }
+        return s.voices[vi].cur_r.to_i16().to_u16()
+    }
+    s.regs[idx]
+}
+
+pub fn spu_dma_write(mut s: Spu, w: u32) {
+    spu_ram_set(mut s, s.xfer_addr, (w & 0xffff).to_i32())
+    spu_check_irq(mut s, s.xfer_addr)
+    s.xfer_addr = (s.xfer_addr + 2) & 0x7ffff
+    spu_ram_set(mut s, s.xfer_addr, ((w >> 16) & 0xffff).to_i32())
+    spu_check_irq(mut s, s.xfer_addr)
+    s.xfer_addr = (s.xfer_addr + 2) & 0x7ffff
+}
+
+pub fn spu_dma_read(mut s: Spu) -> u32 {
+    let lo = spu_ram_get(s, s.xfer_addr).to_u16().to_u32()
+    s.xfer_addr = (s.xfer_addr + 2) & 0x7ffff
+    let hi = spu_ram_get(s, s.xfer_addr).to_u16().to_u32()
+    s.xfer_addr = (s.xfer_addr + 2) & 0x7ffff
+    lo | (hi << 16)
+}
+
+pub fn spu_irq(mut s: Spu) -> bool {
+    let had = s.irq_pending
+    s.irq_pending = false
+    had
+}
+
+@overflow(wrap)
+priv fn spu_rate_step(env: i32, counter: u32, exp: bool, shift: u32, step_val: u32, decreasing: bool, phase_neg: bool) -> (i32, u32) {
+    // step_val 0..3 are normal; 4 is the fixed decay/release step (-8).
+    if shift >= 0x1f && (step_val == 3 || step_val == 4) { return (env, counter) }
+    let base: i32 = if step_val == 4 { 7 } else { 7 - step_val.to_i32() }
+    let st0: i32 = if decreasing != phase_neg { - base - 1 } else { base }
+    let st1: i32 = if shift < 11 { st0 << (11 - shift).to_i32() } else { st0 }
+    let inc0: u32 = if shift > 11 { 0x8000u32 >> (shift - 11) } else { 0x8000 }
+    let st: i32 = if exp && !decreasing && env > 0x6000 {
+        if shift < 10 { st1 >> 2 } else if shift >= 11 { st1 } else { st1 >> 1 }
+    } else if exp && decreasing {
+        (st1 * env) >> 15
+    } else {
+        st1
+    }
+    let inc1: u32 = if exp && !decreasing && env > 0x6000 {
+        if shift < 10 { inc0 } else if shift >= 11 { inc0 >> 2 } else { inc0 >> 1 }
+    } else {
+        inc0
+    }
+    let inc: u32 = if inc1 < 1 { 1 } else { inc1 }
+    let c = counter + inc
+    if (c & 0x8000) == 0 { return (env, c) }
+    let nc = c & 0x7fff
+    let e0 = env + st
+    let e: i32 = if !decreasing {
+        if e0 > 0x7fff { 0x7fff } else if e0 < -0x8000 { -0x8000 } else { e0 }
+    } else if phase_neg {
+        if e0 < -0x8000 { -0x8000 } else if e0 > 0 { 0 } else { e0 }
+    } else {
+        if e0 < 0 { 0 } else { e0 }
+    }
+    (e, nc)
+}
+
+@overflow(wrap)
+priv fn spu_voice_step(mut s: Spu, vi: u64, prev_out: i32, pmon: bool, noise: bool) -> (i32, i32, i32) {
+    if !s.voices[vi].active { return (0, 0, 0) }
+    let v = s.voices[vi].clone()
+    let base = vi * 8
+    let pitch = s.regs[base + 2]
+    let step: u32 = if pmon {
+        let factor = prev_out + 0x8000
+        let sp = pitch.to_i16().to_i32()
+        let st = ((sp * factor) >> 15) & 0xffff
+        if st > 0x3fff { 0x4000u32 } else { st.to_u32() }
+    } else {
+        let p = pitch.to_u32()
+        if p > 0x3fff { 0x4000u32 } else { p }
+    }
+    v.pitch_counter = (v.pitch_counter + step) & 0xffffffff
+    let delta = v.pitch_counter >> 12
+    v.pitch_counter = v.pitch_counter & 0xfff
+    let k: u32 = 0
+    while k < delta {
+        if v.nib >= 28 {
+            let addr = v.addr & 0x7fffe
+            let hw = s.ram[(addr >> 1).to_u64()]
+            let b0 = (hw & 0xff).to_u32()
+            let b1 = ((hw >> 8) & 0xff).to_u32()
+            v.shift = (b0 >> 4) & 0xf
+            v.filter = b0 & 0xf
+            v.flags = b1
+            if (b1 & 4) != 0 {
+                v.repeat = addr
+                s.regs[base + 7] = (addr >> 3).to_u16()
+            }
+            spu_check_irq(mut s, addr)
+            v.nib = 0
+        }
+        let ba = (v.addr + 2 + (v.nib >> 1)) & 0x7ffff
+        let w = s.ram[(ba >> 1).to_u64()]
+        let bytev: u32 = if (ba & 1) == 0 { (w & 0xff).to_u32() } else { ((w >> 8) & 0xff).to_u32() }
+        let nib: u32 = if (v.nib & 1) == 0 { bytev & 0xf } else { (bytev >> 4) & 0xf }
+        let sn: i32 = if nib >= 8 { nib.to_i32() - 16 } else { nib.to_i32() }
+        let smp0 = (sn << 12) >> v.shift.to_i32()
+        let fi = v.filter.to_u64()
+        let c1 = spu_ADPCM_C1[if fi < 5 { fi } else { 0 }]
+        let c2 = spu_ADPCM_C2[if fi < 5 { fi } else { 0 }]
+        let smp = spu_clamp16(smp0 + ((v.p1 * c1 + v.p2 * c2 + 32) >> 6))
+        v.p2 = v.p1
+        v.p1 = smp
+        v.h3 = v.h2
+        v.h2 = v.h1
+        v.h1 = v.h0
+        v.h0 = smp
+        v.nib += 1
+        if v.nib >= 28 {
+            if (v.flags & 1) != 0 {
+                s.endx = s.endx | (1u32 << vi.to_u32())
+                if (v.flags & 2) == 0 {
+                    v.env = 0
+                    v.phase = 4
+                }
+                v.addr = v.repeat & 0x7fffe
+            } else {
+                v.addr = (v.addr + 16) & 0x7fffe
+            }
+        }
+        k += 1
+    }
+    let raw: i32 = if noise {
+        s.noise_level.to_i16().to_i32()
+    } else {
+        let i = ((v.pitch_counter >> 4) & 0xff).to_u64()
+        let g0 = spu_GAUSS[(0xff - i) & 0x1ff].to_i64()
+        let g1 = spu_GAUSS[(0x1ff - i) & 0x1ff].to_i64()
+        let g2 = spu_GAUSS[(0x100 + i) & 0x1ff].to_i64()
+        let g3 = spu_GAUSS[i & 0x1ff].to_i64()
+        let acc = g0 * v.h3.to_i64() + g1 * v.h2.to_i64() + g2 * v.h1.to_i64() + g3 * v.h0.to_i64()
+        (acc >> 15).to_i32()
+    }
+    // ADSR envelope
+    if v.phase == 1 {
+        let a1 = s.regs[base + 4]
+        let exp = (a1 & 0x8000) != 0
+        let shift = ((a1 >> 10) & 0x1f).to_u32()
+        let sv = ((a1 >> 8) & 3).to_u32()
+        let (ne, nc) = spu_rate_step(v.env, v.env_counter, exp, shift, sv, false, false)
+        v.env = ne
+        v.env_counter = nc
+        if v.env >= 0x7fff {
+            v.env = 0x7fff
+            v.phase = 2
+            v.env_counter = 0
+        }
+    } else if v.phase == 2 {
+        let a1 = s.regs[base + 4]
+        let shift = ((a1 >> 4) & 0xf).to_u32()
+        let (ne, nc) = spu_rate_step(v.env, v.env_counter, true, shift, 4, true, false)
+        v.env = ne
+        v.env_counter = nc
+        let sustain = (((a1 & 0xf).to_i32() + 1) * 0x800)
+        if v.env <= sustain { v.phase = 3 }
+    } else if v.phase == 3 {
+        let a2 = s.regs[base + 5]
+        let exp = (a2 & 0x8000) != 0
+        let dec = (a2 & 0x4000) != 0
+        let shift = ((a2 >> 8) & 0x1f).to_u32()
+        let sv = ((a2 >> 6) & 3).to_u32()
+        let (ne, nc) = spu_rate_step(v.env, v.env_counter, exp, shift, sv, dec, false)
+        v.env = ne
+        v.env_counter = nc
+    } else if v.phase == 4 {
+        let a2 = s.regs[base + 5]
+        let exp = (a2 & 0x20) != 0
+        let shift = (a2 & 0x1f).to_u32()
+        let (ne, nc) = spu_rate_step(v.env, v.env_counter, exp, shift, 4, true, false)
+        v.env = ne
+        v.env_counter = nc
+        if v.env <= 0 {
+            v.env = 0
+            v.phase = 0
+        }
+    }
+    s.regs[base + 6] = v.env.to_i16().to_u16()
+    // volume sweeps
+    let voll = s.regs[base]
+    if (voll & 0x8000) != 0 {
+        let exp = (voll & 0x4000) != 0
+        let dec = (voll & 0x2000) != 0
+        let pn = (voll & 0x1000) != 0
+        let shift = ((voll >> 2) & 0x1f).to_u32()
+        let sv = (voll & 3).to_u32()
+        let (nv, nc) = spu_rate_step(v.cur_l, v.vol_counter_l, exp, shift, sv, dec, pn)
+        v.cur_l = nv
+        v.vol_counter_l = nc
+        s.regs[0x100 + vi * 2] = v.cur_l.to_i16().to_u16()
+    }
+    let volr = s.regs[base + 1]
+    if (volr & 0x8000) != 0 {
+        let exp = (volr & 0x4000) != 0
+        let dec = (volr & 0x2000) != 0
+        let pn = (volr & 0x1000) != 0
+        let shift = ((volr >> 2) & 0x1f).to_u32()
+        let sv = (volr & 3).to_u32()
+        let (nv, nc) = spu_rate_step(v.cur_r, v.vol_counter_r, exp, shift, sv, dec, pn)
+        v.cur_r = nv
+        v.vol_counter_r = nc
+        s.regs[0x101 + vi * 2] = v.cur_r.to_i16().to_u16()
+    }
+    let env_out = (raw * v.env) >> 15
+    let dl = (env_out * v.cur_l) >> 15
+    let dr = (env_out * v.cur_r) >> 15
+    s.voices[vi] = v
+    (dl, dr, env_out)
+}
+
+@overflow(wrap)
+priv fn spu_rev_ptr(s: Spu, off_bytes: i32) -> u32 {
+    let esa = (s.regs[0xD1].to_u32() * 8) & 0x7fffe
+    let size = 0x80000i32 - esa.to_i32()
+    if size <= 0 { return esa }
+    let rel = (s.reverb_cur.to_i32() - esa.to_i32()) + off_bytes
+    let rem = rel % size
+    let r2 = if rem < 0 { rem + size } else { rem }
+    (esa.to_i32() + r2).to_u32() & 0x7fffe
+}
+
+@inline
+priv fn spu_rev_get(s: Spu, idx: u64, delta: i32) -> i32 {
+    let units = s.regs[idx].to_u32().to_i32()
+    spu_ram_get(s, spu_rev_ptr(s, units * 8 + delta))
+}
+
+priv fn spu_rev_set(mut s: Spu, idx: u64, val: i32, wr: bool) {
+    if !wr { return }
+    let units = s.regs[idx].to_u32().to_i32()
+    let p = spu_rev_ptr(s, units * 8)
+    spu_ram_set(mut s, p, spu_clamp16(val))
+    spu_check_irq(mut s, p)
+}
+
+@overflow(wrap)
+priv fn spu_reverb(mut s: Spu, in_l: i32, in_r: i32) -> (i32, i32) {
+    let wr = (s.regs[0xD5] & 0x80) != 0
+    let vlin = spu_s16(s.regs[0xFE])
+    let vrin = spu_s16(s.regs[0xFF])
+    let viir = spu_s16(s.regs[0xE2])
+    let vcomb1 = spu_s16(s.regs[0xE3])
+    let vcomb2 = spu_s16(s.regs[0xE4])
+    let vcomb3 = spu_s16(s.regs[0xE5])
+    let vcomb4 = spu_s16(s.regs[0xE6])
+    let vwall = spu_s16(s.regs[0xE7])
+    let vapf1 = spu_s16(s.regs[0xE8])
+    let vapf2 = spu_s16(s.regs[0xE9])
+    let evoll = spu_s16(s.regs[0xC2])
+    let evolr = spu_s16(s.regs[0xC3])
+    let dapf1 = s.regs[0xE0].to_u32().to_i32() * 8
+    let dapf2 = s.regs[0xE1].to_u32().to_i32() * 8
+    let lin = spu_mul(vlin, in_l)
+    let rin = spu_mul(vrin, in_r)
+    // Same side reflections
+    let prev_l = spu_rev_get(s, 0xEA, -2)
+    let same_l = spu_mul(lin + spu_mul(spu_rev_get(s, 0xF0, 0), vwall) - prev_l, viir) + prev_l
+    spu_rev_set(mut s, 0xEA, same_l, wr)
+    let prev_r = spu_rev_get(s, 0xEB, -2)
+    let same_r = spu_mul(rin + spu_mul(spu_rev_get(s, 0xF1, 0), vwall) - prev_r, viir) + prev_r
+    spu_rev_set(mut s, 0xEB, same_r, wr)
+    // Different side reflections
+    let prev_ml = spu_rev_get(s, 0xF2, -2)
+    let diff_l = spu_mul(lin + spu_mul(spu_rev_get(s, 0xF9, 0), vwall) - prev_ml, viir) + prev_ml
+    spu_rev_set(mut s, 0xF2, diff_l, wr)
+    let prev_mr = spu_rev_get(s, 0xF3, -2)
+    let diff_r = spu_mul(rin + spu_mul(spu_rev_get(s, 0xF8, 0), vwall) - prev_mr, viir) + prev_mr
+    spu_rev_set(mut s, 0xF3, diff_r, wr)
+    // Early echo comb filters
+    let lout0 = spu_mul(vcomb1, spu_rev_get(s, 0xEC, 0))
+        + spu_mul(vcomb2, spu_rev_get(s, 0xEE, 0))
+        + spu_mul(vcomb3, spu_rev_get(s, 0xF4, 0))
+        + spu_mul(vcomb4, spu_rev_get(s, 0xF6, 0))
+    let rout0 = spu_mul(vcomb1, spu_rev_get(s, 0xED, 0))
+        + spu_mul(vcomb2, spu_rev_get(s, 0xEF, 0))
+        + spu_mul(vcomb3, spu_rev_get(s, 0xF5, 0))
+        + spu_mul(vcomb4, spu_rev_get(s, 0xF7, 0))
+    // APF1
+    let l1 = spu_rev_get(s, 0xFA, - dapf1)
+    let l2 = lout0 - spu_mul(vapf1, l1)
+    spu_rev_set(mut s, 0xFA, l2, wr)
+    let lout1 = spu_mul(vapf1, l2) + l1
+    let r1 = spu_rev_get(s, 0xFB, - dapf1)
+    let r2 = rout0 - spu_mul(vapf1, r1)
+    spu_rev_set(mut s, 0xFB, r2, wr)
+    let rout1 = spu_mul(vapf1, r2) + r1
+    // APF2
+    let l3 = spu_rev_get(s, 0xFC, - dapf2)
+    let l4 = lout1 - spu_mul(vapf2, l3)
+    spu_rev_set(mut s, 0xFC, l4, wr)
+    let lout2 = spu_mul(vapf2, l4) + l3
+    let r3 = spu_rev_get(s, 0xFD, - dapf2)
+    let r4 = rout1 - spu_mul(vapf2, r3)
+    spu_rev_set(mut s, 0xFD, r4, wr)
+    let rout2 = spu_mul(vapf2, r4) + r3
+    let ol = spu_mul(lout2, evoll)
+    let or_ = spu_mul(rout2, evolr)
+    let esa = (s.regs[0xD1].to_u32() * 8) & 0x7fffe
+    let nc = (s.reverb_cur + 2) & 0x7fffe
+    s.reverb_cur = if nc < esa { esa } else { nc }
+    (ol, or_)
+}
+
+@overflow(wrap)
+pub fn spu_sample(mut s: Spu, cd: u32) -> u32 {
+    let cd_l = (cd & 0xffff).to_i16().to_i32()
+    let cd_r = ((cd >> 16) & 0xffff).to_i16().to_i32()
+    let attr = s.regs[0xD5]
+    // noise generator
+    let nstep: i32 = ((attr >> 8) & 3).to_i32() + 4
+    s.noise_timer -= nstep
+    let nl = s.noise_level.to_u32()
+    let parity = ((nl >> 15) ^ (nl >> 12) ^ (nl >> 11) ^ (nl >> 10) ^ 1) & 1
+    if s.noise_timer < 0 {
+        s.noise_level = (((nl << 1) | parity) & 0xffff).to_u16()
+        let nshift = ((attr >> 10) & 0xf).to_u32()
+        let reload = (0x20000u32 >> nshift).to_i32()
+        s.noise_timer += reload
+        if s.noise_timer < 0 { s.noise_timer += reload }
+    }
+    let pmon0 = s.regs[0xC8].to_u32()
+    let pmon1 = s.regs[0xC9].to_u32()
+    let non0 = s.regs[0xCA].to_u32()
+    let non1 = s.regs[0xCB].to_u32()
+    let eon0 = s.regs[0xCC].to_u32()
+    let eon1 = s.regs[0xCD].to_u32()
+    let mix_l = 0i32
+    let mix_r = 0i32
+    let rev_in_l = 0i32
+    let rev_in_r = 0i32
+    let prev_out = 0i32
+    let cap_v1 = 0i32
+    let cap_v3 = 0i32
+    let vi: u32 = 0
+    while vi < 24 {
+        let pmon = if vi == 0 { false } else if vi < 16 { ((pmon0 >> vi) & 1) != 0 } else { ((pmon1 >> (vi - 16)) & 1) != 0 }
+        let noise = if vi < 16 { ((non0 >> vi) & 1) != 0 } else { ((non1 >> (vi - 16)) & 1) != 0 }
+        let eon = if vi < 16 { ((eon0 >> vi) & 1) != 0 } else { ((eon1 >> (vi - 16)) & 1) != 0 }
+        let (dl, dr, vo) = spu_voice_step(mut s, vi.to_u64(), prev_out, pmon, noise)
+        prev_out = vo
+        if vi == 0 { cap_v1 = vo }
+        if vi == 2 { cap_v3 = vo }
+        mix_l += dl
+        mix_r += dr
+        if eon { rev_in_l += dl; rev_in_r += dr }
+        vi += 1
+    }
+    if (attr & 0xc000) != 0xc000 {
+        mix_l = 0
+        mix_r = 0
+        rev_in_l = 0
+        rev_in_r = 0
+    }
+    let avoll = spu_s16(s.regs[0xD8])
+    let avolr = spu_s16(s.regs[0xD9])
+    if (attr & 1) != 0 {
+        mix_l += spu_mul(cd_l, avoll)
+        mix_r += spu_mul(cd_r, avolr)
+    }
+    if (attr & 4) != 0 {
+        rev_in_l += cd_l
+        rev_in_r += cd_r
+    }
+    // capture buffers
+    let pos = s.capture_pos & 0x1ff
+    let off = pos * 2
+    spu_cap_write(mut s, off, cd_l)
+    spu_cap_write(mut s, 0x400 + off, cd_r)
+    spu_cap_write(mut s, 0x800 + off, cap_v1)
+    spu_cap_write(mut s, 0xc00 + off, cap_v3)
+    s.capture_pos = (s.capture_pos + 1) & 0x1ff
+    // reverb at 22050 Hz
+    s.rev_phase = (s.rev_phase + 1) & 1
+    if s.rev_phase == 0 {
+        let (rl, rr) = spu_reverb(mut s, rev_in_l, rev_in_r)
+        s.rev_out_l = rl
+        s.rev_out_r = rr
+    }
+    let out_l = spu_clamp16(spu_mul(mix_l, s.mvol_cur_l) + s.rev_out_l)
+    let out_r = spu_clamp16(spu_mul(mix_r, s.mvol_cur_r) + s.rev_out_r)
+    (out_l.to_i16().to_u16()).to_u32() | (((out_r.to_i16().to_u16()).to_u32()) << 16)
+}

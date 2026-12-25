@@ -1,0 +1,103 @@
+<p align="center">
+  <a href="https://games.musaddiqr.com"><img src="web/og.png" alt="A PSX and a GBA on two bleeding stone altars" width="100%"></a>
+</p>
+
+<h1 align="center">🩸 Bloodline</h1>
+
+<p align="center">
+  <b>PSX and Game Boy Advance, resurrected in your browser.</b><br>
+  Two emulators, a menu, a file unpacker and a web server, all written in <a href="https://blood-lang.org">Blood</a>.
+</p>
+
+<p align="center"><a href="https://games.musaddiqr.com"><b>Enter the crypt → games.musaddiqr.com</b></a></p>
+
+---
+
+Lay your own game file on the altar and play. **It never leaves your device:** the server only sends
+the page, and your phone or computer does all the work. No games and no Sony or Nintendo BIOS files
+are included or linked.
+
+- **Phone, keyboard or controller.** Touch buttons, keys you can change, and gamepads that work the menus too.
+- **Saves stay with you.** They are kept in the browser, and memory cards can come from other emulators.
+- **Share the kill.** A story or post picture with your paused game hung in the hall.
+
+## 🩸 Blood types
+
+What each altar accepts:
+
+| Console | Files |
+| --- | --- |
+| **PSX** | `.chd` `.pbp` `.cue`+`.bin` `.bin` `.iso` `.img` `.ccd`+`.img` `.mds`+`.mdf` `.toc`+`.bin` `.ecm` `.m3u` `.exe` `.psexe` `.ps-exe` |
+| **PSX, beside the disc** | `.sbi` |
+| **GBA** | `.gba` `.agb` `.bin` |
+| **Both** | `.zip` `.7z` |
+| **Memory cards** | `.mcr` `.mcd` `.mc` `.srm` `.gme` `.vgs` `.mem` `.vmp` `.ddf` `.psm` `.ps` |
+
+For PSX, `.chd` is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
+is first unpacked into the browser's own storage, and removed when the game stops or at the next start.
+
+## 🩸 Anatomy
+
+| Organ | What it does |
+| --- | --- |
+| [`psx/`](psx) | The PSX: processor, 3D maths, graphics, sound, video and disc drive |
+| [`gba/`](gba) | The GBA: processor, graphics, sound, cartridges, and its BIOS calls written in Blood |
+| [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
+| [`menu/`](menu) | Draws the altars, the signs, the blood and the share pictures |
+| [`server/`](server) | The small web server |
+| [`standin/`](standin) | A fake console for testing the page without an emulator |
+| [`web/`](web) | The thin skin of HTML, CSS and JavaScript. [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
+
+The emulators, unpacker and menu are built to WebAssembly. The server is a native program.
+
+## 🩸 Blood test
+
+Draw a sample from every package:
+
+```sh
+for p in psx gba unpack menu standin server; do (cd $p && blood test && blood check) || break; done
+```
+
+`blood test` runs the tests. `blood check` verifies types and ownership.
+
+## 🩸 Transfusion
+
+You need [Blood](https://blood-lang.org) 0.0.22 or a compatible version.
+
+```sh
+./build.sh                # builds everything into dist/
+./dist/server dist        # then open http://localhost:8080
+```
+
+`./build.sh test` runs the blood tests, checks and lint first. The server needs glibc 2.34 or newer.
+`compose.yml` is the live site's setup: it joins an existing Docker network called `idx_default`, so
+change that to your own.
+
+## 🩸 Controls
+
+| | PSX | GBA |
+| --- | --- | --- |
+| **Move** | Arrows | Arrows |
+| **Buttons** | Z cross, X circle, A square, S triangle | X A, Z B |
+| **Shoulders** | W L1, E R1, Q L2, R R2 | A L, S R |
+| **Start, Select** | Enter, Backspace | Enter, Backspace |
+
+P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
+
+## 🩸 Open wounds
+
+Both consoles run free homebrew at full speed, but this is young blood:
+
+- **Commercial games are untested.** Some may not start, or may show glitches.
+- **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists every hardware test, passed and failed.
+- **PSX has the original pad without sticks.** A controller's left stick works as the arrows.
+- **One disc per game.** Discs cannot be swapped yet.
+- **GBA has no link cable,** and a cartridge's clock starts from the same date on each load.
+
+## 🩸 Donors
+
+- **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** starts the PSX, under the [MIT licence](psx/bios/LICENSE).
+- **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
+- **[Blood](https://blood-lang.org)** runs through all of it.
+
+PlayStation and Game Boy Advance are trademarks of Sony and Nintendo. This project has no connection to either.

@@ -1,0 +1,259 @@
+namespace menu
+
+pub struct State {
+    screen: Canvas
+    /// Everything that only changes with the layout or the focus.
+    base: Canvas
+    /// The empty hall alone.
+    bg: Canvas
+    body: Font
+    msg: Vec<u8>
+    msg_len: u64 = 0
+    name: Vec<u8>
+    name_len: u64 = 0
+    items: Vec<Item>
+    /// Areas of `screen` to take from `base` again before the next frame.
+    dirty: Vec<Box>
+    dirty_n: u64 = 0
+    sounds: Sounds
+    /// How far down each column of the running sheet has already uncovered the new screen.
+    fronts: Vec<i32>
+    plan: Plan = Plan {}
+
+    css_w: f32 = 390.0
+    css_h: f32 = 844.0
+    dpr: f32 = 1.0
+    /// Device pixels per CSS px.
+    scale: f32 = 1.0
+    safe_t: f32 = 0.0
+    safe_r: f32 = 0.0
+    safe_b: f32 = 0.0
+    safe_l: f32 = 0.0
+
+    at: u32 = 1
+    /// Where BACK on the saves screen and OK on a message return to.
+    saves_from: u32 = 1
+    message_from: u32 = 1
+    console: u32 = 1
+    flags: u32 = 2
+    focus: u64 = 0
+    action: u32 = 0
+
+    time: f32 = 0.0
+    since: f32 = 10000.0
+    melt: f32 = 10000.0
+    flow1: f32 = 1.0
+    flow2: f32 = 0.0
+    step: i32 = 0
+}
+
+pub fn State.new() -> State {
+    let s = State {
+        screen: Canvas.new()
+        base: Canvas.new()
+        bg: Canvas.new()
+        body: Font.new()
+        msg: Vec.filled(TEXT_CAP, 0)
+        name: Vec.filled(TEXT_CAP, 0)
+        items: Vec.filled(MAX_ITEMS, Item {})
+        dirty: Vec.filled(MAX_DIRTY, Box {})
+        sounds: Sounds.new()
+        fronts: Vec.filled(4096, 0)
+    }
+    s
+}
+
+pub fn State.reduced(s: State) -> bool { (s.flags & F_REDUCED) != 0 }
+
+pub fn State.melting(s: State) -> bool { s.melt < MELT_MS }
+
+pub const MELT_MS: f32 = 420.0
+
+priv fn sane(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if v >= lo && v <= hi { v } else if v > hi { hi } else if v < lo { lo } else { fallback }
+}
+
+/// The page's size in CSS px; the core draws at device pixels, at most two for one.
+pub fn resize(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
+    s.css_w = sane(css_w, 1.0, 16384.0, 390.0)
+    s.css_h = sane(css_h, 1.0, 16384.0, 844.0)
+    s.dpr = sane(dpr, 0.5, 8.0, 1.0)
+    let k = std.f32.min(s.dpr, 2.0)
+    let most = std.f32.sqrt(MAX_PIXELS.to_u32().to_f32() * 0.99 / (s.css_w * s.css_h))
+    k = std.f32.min(k, most)
+    let w = std.num.clamp((s.css_w * k + 0.5).to_i32(), 1, 4096)
+    let h = std.num.clamp((s.css_h * k + 0.5).to_i32(), 1, MAX_PIXELS.to_i32() / w)
+    s.scale = k
+    s.screen.w = w
+    s.screen.h = h
+    s.base.w = w
+    s.base.h = h
+    s.bg.w = w
+    s.bg.h = h
+    s.melt = 10000.0
+    relayout(mut s)
+}
+
+pub fn safe_area(mut s: State, t: f32, r: f32, b: f32, l: f32) {
+    s.safe_t = sane(t, 0.0, 400.0, 0.0)
+    s.safe_r = sane(r, 0.0, 400.0, 0.0)
+    s.safe_b = sane(b, 0.0, 400.0, 0.0)
+    s.safe_l = sane(l, 0.0, 400.0, 0.0)
+    s.melt = 10000.0
+    relayout(mut s)
+}
+
+/// Hands in the font for all words, in slot 0. One that does not check out is left aside.
+pub fn set_font(mut s: State, slot: u32, bytes: [u8]) -> bool {
+    let ok = slot == 0 && s.body.load(bytes)
+    if ok { relayout(mut s) }
+    ok
+}
+
+pub fn show(mut s: State, screen: u32) {
+    if screen < HOME || screen > LOADING { return }
+    if screen == s.at {
+        if screen == LOADING {
+            s.since = 0.0
+            s.step = 0
+            refresh(mut s)
+        }
+        return
+    }
+    if screen == SAVES { s.saves_from = s.at }
+    if screen == MESSAGE { s.message_from = s.at }
+    if screen == PS1 { s.console = 1 }
+    if screen == GBA { s.console = 2 }
+    let from = s.at
+    s.at = screen
+    s.since = 0.0
+    s.step = 0
+    // The frame on screen stays as it is and the new one is let down over it.
+    s.melt = if s.reduced() { 10000.0 } else { 0.0 }
+    for i in 0..4096u64 { s.fronts[i] = 0 }
+    s.dirty_n = 0
+    let console = s.console
+    s.focus = 0
+    plan_layout(mut s)
+    if screen == HOME && console == 2 { s.focus = 1 }
+    // Returning from saves or a message lands on the control that opened it.
+    if from == SAVES {
+        for i in 0..s.plan.n { if s.items[i].action == A_SAVES { s.focus = i } }
+    }
+    skip_disabled(mut s)
+    if s.reduced() {
+        s.flow1 = if chosen(s) == 1 { 1.0 } else { 0.0 }
+        s.flow2 = if chosen(s) == 2 { 1.0 } else { 0.0 }
+    }
+    repaint(mut s)
+    if screen == MESSAGE { s.play(S_ALERT) }
+}
+
+pub fn set_flags(mut s: State, bits: u32) {
+    if bits == s.flags { return }
+    s.flags = bits
+    if s.reduced() {
+        s.melt = 10000.0
+        }
+    let focus = s.focus
+    plan_layout(mut s)
+    s.focus = std.num.min(focus, std.num.max(s.plan.n, 1) - 1)
+    skip_disabled(mut s)
+    repaint(mut s)
+}
+
+/// Slot 0 is a message, slot 1 a game name; longer text is cut at 256 bytes.
+pub fn set_text(mut s: State, slot: u32, bytes: [u8]) {
+    let n = std.num.min(bytes.len(), TEXT_CAP)
+    if slot == 0 {
+        for i in 0..n { s.msg[i] = bytes[i] }
+        s.msg_len = n
+        if s.at == MESSAGE { relayout(mut s) }
+    } else if slot == 1 {
+        for i in 0..n { s.name[i] = bytes[i] }
+        s.name_len = n
+        if s.at == SAVES || s.at == LOADING { refresh(mut s) }
+    }
+}
+
+pub fn skip_disabled(mut s: State) {
+    if s.plan.n == 0 {
+        s.focus = 0
+        return
+    }
+    if s.focus >= s.plan.n { s.focus = 0 }
+    for _ in 0..s.plan.n {
+        if s.items[s.focus].enabled { return }
+        s.focus = (s.focus + 1) % s.plan.n
+    }
+}
+
+pub fn set_focus(mut s: State, i: u64, loud: bool) {
+    if i >= s.plan.n || i == s.focus || !s.items[i].enabled { return }
+    s.focus = i
+    refresh(mut s)
+    if loud { s.play(S_MOVE) }
+}
+
+pub fn activate(mut s: State, i: u64) {
+    if i >= s.plan.n || !s.items[i].enabled { return }
+    let a = s.items[i].action
+    set_focus(mut s, i, false)
+    s.action = a
+    s.play(if a == A_BACK || a == A_QUIT { S_BACK } else { S_SELECT })
+    if a == A_PS1 { show(mut s, PS1) }
+    else if a == A_GBA { show(mut s, GBA) }
+    else if a == A_SAVES { show(mut s, SAVES) }
+    else if a == A_BACK {
+        let to = if s.at == SAVES { s.saves_from } else { HOME }
+        show(mut s, to)
+    } else if a == A_OK {
+        let to = s.message_from
+        show(mut s, to)
+    } else if a == A_QUIT {
+        let to = if s.console == 2 { GBA } else { PS1 }
+        show(mut s, to)
+    }
+}
+
+pub fn key(mut s: State, code: u32) {
+    let n = s.plan.n
+    if code == K_CONFIRM {
+        activate(mut s, s.focus)
+        return
+    }
+    if code == K_BACK {
+        let want = if s.at == PAUSE { A_RESUME } else if s.at == MESSAGE { A_OK } else { A_BACK }
+        for i in 0..n {
+            if s.items[i].action == want {
+                activate(mut s, i)
+                return
+            }
+        }
+        return
+    }
+    if n == 0 || code < K_UP || code > K_RIGHT { return }
+    let cols = std.num.max(s.plan.cols, 1)
+    let back = code == K_UP || code == K_LEFT
+    let step = if (code == K_UP || code == K_DOWN) && cols > 1 { cols } else { 1 }
+    let next = s.focus
+    for _ in 0..n {
+        next = (next + (if back { n - step % n } else { step })) % n
+        if s.items[next].enabled { break }
+    }
+    set_focus(mut s, next, true)
+}
+
+/// State 0 hovers, 1 presses, 2 releases. It never activates: the page's own buttons do.
+pub fn pointer(mut s: State, x: f32, y: f32, state: u32) {
+    if !(x >= 0.0 && x <= 20000.0 && y >= 0.0 && y <= 20000.0) || state > 2 { return }
+    let ax = (x * s.scale).to_i32()
+    let ay = (y * s.scale).to_i32()
+    for i in 0..s.plan.n {
+        let it = s.items[i]
+        if ax >= it.x && ax < it.x + it.w && ay >= it.y && ay < it.y + it.h {
+            if state != 2 { set_focus(mut s, i, true) }
+            return
+        }
+    }
+}

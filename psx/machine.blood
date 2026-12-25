@@ -1,0 +1,253 @@
+namespace psx
+
+pub const AUDIO_CAP: u64 = 48000
+
+pub struct Machine {
+    pub cpu: Cpu
+    pub ram: Vec<u32>
+    pub scratchpad: Vec<u32>
+    pub bios: Vec<u32>
+    pub io: Vec<u32>
+    pub icache_data: Vec<u32>
+    pub icache_tags: Vec<u32>
+    pub bcc: u32
+    pub irq_status: u32
+    pub irq_mask: u32
+    pub irq_line: bool
+    pub tty: Vec<u8>
+    pub bus_error: u32
+    pub cycle: u64
+    pub next_event: u64
+    pub gte: Gte
+    pub gpu: Gpu
+    pub cd: Cdrom
+    pub spu: Spu
+    pub mdec: Mdec
+    pub timers: Timers
+    pub sio: Sio
+    pub dma: Dma
+    pub gpu_at: u64
+    pub tim_at: u64
+    pub tim_dots: u64
+    pub tim_hbl: u64
+    pub cd_at: u64
+    pub cd_line: bool
+    pub sio_at: u64
+    pub spu_at: u64
+    pub frame_done: bool
+    pub dma_due: [u64; 7]
+    pub mdec_in_addr: u32
+    pub mdec_in_left: u32
+    pub mdec_out_addr: u32
+    pub mdec_out_left: u32
+    pub mdec_out_step: u32
+    pub mdec_in_step: u32
+    /// Words given to the current MDEC-out transfer, for its reordering.
+    pub mdec_out_pos: u32
+    /// A program waiting to be started when the BIOS reaches its shell.
+    pub exe: Vec<u8>
+    pub exe_pending: bool
+    /// Interleaved stereo at 48 kHz, a ring of AUDIO_CAP frames.
+    pub audio: Vec<f32>
+    pub audio_head: u64
+    pub audio_len: u64
+    pub rs_phase: u32
+    pub rs_left: i32
+    pub rs_right: i32
+}
+
+priv fn mach_zeros(n: u64) -> Vec<u32> {
+    Vec.filled(n, 0u32)
+}
+
+pub fn Machine.new() -> Machine {
+    Machine {
+        cpu: Cpu.new()
+        ram: mach_zeros(BUS_RAM_WORDS)
+        scratchpad: mach_zeros(BUS_SCRATCH_WORDS)
+        bios: mach_zeros(BUS_BIOS_WORDS)
+        io: mach_zeros(BUS_IO_WORDS)
+        icache_data: mach_zeros(1024)
+        icache_tags: mach_zeros(256)
+        bcc: 0
+        irq_status: 0
+        irq_mask: 0
+        irq_line: false
+        tty: Vec.with_capacity<u8>(BUS_TTY_CAP)
+        bus_error: 0
+        cycle: 0
+        next_event: 0
+        gte: Gte.new()
+        gpu: Gpu.new()
+        cd: Cdrom.new()
+        spu: Spu.new()
+        mdec: Mdec.new()
+        timers: Timers.new()
+        sio: Sio.new()
+        dma: Dma.new()
+        gpu_at: 0
+        tim_at: 0
+        tim_dots: 0
+        tim_hbl: 0
+        cd_at: 0
+        cd_line: false
+        sio_at: 0
+        spu_at: 768
+        frame_done: false
+        dma_due: [0u64; 7]
+        mdec_in_addr: 0
+        mdec_in_left: 0
+        mdec_out_addr: 0
+        mdec_out_left: 0
+        mdec_out_step: 4
+        mdec_in_step: 4
+        mdec_out_pos: 0
+        exe: Vec.new<u8>()
+        exe_pending: false
+        audio: Vec.filled(AUDIO_CAP * 2, 0.0f32)
+        audio_head: 0
+        audio_len: 0
+        rs_phase: 0
+        rs_left: 0
+        rs_right: 0
+    }
+}
+
+/// Recompute the CPU interrupt line. Call after anything that changes I_STAT,
+/// I_MASK, SR or CAUSE.
+@inline
+pub fn mach_irq(mut m: Machine) {
+    let ip: u32 = if (m.irq_status & m.irq_mask) != 0 { 0x400 } else { 0 }
+    m.irq_line = (m.cpu.sr & 1) != 0 && (m.cpu.sr & ((m.cpu.cause & 0x300) | ip)) != 0
+}
+
+@inline
+pub fn mach_raise(mut m: Machine, bits: u32) {
+    m.irq_status |= bits
+    mach_irq(mut m)
+}
+
+@overflow(wrap)
+pub fn mach_gpu(mut m: Machine) {
+    let d = m.cycle - m.gpu_at
+    if d == 0 { return }
+    m.gpu_at = m.cycle
+    let ev = gpu_tick(mut m.gpu, d.to_i32())
+    if (ev & 1) != 0 {
+        m.frame_done = true
+        mach_raise(mut m, 1)
+    }
+    if (ev & 2) != 0 { mach_raise(mut m, 2) }
+}
+
+@overflow(wrap)
+pub fn mach_timers(mut m: Machine) {
+    mach_gpu(mut m)
+    let d = m.cycle - m.tim_at
+    let dots = gpu_dotclock(m.gpu) - m.tim_dots
+    let hbl = gpu_hblanks(m.gpu) - m.tim_hbl
+    if d == 0 { return }
+    m.tim_at = m.cycle
+    m.tim_dots += dots
+    m.tim_hbl += hbl
+    let bits = tim_tick(mut m.timers, d.to_i32(), dots.to_i32(), hbl.to_i32(), gpu_in_vblank(m.gpu))
+    if bits != 0 { mach_raise(mut m, bits << 4) }
+}
+
+@overflow(wrap)
+pub fn mach_cd(mut m: Machine) {
+    let d = m.cycle - m.cd_at
+    m.cd_at = m.cycle
+    let level = cd_tick(mut m.cd, d.to_i32())
+    if level && !m.cd_line { mach_raise(mut m, 4) }
+    m.cd_line = level
+}
+
+@overflow(wrap)
+pub fn mach_sio(mut m: Machine) {
+    let d = m.cycle - m.sio_at
+    if d == 0 { return }
+    m.sio_at = m.cycle
+    if sio_tick(mut m.sio, d.to_i32()) { mach_raise(mut m, 0x80) }
+}
+
+priv fn mach_push_audio(mut m: Machine, l: f32, r: f32) {
+    if m.audio_len >= AUDIO_CAP { return }
+    let at = ((m.audio_head + m.audio_len) % AUDIO_CAP) * 2
+    m.audio[at] = l
+    m.audio[at + 1] = r
+    m.audio_len += 1
+}
+
+/// Make SPU samples up to the current cycle and resample 44.1 kHz to 48 kHz.
+@overflow(wrap)
+pub fn mach_spu(mut m: Machine) {
+    while m.spu_at <= m.cycle {
+        m.spu_at += 768
+        let cd = cd_audio(mut m.cd)
+        let out = spu_sample(mut m.spu, cd)
+        let l = (out & 0xFFFF).to_i16().to_i32()
+        let r = (out >> 16).to_i16().to_i32()
+        let pl = m.rs_left
+        let pr = m.rs_right
+        let ph = m.rs_phase
+        while ph < 48000 {
+            let f = ph.to_i32()
+            let a = pl + (l - pl) * (f / 48) / 1000
+            let b = pr + (r - pr) * (f / 48) / 1000
+            mach_push_audio(mut m, a.to_f32() * 0.000030517578, b.to_f32() * 0.000030517578)
+            ph += 44100
+        }
+        m.rs_phase = ph - 48000
+        m.rs_left = l
+        m.rs_right = r
+        if spu_irq(mut m.spu) { mach_raise(mut m, 0x200) }
+    }
+}
+
+priv fn mach_dma_finish(mut m: Machine) {
+    for ch in 0..7 {
+        if m.dma_due[ch] != 0 && m.cycle >= m.dma_due[ch] {
+            m.dma_due[ch] = 0
+            if dma_done(mut m.dma, ch.to_u32()) { mach_raise(mut m, 8) }
+        }
+    }
+}
+
+pub fn mach_dma_flush(mut m: Machine, ch: u64) {
+    if ch < 7 && m.dma_due[ch] != 0 {
+        m.dma_due[ch] = 0
+        if dma_done(mut m.dma, ch.to_u32()) { mach_raise(mut m, 8) }
+    }
+}
+
+/// Bring every device up to the current cycle.
+pub fn mach_events(mut m: Machine) {
+    mach_timers(mut m)
+    mach_cd(mut m)
+    mach_sio(mut m)
+    mach_dma_finish(mut m)
+    mach_spu(mut m)
+}
+
+/// Pick the next cycle at which a device has something to do.
+@overflow(wrap)
+pub fn mach_schedule(mut m: Machine) {
+    let t = m.gpu_at + gpu_next(m.gpu).to_u64()
+    let tn = tim_next(m.timers)
+    if tn < 32 { tn = 32 }
+    let tt = m.tim_at + tn.to_u64()
+    if tt < t { t = tt }
+    let ct = m.cd_at + cd_until(m.cd).to_u64()
+    if ct < t { t = ct }
+    let sn = sio_next(m.sio)
+    if sn < 1 { sn = 1 }
+    let st = m.sio_at + sn.to_u64()
+    if st < t { t = st }
+    for ch in 0..7 {
+        let due = m.dma_due[ch]
+        if due != 0 && due < t { t = due }
+    }
+    if t <= m.cycle { t = m.cycle + 1 }
+    m.next_event = t
+}

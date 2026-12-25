@@ -1,0 +1,245 @@
+namespace psx
+
+priv fn spu_test_upload(mut s: Spu, addr: u32, words: [u32]) {
+    spu_write16(mut s, 0x1a6, (addr / 8).to_u16())
+    for w in words { spu_dma_write(mut s, w) }
+}
+
+priv fn spu_test_voice0(mut s: Spu, block_addr: u32) {
+    spu_write16(mut s, 0x0, 0x3fff)
+    spu_write16(mut s, 0x2, 0x3fff)
+    spu_write16(mut s, 0x4, 0x1000)
+    spu_write16(mut s, 0x6, (block_addr / 8).to_u16())
+    spu_write16(mut s, 0x8, 0x03ff)
+    spu_write16(mut s, 0xa, 0x0000)
+    spu_write16(mut s, 0x180, 0x7fff)
+    spu_write16(mut s, 0x182, 0x7fff)
+    spu_write16(mut s, 0x1aa, 0xc000)
+}
+
+test "spu memory transfer manual write and DMA (ps1-tests)" {
+    let s = Spu.new()
+    // DTC register readback (ps1-tests memory-transfer testDtcRegister)
+    spu_write16(mut s, 0x1ac, 0xffff)
+    assert spu_read16(s, 0x1ac) == 0xffff
+    spu_write16(mut s, 0x1ac, 0x5555)
+    assert spu_read16(s, 0x1ac) == 0x5555
+    spu_write16(mut s, 0x1ac, 0xaaaa)
+    assert spu_read16(s, 0x1ac) == 0xaaaa
+    // control bits copied to status
+    spu_write16(mut s, 0x1aa, 0x0015)
+    assert (spu_read16(s, 0x1ae) & 0x3f) == 0x15
+    spu_write16(mut s, 0x1aa, 0x002a)
+    assert (spu_read16(s, 0x1ae) & 0x3f) == 0x2a
+    // manual FIFO write of "Hello there   :)"
+    spu_write16(mut s, 0x1ac, 4)
+    spu_write16(mut s, 0x1aa, 0x0000)
+    spu_write16(mut s, 0x1a6, 0x1000 / 8)
+    let msg: [u16; 8] = [0x6548, 0x6c6c, 0x206f, 0x6874, 0x7265, 0x2065, 0x3a20, 0x0029]
+    for w in msg { spu_write16(mut s, 0x1a8, w) }
+    spu_write16(mut s, 0x1aa, 0x0010)
+    assert (spu_read16(s, 0x1ae) & 0x400) == 0
+    assert spu_read16(s, 0x1a6) == 0x1000 / 8
+    spu_write16(mut s, 0x1a6, 0x1000 / 8)
+    assert spu_dma_read(mut s) == 0x6c6c6548
+    assert spu_dma_read(mut s) == 0x6874206f
+    assert spu_dma_read(mut s) == 0x20657265
+    assert spu_dma_read(mut s) == 0x00293a20
+    // DMA write and read back
+    let data: [u32; 4] = [0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00]
+    spu_test_upload(mut s, 0x2000, data)
+    spu_write16(mut s, 0x1a6, 0x2000 / 8)
+    assert spu_dma_read(mut s) == 0x11223344
+    assert spu_dma_read(mut s) == 0x55667788
+    assert spu_dma_read(mut s) == 0x99aabbcc
+    assert spu_dma_read(mut s) == 0xddeeff00
+}
+
+test "spu ADPCM voice output, loop flags and ENDX" {
+    let s = Spu.new()
+    // shift=8 filter=0, flags=loop start+end+repeat (0x07), nibbles 0x77
+    let block: [u32; 4] = [0x77770780, 0x77777777, 0x77777777, 0x77777777]
+    spu_test_upload(mut s, 0x1000, block)
+    spu_test_voice0(mut s, 0x1000)
+    spu_write16(mut s, 0x188, 1)
+    let peak: i32 = 0
+    let i: u64 = 0
+    while i < 60 {
+        let smp = spu_sample(mut s, 0)
+        let l = (smp & 0xffff).to_i16().to_i32()
+        if l < 0 { if - l > peak { peak = - l } } else if l > peak { peak = l }
+        i += 1
+    }
+    assert peak > 0
+    assert (spu_read16(s, 0x19c) & 1) != 0
+    // loop start copied block address 0x1010 to LSAX
+    assert spu_read16(s, 0xe) == 0x1000 / 8
+    // key off and release to zero
+    spu_write16(mut s, 0x18c, 1)
+    let j: u64 = 0
+    while j < 200 {
+        let _ = spu_sample(mut s, 0)
+        j += 1
+    }
+    assert spu_read16(s, 0xc) == 0
+}
+
+test "spu ADPCM filters and gaussian interpolation via capture buffer" {
+    let s = Spu.new()
+    // shift=12 filter=0, loop flags, constant nibble 7 -> ADPCM sample = 7
+    let block: [u32; 4] = [0x777707c0, 0x77777777, 0x77777777, 0x77777777]
+    spu_test_upload(mut s, 0x1000, block)
+    spu_test_voice0(mut s, 0x1000)
+    // freeze attack at full envelope by writing ENVX and frozen ADSR1
+    spu_write16(mut s, 0x8, 0x7fff) // attack shift 31 step 3: never steps
+    spu_write16(mut s, 0x188, 1)
+    spu_write16(mut s, 0xc, 0x7fff)
+    let i: u64 = 0
+    while i < 10 { let _ = spu_sample(mut s, 0); i += 1 }
+    // voice 1 capture buffer at 0x800: byte 0x810 (sample 9, 8-byte aligned)
+    spu_write16(mut s, 0x1a6, 0x810 / 8)
+    let w0 = spu_dma_read(mut s)
+    let v9 = (w0 & 0xffff).to_i16().to_i32()
+    // after history fills, gaussian at fraction 0 reproduces the 7 sample
+    assert v9 >= 5 && v9 <= 7
+}
+
+test "spu noise, capture buffers and IRQ" {
+    // CD capture buffers
+    let s = Spu.new()
+    spu_write16(mut s, 0x1ac, 4)
+    let cd: u32 = 0x12345678
+    let _ = spu_sample(mut s, cd)
+    let _ = spu_sample(mut s, cd)
+    spu_write16(mut s, 0x1a6, 0)
+    assert spu_dma_read(mut s) == 0x56785678
+    spu_write16(mut s, 0x1a6, 0x400 / 8)
+    assert spu_dma_read(mut s) == 0x12341234
+    // noise voice on a fresh SPU with fast noise rate
+    let s2 = Spu.new()
+    let block: [u32; 4] = [0x77770780, 0x77777777, 0x77777777, 0x77777777]
+    spu_test_upload(mut s2, 0x1000, block)
+    spu_test_voice0(mut s2, 0x1000)
+    spu_write16(mut s2, 0x1aa, 0xc000 | (0xf << 10) | (3 << 8))
+    spu_write16(mut s2, 0x194, 1)
+    spu_write16(mut s2, 0x188, 1)
+    let nzmax = 0i32
+    let i: u64 = 0
+    while i < 80 {
+        let smp = spu_sample(mut s2, 0)
+        let l = (smp & 0xffff).to_i16().to_i32()
+        if l < 0 { if - l > nzmax { nzmax = - l } } else if l > nzmax { nzmax = l }
+        i += 1
+    }
+    assert nzmax > 1000
+    // voice ADPCM IRQ at block address 0x1000
+    let s3 = Spu.new()
+    spu_test_upload(mut s3, 0x1000, block)
+    spu_test_voice0(mut s3, 0x1000)
+    spu_write16(mut s3, 0x1a4, 0x1000 / 8)
+    spu_write16(mut s3, 0x1aa, 0xc040)
+    spu_write16(mut s3, 0x188, 1)
+    let k: u64 = 0
+    while k < 4 { let _ = spu_sample(mut s3, 0); k += 1 }
+    assert spu_irq(mut s3)
+    assert !spu_irq(mut s3)
+    // capture IRQ at capture buffer 0
+    let s4 = Spu.new()
+    spu_write16(mut s4, 0x1ac, 4)
+    spu_write16(mut s4, 0x1a4, 0)
+    spu_write16(mut s4, 0x1aa, 0xc040)
+    let _ = spu_sample(mut s4, 0x12345678)
+    assert spu_irq(mut s4)
+}
+
+test "spu reverb formula and volume sweep" {
+    let s = Spu.new()
+    // ESA=0xfc00 (byte 0x7e000), size 0x2000
+    spu_write16(mut s, 0x1a2, 0xfc00)
+    spu_write16(mut s, 0x1d4, 0x10) // mLSAME
+    spu_write16(mut s, 0x1d6, 0x20) // mRSAME
+    spu_write16(mut s, 0x1e4, 0x30) // mLDIFF
+    spu_write16(mut s, 0x1e6, 0x40) // mRDIFF
+    spu_write16(mut s, 0x1f4, 0x50) // mLAPF1
+    spu_write16(mut s, 0x1f6, 0x60) // mRAPF1
+    spu_write16(mut s, 0x1f8, 0x70) // mLAPF2
+    spu_write16(mut s, 0x1fa, 0x80) // mRAPF2
+    spu_write16(mut s, 0x1c4, 0x7fff) // vIIR
+    spu_write16(mut s, 0x1ce, 0x0000) // vWALL
+    spu_write16(mut s, 0x1fc, 0x7fff) // vLIN
+    spu_write16(mut s, 0x1fe, 0x7fff) // vRIN
+    spu_write16(mut s, 0x1aa, 0xc084) // CD reverb enable + reverb master
+    let cd: u32 = 0x40004000
+    let _ = spu_sample(mut s, cd)
+    let _ = spu_sample(mut s, cd)
+    // Lin = (0x7fff*0x4000)>>15 = 0x3fff; same = (Lin*vIIR)>>15 = 0x3ffe
+    spu_write16(mut s, 0x1a6, 0xfc00 + 0x10)
+    let w0 = spu_dma_read(mut s)
+    assert (w0 & 0xffff) == 0x3ffe
+    // volume sweep on voice 1 left: direct 0x3fff then linear decrease
+    let s2 = Spu.new()
+    spu_write16(mut s2, 0x1aa, 0xc000)
+    spu_write16(mut s2, 0x10, 0x3fff)
+    spu_write16(mut s2, 0x12, 0x3fff)
+    spu_write16(mut s2, 0x14, 0x1000)
+    spu_write16(mut s2, 0x16, 0x1000 / 8)
+    spu_write16(mut s2, 0x18, 0x03ff)
+    spu_write16(mut s2, 0x1a, 0x0000)
+    let before = spu_read16(s2, 0x204).to_i16().to_i32()
+    assert before == 0x7ffe
+    spu_write16(mut s2, 0x10, 0xa003) // sweep: linear decrease shift 0 step 3
+    spu_write16(mut s2, 0x188, 2)
+    let j: u64 = 0
+    while j < 3 { let _ = spu_sample(mut s2, 0); j += 1 }
+    let after = spu_read16(s2, 0x204).to_i16().to_i32()
+    assert after < before
+    assert after == 0x7ffe - 3 * 0x2800
+}
+
+priv fn spu_test_pmon_capture(pmon: u16) -> u32 {
+    let s = Spu.new()
+    // voice 1 (index 0) constant nibble 7, shift 0 -> large env_out
+    spu_write16(mut s, 0x1a6, 0x1000 / 8)
+    spu_dma_write(mut s, 0x77770700)
+    spu_dma_write(mut s, 0x77777777)
+    spu_dma_write(mut s, 0x77777777)
+    spu_dma_write(mut s, 0x77777777)
+    // voice 3 (index 2) alternating 0,7 nibbles, shift 12
+    spu_write16(mut s, 0x1a6, 0x1040 / 8)
+    spu_dma_write(mut s, 0x700007c0)
+    spu_dma_write(mut s, 0x70707070)
+    spu_dma_write(mut s, 0x70707070)
+    spu_dma_write(mut s, 0x70707070)
+    // voice 1 at base 0x10, voice 3 at base 0x20
+    spu_write16(mut s, 0x10, 0)
+    spu_write16(mut s, 0x12, 0)
+    spu_write16(mut s, 0x14, 0x1000)
+    spu_write16(mut s, 0x16, 0x1000 / 8)
+    spu_write16(mut s, 0x18, 0x7fff)
+    spu_write16(mut s, 0x1a, 0x0000)
+    spu_write16(mut s, 0x20, 0)
+    spu_write16(mut s, 0x22, 0)
+    spu_write16(mut s, 0x24, 0x1000)
+    spu_write16(mut s, 0x26, 0x1040 / 8)
+    spu_write16(mut s, 0x28, 0x7fff)
+    spu_write16(mut s, 0x2a, 0x0000)
+    spu_write16(mut s, 0x190, pmon) // PMON0: bit2 modulates voice 2 by voice 1
+    spu_write16(mut s, 0x1aa, 0xc000)
+    spu_write16(mut s, 0x188, 0x6) // key on voice 1 and voice 3
+    spu_write16(mut s, 0x1c, 0x7fff)
+    spu_write16(mut s, 0x2c, 0x7fff)
+    let i: u64 = 0
+    while i < 12 { let _ = spu_sample(mut s, 0); i += 1 }
+    // capture voice 3 buffer starts at 0xc00; read samples 5..6 and 9..10
+    spu_write16(mut s, 0x1a6, 0xc08 / 8)
+    let a = spu_dma_read(mut s)
+    spu_write16(mut s, 0x1a6, 0xc10 / 8)
+    let b = spu_dma_read(mut s)
+    a ^ (b << 1)
+}
+
+test "spu pitch modulation changes modulated voice" {
+    let plain = spu_test_pmon_capture(0)
+    let mod = spu_test_pmon_capture(4)
+    assert plain != mod
+}

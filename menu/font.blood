@@ -1,0 +1,132 @@
+namespace menu
+
+/// A distance field font handed in by the page; see the file format beside the fonts.
+pub struct Font {
+    data: Vec<u8>
+    ok: bool = false
+    count: i32 = 0
+    cw: i32 = 0
+    ch: i32 = 0
+    base: i32 = 0
+    /// Advance in pixels at em size 48.
+    adv: f32 = 24.0
+    spread: f32 = 6.0
+}
+
+pub fn Font.new() -> Font { Font { data: Vec.filled(FONT_CAP, 0) } }
+
+priv fn le16(b: [u8], at: u64) -> i32 {
+    b[at].to_i32() + b[at + 1].to_i32() * 256
+}
+
+/// Takes a font only when every header field and the length agree; answers whether it did.
+pub fn Font.load(mut f: Font, b: [u8]) -> bool {
+    if b.len() < 24 || b.len() > FONT_CAP { return false }
+    if b[0] != 'B' || b[1] != 'S' || b[2] != 'D' || b[3] != 'F' { return false }
+    let first = le16(b, 4)
+    let count = le16(b, 6)
+    let cw = le16(b, 8)
+    let ch = le16(b, 10)
+    let em = le16(b, 12)
+    let base = le16(b, 14)
+    let adv = le16(b, 16)
+    let spread = le16(b, 18)
+    if first != 32 || count < 1 || count > 128 || em != 48 { return false }
+    if cw < 2 || cw > 128 || ch < 2 || ch > 128 || base < 0 || base > ch { return false }
+    if adv < 256 || adv > 25600 || spread < 1 || spread > 32 { return false }
+    if b.len() != 24 + (count * cw * ch).to_u64() { return false }
+    for i in 0..b.len() { f.data[i] = b[i] }
+    f.count = count
+    f.cw = cw
+    f.ch = ch
+    f.base = base
+    f.adv = adv.to_f32() / 256.0
+    f.spread = spread.to_f32()
+    f.ok = true
+    true
+}
+
+/// Characters a text lays out: one for each UTF-8 lead or stray byte.
+pub fn glyph_count(s: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s[i] < 0x80 || s[i] >= 0xC0 { n += 1 } }
+    n
+}
+
+pub fn Font.width(f: Font, chars: u64, px: f32, space: f32) -> f32 {
+    if chars == 0 { return 0.0 }
+    let n = std.num.min(chars, 4096).to_u32().to_f32()
+    n * (f.adv * px / 48.0 + space) - space
+}
+
+priv fn texel(f: Font, glyph: i32, x: i32, y: i32) -> f32 {
+    if x < 0 || y < 0 || x >= f.cw || y >= f.ch { return 0.0 }
+    f.data[(24 + (glyph * f.ch + y) * f.cw + x).to_u64()].to_f32()
+}
+
+/// How letters are laid on: `weight` thickens strokes by that many pixels at em size 48, and a `cell`
+/// over 0 cuts them from square dots of that many device pixels instead of smoothing their edges.
+@derive(Copy)
+pub struct Type {
+    col: u32 = C_WHITE
+    weight: f32 = 0.0
+    cell: i32 = 0
+}
+
+priv fn glyph(mut c: Canvas, f: Font, g: i32, pen: f32, baseline: i32, px: f32, t: Type) {
+    let k = px / 48.0
+    let left = pen - f.spread * k
+    let top = baseline.to_f32() - f.base.to_f32() * k
+    let x0 = std.num.max(std.f32.floor(left).to_i32(), 0)
+    let x1 = std.num.min(std.f32.ceil(left + f.cw.to_f32() * k).to_i32(), c.w)
+    let y0 = std.num.max(std.f32.floor(top).to_i32(), 0)
+    let y1 = std.num.min(std.f32.ceil(top + f.ch.to_f32() * k).to_i32(), c.h)
+    let step = std.num.max(t.cell, 1)
+    let half = step.to_f32() * 0.5
+    let y = y0 - y0 % step
+    while y < y1 {
+        let v = (y.to_f32() + half - top) / k - 0.5
+        let vy = std.f32.floor(v)
+        let fy = v - vy
+        let iy = vy.to_i32()
+        let x = x0 - x0 % step
+        while x < x1 {
+            let u = (x.to_f32() + half - left) / k - 0.5
+            let ux = std.f32.floor(u)
+            let fx = u - ux
+            let ix = ux.to_i32()
+            let a = texel(f, g, ix, iy) * (1.0 - fx) + texel(f, g, ix + 1, iy) * fx
+            let b = texel(f, g, ix, iy + 1) * (1.0 - fx) + texel(f, g, ix + 1, iy + 1) * fx
+            let s = a * (1.0 - fy) + b * fy
+            let alpha = ((s - 128.0) / 127.0 * f.spread + t.weight) * k + 0.5
+            if t.cell > 0 {
+                if alpha >= 0.5 { c.rect(x, y, step, step, t.col) }
+            } else if alpha > 0.0 { c.blend(x, y, t.col, (std.f32.min(alpha, 1.0) * 256.0).to_i32()) }
+            x += step
+        }
+        y += step
+    }
+}
+
+/// Draws a line of text from `x` on `baseline`.
+pub fn draw_text(mut c: Canvas, f: Font, s: [u8], x: f32, baseline: i32, px: f32, space: f32, t: Type) {
+    if !(px >= 1.0 && px <= 1024.0) { return }
+    let step = f.adv * px / 48.0 + space
+    let pen = x
+    for i in 0..s.len() {
+        let raw = s[i]
+        if raw >= 0x80 && raw < 0xC0 { continue }
+        let b = if raw >= 127 { '?' } else if raw < 32 { ' ' } else { raw }
+        let g = b.to_i32() - 32
+        if b != ' ' {
+            if f.ok && g < f.count {
+                glyph(mut c, f, g, pen, baseline, px, t)
+            } else {
+                // Without a font the words still take their place.
+                c.rect(pen.to_i32(), baseline - (px * 0.3).to_i32(), (step * 0.7).to_i32(), std.num.max((px * 0.1).to_i32(), 1), t.col)
+            }
+        }
+        pen += step
+        if pen >= c.w.to_f32() { return }
+    }
+}

@@ -1,0 +1,802 @@
+namespace gba
+
+priv fn ppu_test_z16(n: u64) -> Vec<u16> {
+    let v = Vec.with_capacity<u16>(n)
+    for _ in 0..n { v.push(0) }
+    v
+}
+
+priv fn ppu_test_z8(n: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(n)
+    for _ in 0..n { v.push(0) }
+    v
+}
+
+priv fn ppu_test_z32(n: u64) -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(n)
+    for _ in 0..n { v.push(0) }
+    v
+}
+
+priv fn ppu_test_oam() -> Vec<u16> {
+    let v = ppu_test_z16(512)
+    for i in 0..128u64 { v[i * 4] = 160 }
+    v
+}
+
+priv fn ppu_test_draw(mut p: Ppu, line: u32, io: Vec<u16>, pal: Vec<u16>,
+                      vram: Vec<u8>, oam: Vec<u16>) {
+    let ios = io.view_of()
+    let pals = pal.view_of()
+    let vrams = vram.view_of()
+    let oams = oam.view_of()
+    ppu_line(mut p, line, ios, pals, vrams, oams)
+}
+
+priv fn ppu_test_px(p: Ppu, x: u64, y: u64) -> u32 {
+    let f = ppu_frame(p)
+    f[y * 240u64 + x]
+}
+
+priv fn ppu_test_vblank(mut p: Ppu, io: Vec<u16>) {
+    let ios = io.view_of()
+    ppu_vblank(mut p, ios)
+}
+
+test "ppu backdrop forced blank and frame copy" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x001F
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF0000FF
+    assert ppu_test_px(p, 239, 0) == 0xFF0000FF
+    assert ppu_test_px(p, 0, 159) == 0
+    ppu_test_draw(mut p, 159, io, pal, vram, oam)
+    assert ppu_test_px(p, 239, 159) == 0xFF0000FF
+    io[0] = 0x80
+    ppu_test_draw(mut p, 2, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 2) == 0xFFFFFFFF
+    let out = ppu_test_z32(0)
+    ppu_frame_copy(p, mut out)
+    let o2 = ppu_test_z32(5)
+    ppu_frame_copy(p, mut o2)
+    assert o2[0] == 0xFF0000FF
+    let f = ppu_frame(p)
+    assert f.len() == 38400
+    let before = f[7]
+    ppu_test_draw(mut p, 160, io, pal, vram, oam)
+    assert ppu_test_px(p, 7, 0) == before
+}
+
+test "ppu color conversion and correction flag" {
+    assert ppu_color15(0x7FFF, false) == 0xFFFFFFFF
+    assert ppu_color15(0x001F, false) == 0xFF0000FF
+    assert ppu_color15(0x03E0, false) == 0xFF00FF00
+    assert ppu_color15(0x7C00, false) == 0xFFFF0000
+    assert ppu_color15(0x4210, false) == 0xFF848484
+    assert ppu_color15(0x4210, true) == 0xFF777777
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x4210
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF848484
+    ppu_set_color_correct(mut p, true)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF777777
+    ppu_set_color_correct(mut p, false)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF848484
+}
+
+test "ppu text 4bpp tile flips and palette bank" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    pal[2] = 0x03E0
+    pal[3] = 0x7C00
+    pal[4] = 0x03FF
+    pal[5] = 0x7FE0
+    pal[6] = 0x7C1F
+    pal[7] = 0x7FFF
+    pal[8] = 0x5294
+    pal[10] = 0x294A
+    pal[17] = 0x1111
+    vram[0x4000] = 0x21
+    vram[0x4001] = 0x43
+    vram[0x4002] = 0x65
+    vram[0x4003] = 0x87
+    vram[0x4000 + 28] = 0xA1
+    io[0] = 0x100
+    io[4] = 0x104
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x03E0, false)
+    assert ppu_test_px(p, 2, 0) == ppu_color15(0x7C00, false)
+    assert ppu_test_px(p, 3, 0) == ppu_color15(0x03FF, false)
+    assert ppu_test_px(p, 7, 0) == ppu_color15(0x5294, false)
+    ppu_test_draw(mut p, 1, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 1) == ppu_color15(0x7FFF, false)
+    vram[0x800] = 0x00
+    vram[0x801] = 0x04
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x5294, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x7FFF, false)
+    vram[0x800] = 0x00
+    vram[0x801] = 0x08
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x294A, false)
+    ppu_test_draw(mut p, 1, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 1) == ppu_color15(0x7FFF, false)
+    vram[0x800] = 0x00
+    vram[0x801] = 0x10
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x1111, false)
+}
+
+test "ppu text 8bpp transparent zero" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[5] = 0x001F
+    pal[6] = 0x03E0
+    vram[0x80] = 5
+    vram[0x81] = 6
+    vram[0x800] = 2
+    io[0] = 0x100
+    io[4] = 0x180
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x03E0, false)
+    assert ppu_test_px(p, 2, 0) == ppu_color15(0x7FFF, false)
+    assert ppu_test_px(p, 8, 0) == ppu_color15(0x7FFF, false)
+}
+
+test "ppu text scroll wrap and screen blocks" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    pal[2] = 0x03E0
+    vram[0x4000] = 0x11
+    for k in 0..4u64 { vram[0x4020 + k] = 0x22 }
+    vram[0x103E] = 1
+    io[0] = 0x100
+    io[4] = 0x4104
+    io[8] = 511
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x03E0, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x001F, false)
+    io[4] = 0xC104
+    vram[0x1000] = 1
+    vram[0x1800] = 0
+    vram[0x2000] = 1
+    io[8] = 256
+    io[9] = 256
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x03E0, false)
+    io[8] = 0
+    io[9] = 256
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+    io[8] = 256
+    io[9] = 0
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x03E0, false)
+}
+
+test "ppu affine background transforms wrap and references" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    for i in 1..9u32 {
+        pal[i] = ((i * 2) | 0x4000).to_u16()
+    }
+    pal[11] = 0x03E0
+    vram[0x4000] = 1
+    vram[0x4001] = 2
+    vram[0x4002] = 3
+    vram[0x4003] = 4
+    vram[0x4004] = 5
+    vram[0x4005] = 6
+    vram[0x4006] = 7
+    vram[0x4007] = 8
+    vram[0x4008] = 11
+    io[0] = 0x402
+    io[6] = 0x104
+    io[16] = 0x100
+    io[19] = 0x100
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(pal[1].to_u32() & 0x7FFF, false)
+    assert ppu_test_px(p, 7, 0) == ppu_color15(pal[8].to_u32() & 0x7FFF, false)
+    ppu_test_draw(mut p, 1, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 1) == ppu_color15(pal[11].to_u32() & 0x7FFF, false)
+    io[20] = 0x7F00
+    io[21] = 0
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(pal[8].to_u32() & 0x7FFF, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x7FFF, false)
+    io[6] = 0x2104
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(pal[1].to_u32() & 0x7FFF, false)
+    io[20] = 0xF800
+    io[21] = 0x0FFF
+    io[6] = 0x104
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x7FFF, false)
+    io[6] = 0x2104
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(pal[1].to_u32() & 0x7FFF, false)
+    io[20] = 0
+    io[21] = 0
+    io[17] = 0x100
+    io[19] = 0
+    io[6] = 0x104
+    ppu_test_vblank(mut p, io)
+    ppu_ref_write(mut p, 0, 5 << 8)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(pal[6].to_u32() & 0x7FFF, false)
+    ppu_ref_write(mut p, 0, 2 << 8)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(pal[3].to_u32() & 0x7FFF, false)
+    ppu_test_draw(mut p, 1, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 1) == ppu_color15(pal[4].to_u32() & 0x7FFF, false)
+}
+
+test "ppu bitmap modes 3 4 and 5" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[5] = 0x001F
+    vram[966] = 0x1F
+    io[0] = 0x403
+    io[6] = 0x104
+    io[16] = 0x100
+    io[19] = 0x100
+    io[22] = 0x200
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 2, io, pal, vram, oam)
+    assert ppu_test_px(p, 3, 2) == 0xFF0000FF
+    assert ppu_test_px(p, 2, 2) == 0xFF000000
+    vram[4] = 0xE0
+    vram[5] = 0x03
+    io[16] = 0x200
+    io[19] = 0x100
+    io[22] = 0
+    io[23] = 0
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF000000
+    assert ppu_test_px(p, 1, 0) == 0xFF00FF00
+    assert ppu_test_px(p, 2, 0) == 0xFF000000
+    vram[238 * 2] = 0x1F
+    vram[238 * 2 + 1] = 0
+    io[20] = (238 << 8) & 0xFFFF
+    io[21] = 0
+    io[22] = 0
+    io[23] = 0
+    ppu_test_vblank(mut p, io)
+    io[16] = 0x200
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF0000FF
+    assert ppu_test_px(p, 1, 0) == 0xFFFFFFFF
+    io[0] = 0x414
+    io[6] = 0x104
+    io[16] = 0x100
+    io[19] = 0x100
+    io[20] = 0
+    io[21] = 0
+    io[22] = 0x200
+    io[23] = 0
+    vram[0xA000 + 2 * 240 + 3] = 5
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 2, io, pal, vram, oam)
+    assert ppu_test_px(p, 3, 2) == 0xFF0000FF
+    assert ppu_test_px(p, 2, 2) == 0xFFFFFFFF
+    io[0] = 0x404
+    ppu_test_draw(mut p, 2, io, pal, vram, oam)
+    assert ppu_test_px(p, 3, 2) == 0xFFFFFFFF
+    io[0] = 0x405
+    io[16] = 0x100
+    io[19] = 0x100
+    io[20] = 0
+    io[21] = 0
+    io[22] = 127 << 8
+    io[23] = 0
+    vram[127 * 320 + 159 * 2] = 0x00
+    vram[127 * 320 + 159 * 2 + 1] = 0x7C
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 127, io, pal, vram, oam)
+    assert ppu_test_px(p, 159, 127) == 0xFFFF0000
+    assert ppu_test_px(p, 160, 127) == 0xFFFFFFFF
+    io[0] = 0x415
+    vram[0xA000 + 127 * 320 + 159 * 2] = 0x1F
+    vram[0xA000 + 127 * 320 + 159 * 2 + 1] = 0
+    ppu_test_vblank(mut p, io)
+    ppu_test_draw(mut p, 127, io, pal, vram, oam)
+    assert ppu_test_px(p, 159, 127) == 0xFF0000FF
+}
+
+test "ppu normal sprites flips and palette" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[256 + 16 + 1] = 0x001F
+    pal[256 + 16 + 2] = 0x03E0
+    pal[256 + 16 + 3] = 0x7FE0
+    pal[256 + 16 + 8] = 0x7C00
+    pal[256 + 16 + 10] = 0x03FF
+    vram[0x10000] = 0x21
+    vram[0x10001] = 0x43
+    vram[0x10002] = 0x65
+    vram[0x10003] = 0x87
+    vram[0x10000 + 28] = 0xA1
+    oam[0] = 20
+    oam[1] = 10
+    oam[2] = 0x1000
+    io[0] = 0x1000
+    ppu_test_draw(mut p, 20, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 20) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 11, 20) == ppu_color15(0x03E0, false)
+    assert ppu_test_px(p, 12, 20) == ppu_color15(0x7FE0, false)
+    ppu_test_draw(mut p, 19, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 19) == ppu_color15(0x7FFF, false)
+    oam[1] = 10 | (1 << 12)
+    ppu_test_draw(mut p, 20, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 20) == ppu_color15(0x7C00, false)
+    oam[1] = 10 | (1 << 13)
+    ppu_test_draw(mut p, 20, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 20) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 11, 20) == ppu_color15(0x03FF, false)
+    ppu_test_draw(mut p, 21, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 21) == ppu_color15(0x7FFF, false)
+}
+
+test "ppu sprite 8bpp mapping 1d and 2d" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[256 + 10] = 0x001F
+    pal[256 + 11] = 0x03E0
+    pal[256 + 20] = 0x7C00
+    pal[256 + 30] = 0x03FF
+    pal[256 + 40] = 0x7FE0
+    vram[0x10000 + 4 * 32] = 10
+    vram[0x10000 + 4 * 32 + 1] = 11
+    vram[0x10000 + 6 * 32] = 20
+    vram[0x10000 + 0x24 * 32] = 30
+    vram[0x10000 + 8 * 32] = 40
+    oam[0] = 0 | (1 << 13)
+    oam[1] = 0 | (1 << 14)
+    oam[2] = 4
+    io[0] = 0x1000
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x03E0, false)
+    assert ppu_test_px(p, 8, 0) == ppu_color15(0x7C00, false)
+    ppu_test_draw(mut p, 8, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 8) == ppu_color15(0x03FF, false)
+    io[0] = 0x1040
+    ppu_test_draw(mut p, 8, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 8) == ppu_color15(0x7FE0, false)
+}
+
+test "ppu sprite 4bpp mapping 1d and 2d" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[256 + 5] = 0x001F
+    pal[256 + 6] = 0x03E0
+    vram[0x10000 + 6 * 32] = 0x55
+    vram[0x10000 + 0x24 * 32] = 0x66
+    oam[0] = 0
+    oam[1] = 1 << 14
+    oam[2] = 4
+    io[0] = 0x1000
+    ppu_test_draw(mut p, 8, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 8) == ppu_color15(0x03E0, false)
+    io[0] = 0x1040
+    ppu_test_draw(mut p, 8, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 8) == ppu_color15(0x001F, false)
+}
+
+test "ppu sprite priorities and bg ordering" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    pal[256 + 1] = 0x03E0
+    pal[256 + 2] = 0x7C00
+    vram[0x4000] = 0x11
+    vram[0x10020] = 0x11
+    vram[0x10040] = 0x22
+    oam[0] = 0
+    oam[1] = 0
+    oam[2] = 1 | (1 << 10)
+    oam[4] = 0
+    oam[5] = 0
+    oam[6] = 2 | (0 << 10)
+    io[0] = 0x1000
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x03E0, false)
+    io[0] = 0x100 | 0x1000
+    io[4] = 0x104 | 1
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x03E0, false)
+    io[4] = 0x104
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+}
+
+test "ppu semi transparent and alpha brighten darken" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    pal[256 + 1] = 0x7C00
+    vram[0x4000] = 0x11
+    vram[0x10000] = 0x11
+    io[0] = 0x1100
+    io[4] = 0x104
+    oam[0] = 0 | (1 << 10)
+    oam[1] = 0
+    oam[2] = 0
+    io[40] = (1 << 6) | (1 << 8)
+    io[41] = 8 | (8 << 8)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(15 | (15 << 10), false)
+    io[41] = 16
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x7C00, false)
+    io[41] = 8 | (8 << 8)
+    io[40] = (1 << 6)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x7C00, false)
+    io[40] = (2 << 6) | (1 << 8) | (1 << 4)
+    io[42] = 16
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(15 | (15 << 10), false)
+    oam[0] = 160
+    io[0] = 0x100
+    io[4] = 0x104
+    io[40] = 0
+    pal[1] = 16
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF000084
+    io[40] = 0x81
+    io[42] = 8
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF7B7BBD
+    io[40] = 0xC1
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF000042
+    io[40] = 0x81
+    io[42] = 17
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFFFFFFFF
+    io[40] = 0xC1
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFF000000
+    io[40] = 0x20 | 0x80
+    io[0] = 0
+    pal[0] = 0x001F
+    io[42] = 16
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == 0xFFFFFFFF
+}
+
+test "ppu alpha blend two bgs and second target rules" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    pal[2] = 0x7C00
+    vram[0x4000] = 0x11
+    vram[0x8000] = 0x22
+    io[0] = 0x300
+    io[4] = 0x104
+    io[5] = 0x209
+    io[40] = (1 << 6) | 1 | (1 << 9)
+    io[41] = 8 | (8 << 8)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(15 | (15 << 10), false)
+    io[40] = (1 << 6) | 1 | (1 << 13)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+    io[40] = (1 << 6) | (1 << 1) | (1 << 9)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+}
+
+test "ppu windows 0 1 overlap and outside" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    pal[2] = 0x7C00
+    for k in 0..32u64 { vram[0x4000 + k] = 0x11 }
+    for k in 0..32u64 { vram[0x8000 + k] = 0x22 }
+    io[0] = 0x100 | 0x200 | 0x2000 | 0x4000
+    io[4] = 0x104
+    io[5] = 0x209
+    io[32] = (10 << 8) | 20
+    io[33] = (15 << 8) | 25
+    io[34] = (5 << 8) | 10
+    io[35] = (0 << 8) | 160
+    io[36] = 0x001 | 0x200
+    io[37] = 0
+    ppu_test_draw(mut p, 6, io, pal, vram, oam)
+    assert ppu_test_px(p, 9, 6) == ppu_color15(0x7FFF, false)
+    assert ppu_test_px(p, 10, 6) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 16, 6) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 20, 6) == ppu_color15(0x7C00, false)
+    assert ppu_test_px(p, 25, 6) == ppu_color15(0x7FFF, false)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x7FFF, false)
+    assert ppu_test_px(p, 15, 0) == ppu_color15(0x7C00, false)
+    io[32] = (100 << 8) | 50
+    ppu_test_draw(mut p, 6, io, pal, vram, oam)
+    assert ppu_test_px(p, 99, 6) == ppu_color15(0x7FFF, false)
+    assert ppu_test_px(p, 150, 6) == ppu_color15(0x001F, false)
+}
+
+test "ppu obj window" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    for k in 0..32u64 { vram[0x4000 + k] = 0x11 }
+    for k in 0..4u64 { vram[0x10000 + k] = 0x11 }
+    oam[0] = 10 | (2 << 10)
+    oam[1] = 10
+    oam[2] = 0
+    io[0] = 0x100 | 0x1000 | 0x8000
+    io[4] = 0x104
+    io[37] = 0x100
+    ppu_test_draw(mut p, 10, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 10) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 17, 10) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 9, 10) == ppu_color15(0x7FFF, false)
+    assert ppu_test_px(p, 18, 10) == ppu_color15(0x7FFF, false)
+    ppu_test_draw(mut p, 11, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 11) == ppu_color15(0x7FFF, false)
+}
+
+test "ppu window effect enable" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[1] = 0x001F
+    for k in 0..32u64 { vram[0x4000 + k] = 0x11 }
+    io[0] = 0x100 | 0x2000
+    io[4] = 0x104
+    io[32] = (10 << 8) | 20
+    io[34] = (0 << 8) | 160
+    io[36] = 0x01
+    io[37] = 0x01 | 0x20
+    io[40] = 0x01 | (2 << 6)
+    io[42] = 16
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 0) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 20, 0) == 0xFFFFFFFF
+}
+
+test "ppu affine sprite double size and rotation" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[256 + 1] = 0x001F
+    pal[256 + 2] = 0x03E0
+    pal[256 + 3] = 0x7C00
+    pal[256 + 4] = 0x03FF
+    pal[256 + 5] = 0x7FE0
+    pal[256 + 6] = 0x7C1F
+    vram[0x10000] = 0x11
+    vram[0x10001] = 0x22
+    vram[0x10002] = 0x33
+    vram[0x10003] = 0x44
+    vram[0x10000 + 28] = 0x55
+    oam[0] = 20 | (1 << 8) | (1 << 9)
+    oam[1] = 20
+    oam[2] = 0
+    oam[3] = 0x100
+    oam[7] = 0
+    oam[11] = 0
+    oam[15] = 0x100
+    io[0] = 0x1000
+    ppu_test_draw(mut p, 24, io, pal, vram, oam)
+    assert ppu_test_px(p, 24, 24) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 23, 24) == ppu_color15(0x7FFF, false)
+    assert ppu_test_px(p, 31, 24) == ppu_color15(0x03FF, false)
+    assert ppu_test_px(p, 32, 24) == ppu_color15(0x7FFF, false)
+    oam[0] = 0 | (1 << 8)
+    oam[1] = 0
+    oam[4] = 160
+    oam[3] = 0
+    oam[7] = 0x100
+    oam[11] = 0xFF00
+    oam[15] = 0
+    vram[0x10000 + 4] = 0x66
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x7FFF, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x7FE0, false)
+    assert ppu_test_px(p, 7, 0) == ppu_color15(0x7C1F, false)
+}
+
+test "ppu sprite mosaic and limits" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    pal[0] = 0x7FFF
+    pal[256 + 1] = 0x001F
+    pal[256 + 2] = 0x03E0
+    pal[256 + 3] = 0x7C00
+    pal[256 + 4] = 0x03FF
+    pal[256 + 5] = 0x7FE0
+    vram[0x10000] = 0x21
+    vram[0x10001] = 0x43
+    vram[0x10002] = 0x65
+    oam[0] = (1 << 12)
+    oam[1] = 0
+    oam[2] = 0
+    io[0] = 0x1000
+    io[38] = (1 << 8)
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 1, 0) == ppu_color15(0x001F, false)
+    assert ppu_test_px(p, 2, 0) == ppu_color15(0x7C00, false)
+    assert ppu_test_px(p, 3, 0) == ppu_color15(0x7C00, false)
+    assert ppu_test_px(p, 4, 0) == ppu_color15(0x7FE0, false)
+    for i in 0..128u64 {
+        let base = i * 4
+        oam[base] = 0
+        oam[base + 1] = 10
+        oam[base + 2] = if i == 119 { 1u16 } else { 0u16 }
+    }
+    for k in 0..4u64 { vram[0x10000 + k] = 0 }
+    for k in 0..4u64 { vram[0x10020 + k] = 0x11 }
+    io[38] = 0
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 0) == ppu_color15(0x001F, false)
+    io[0] = 0x1020
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 10, 0) == ppu_color15(0x7FFF, false)
+}
+
+test "ppu stripes and shades scenes" {
+    let p = Ppu.new()
+    let io = ppu_test_z16(43)
+    let pal = ppu_test_z16(512)
+    let vram = ppu_test_z8(98304)
+    let oam = ppu_test_oam()
+    io[0] = 0x100
+    io[4] = 0x104
+    pal[0] = 0x560B
+    pal[1] = 0x6290
+    for k in 0..32u64 { vram[0x4000 + k] = 0x11 }
+    let off = 0x800u64
+    while off < 0x1000 {
+        vram[off] = 1
+        vram[off + 1] = 0
+        off += 4
+    }
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 0) == ppu_color15(0x560B, false)
+    assert ppu_test_px(p, 7, 0) == ppu_color15(0x560B, false)
+    assert ppu_test_px(p, 8, 0) == ppu_color15(0x6290, false)
+    assert ppu_test_px(p, 16, 0) == ppu_color15(0x560B, false)
+    ppu_test_draw(mut p, 159, io, pal, vram, oam)
+    assert ppu_test_px(p, 0, 159) == ppu_color15(0x560B, false)
+    for i in 0..16u64 { pal[i] = ((i * 2) << 10).to_u16() }
+    for t in 0..16u64 {
+        let byte: u8 = (t * 0x11).to_u8()
+        for k in 0..32u64 { vram[0x4000 + t * 32 + k] = byte }
+    }
+    let row = 0u64
+    while row < 32 {
+        let c = 0u64
+        while c < 32 {
+            let ma = 0x800 + (row * 32 + c) * 2
+            vram[ma] = (c / 2).to_u8()
+            vram[ma + 1] = 0
+            c += 1
+        }
+        row += 1
+    }
+    ppu_test_draw(mut p, 0, io, pal, vram, oam)
+    assert ppu_test_px(p, 16, 0) == 0xFF100000
+    assert ppu_test_px(p, 224, 0) == 0xFFE70000
+}
+
+test "ppu out of bounds safe" {
+    let p = Ppu.new()
+    let io0 = ppu_test_z16(0)
+    let pal0 = ppu_test_z16(0)
+    let vram0 = ppu_test_z8(0)
+    let oam0 = ppu_test_z16(0)
+    ppu_test_draw(mut p, 0, io0, pal0, vram0, oam0)
+    let io = ppu_test_z16(43)
+    let vram = ppu_test_z8(4)
+    let oam = ppu_test_z16(3)
+    let pal = ppu_test_z16(1)
+    for m in 0..8u64 {
+        io[0] = (m | 0x80 | 0x1F00 | 0xE000).to_u16()
+        ppu_test_draw(mut p, 1, io, pal, vram, oam)
+        io[0] = (m | 0x1F00 | 0xE000).to_u16()
+        ppu_test_draw(mut p, 2, io, pal, vram, oam)
+    }
+    for i in 0..43u64 { io[i] = 0xFFFF }
+    ppu_test_draw(mut p, 3, io, pal, vram, oam)
+    let p2 = Ppu.new()
+    let out = ppu_test_z32(2)
+    ppu_frame_copy(p2, mut out)
+    assert out[0] == 0
+    io[0] = 0x100
+    io[4] = 0xFFFF
+    let vram2 = ppu_test_z8(98304)
+    let pal2 = ppu_test_z16(512)
+    let oam2 = ppu_test_z16(512)
+    ppu_test_draw(mut p, 4, io, pal2, vram2, oam2)
+    assert ppu_test_px(p, 0, 4) == ppu_color15(0, false) | 0
+}
+

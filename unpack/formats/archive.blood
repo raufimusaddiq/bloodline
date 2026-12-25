@@ -1,0 +1,169 @@
+/// One face over .zip and .7z: what is inside, and the members' bytes in order.
+namespace unpack
+
+pub struct Member {
+    pub name: str
+    pub size: u64
+    pub encrypted: bool
+}
+
+pub struct Archive {
+    file: u32
+    bytes: u64
+    pub members: Vec<Member>
+    zip: Vec<ZipMember>
+    seven: Vec<Seven>
+}
+
+pub fn Archive.zip(file: u32, bytes: u64) -> Archive needs { Source } fails { Bad } {
+    let zip = zip_list(file, bytes)?
+    let members: Vec<Member> = []
+    for m in zip { members.push(Member { name: m.name.clone(), size: m.size, encrypted: m.encrypted }) }
+    Archive { file, bytes, members, zip, seven: [] }
+}
+
+pub fn Archive.seven(file: u32, bytes: u64) -> Archive needs { Source } fails { Bad } {
+    let s = Seven.open(file, bytes)?
+    let members: Vec<Member> = []
+    for m in s.members {
+        members.push(Member { name: m.name.clone(), size: m.size, encrypted: s.folders[m.folder].aes })
+    }
+    let seven: Vec<Seven> = []
+    seven.push(move s)
+    Archive { file, bytes, members, zip: [], seven }
+}
+
+/// Where the taking of one member has got to.
+pub struct Taking {
+    pub member: u64
+    done: u64
+    crc: u32
+    /// ZIP: the packed input, and the inflater with what it has produced and not yet handed over.
+    feed: Feed
+    inflate: Vec<std.compress.gzip.Decoder>
+    held: Vec<u8>
+    held_at: u64
+    /// Whether the inflater has had the trailer it waits for.
+    closed: bool
+    /// 7z: the folder being decoded, kept from one member to the next.
+    stream: Vec<SevenStream>
+    folder: u64
+}
+
+pub fn Taking.new() -> Taking {
+    Taking { member: 0xFFFF_FFFF, done: 0, crc: 0, feed: Feed.memory([]), inflate: [], held: [], held_at: 0, closed: false, stream: [], folder: 0 }
+}
+
+const PIECE: u64 = 65536
+
+pub fn Taking.start(mut t: Taking, a: Archive, member: u64) needs { Source } fails { Bad } {
+    if member >= a.members.len() { fail damaged() }
+    t.member = member
+    t.done = 0
+    t.crc = 0
+    t.held.clear()
+    t.held_at = 0
+    t.inflate.clear()
+    t.closed = false
+    if a.seven.len() == 0 {
+        let at = zip_data(a.file, a.bytes, a.zip[member])?
+        t.feed = Feed.file(a.file, at, at + a.zip[member].packed)
+        if a.zip[member].method == 0 {
+            if a.zip[member].packed != a.zip[member].size { fail damaged() }
+        } else {
+            let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: a.members[member].size })
+            // The inflater reads gzip, which is deflate behind a ten byte header.
+            let head: [u8; 10] = [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF]
+            try { let _ = z.push_bounded(head, PIECE, mut t.held)? } catch { _ => fail damaged() }
+            t.inflate.push(move z)
+        }
+        return
+    }
+    let folder = a.seven[0].members[member].folder
+    let offset = a.seven[0].members[member].offset
+    if t.stream.len() == 0 || t.folder != folder || t.stream[0].at > offset {
+        t.stream.clear()
+        t.stream.push(seven_folder_start(a.seven[0].folders[folder], a.file)?)
+        t.folder = folder
+    }
+    // A solid folder has to be decoded from its start to reach a later member.
+    let waste = Vec.filled(PIECE, 0u8)
+    while t.stream[0].at < offset {
+        let n = std.num.min(PIECE, offset - t.stream[0].at)
+        t.stream[0].read(mut waste.slice_mut(0, n))?
+    }
+}
+
+priv fn take_inflated(mut t: Taking, crc: u64, size: u64, mut out: [u8]) -> u64 needs { Source } fails { Bad } {
+    let dry: u64 = 0
+    while t.held_at >= t.held.len() {
+        t.held.clear()
+        t.held_at = 0
+        let made: u64 = 0
+        try { made = t.inflate[0].push_bounded(b"", PIECE, mut t.held)?.1 } catch { _ => fail damaged() }
+        if made > 0 { break }
+        let n = std.num.min(PIECE, t.feed.left())
+        if n == 0 {
+            if t.closed {
+                let last: u64 = 0
+                try { last = t.inflate[0].finish_bounded(PIECE, mut t.held)? } catch { _ => fail damaged() }
+                if last == 0 { dry += 1 }
+                if dry > 2 { fail damaged() }
+                continue
+            }
+            t.closed = true
+            // The last bytes come out once the gzip trailer follows: checksum and length.
+            let trailer: [u8; 8] = [0; 8]
+            put_le32(mut trailer, 0, (crc & 0xFFFF_FFFF).to_u32())
+            put_le32(mut trailer, 4, (size & 0xFFFF_FFFF).to_u32())
+            try { let _ = t.inflate[0].push_bounded(trailer, PIECE, mut t.held)? } catch { _ => fail damaged() }
+            continue
+        }
+        let piece = Vec.filled(n, 0u8)
+        t.feed.take(mut piece.slice_mut(0, n))?
+        try { let _ = t.inflate[0].push_bounded(piece, PIECE, mut t.held)? } catch { _ => fail damaged() }
+    }
+    let n = std.num.min(out.len(), t.held.len() - t.held_at)
+    let _ = std.slice.copy_bytes(mut out[0..n], t.held[t.held_at..t.held_at + n])
+    t.held_at += n
+    n
+}
+
+/// The next bytes of the member into `out`; 0 once it is complete and its checksum holds.
+pub fn Taking.read(mut t: Taking, a: Archive, mut out: [u8]) -> u64 needs { Source } fails { Bad } {
+    let size = a.members[t.member].size
+    let n = std.num.min(out.len(), size - t.done)
+    if n == 0 {
+        let want: Option<u64> = if a.seven.len() == 0 { .Some(a.zip[t.member].crc) } else { a.seven[0].members[t.member].crc }
+        if want is .Some(crc) {
+            if t.crc.to_u64() != crc { fail bad("The archive is damaged: a file inside fails its check.") }
+        }
+        return 0
+    }
+    if a.seven.len() > 0 {
+        t.stream[0].read(mut out[0..n])?
+    } else if t.inflate.len() == 0 {
+        t.feed.take(mut out[0..n])?
+    } else {
+        n = take_inflated(mut t, a.zip[t.member].crc, size, mut out[0..n])?
+    }
+    t.crc = std.hash.crc32_from(t.crc, out[0..n])
+    t.done += n
+    n
+}
+
+/// A whole small member.
+pub fn Archive.slurp(a: Archive, member: u64, cap: u64) -> Vec<u8> needs { Source } fails { Bad } {
+    let size = a.members[member].size
+    if size > cap { fail damaged() }
+    let out = Vec.filled(size, 0u8)
+    let t = Taking.new()
+    t.start(a, member)?
+    let at: u64 = 0
+    while true {
+        let k = t.read(a, mut out.slice_mut(at, size))?
+        if k == 0 { break }
+        at += k
+    }
+    out
+}

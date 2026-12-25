@@ -1,0 +1,254 @@
+namespace menu
+
+// The altar and the two machines, drawn in hundredths of the altar's width. `x` runs from its
+// centre line and `y` upward from the floor is negative.
+
+/// Where one altar is drawn, and its thin line width in pixels.
+@derive(Copy)
+priv struct Frame {
+    cx: f32
+    base: f32
+    u: f32
+    hair: f32
+}
+
+priv fn frame(st: Station, scale: f32) -> Frame {
+    Frame { cx: st.cx.to_f32(), base: st.base.to_f32(), u: st.u, hair: std.f32.max(scale, 1.0) }
+}
+
+priv fn fx(f: Frame, x: f32) -> f32 { f.cx + x * f.u }
+
+priv fn fy(f: Frame, y: f32) -> f32 { f.base + y * f.u }
+
+priv fn face(mut c: Canvas, p: Pen, f: Frame, y0: f32, y1: f32, tl: f32, tr: f32, bl: f32, br: f32, l: Light) {
+    engrave_trap(mut c, p, fy(f, y0), fy(f, y1), fx(f, tl), fx(f, tr), fx(f, bl), fx(f, br), l)
+}
+
+priv fn block(mut c: Canvas, p: Pen, f: Frame, x: f32, y: f32, w: f32, h: f32, l: Light) {
+    engrave_rect(mut c, p, fx(f, x), fy(f, y), w * f.u, h * f.u, l)
+}
+
+priv fn disc(mut c: Canvas, p: Pen, f: Frame, x: f32, y: f32, rx: f32, ry: f32, l: Light) {
+    engrave_oval(mut c, p, fx(f, x), fy(f, y), rx * f.u, ry * f.u, l)
+}
+
+priv fn edge(mut c: Canvas, p: Pen, f: Frame, x0: f32, y0: f32, x1: f32, y1: f32, strength: i32) {
+    c.line(fx(f, x0), fy(f, y0), fx(f, x1), fy(f, y1), f.hair, C_INK3, strength * p.gain / 256)
+}
+
+/// A thin ellipse, or the part of it between two angles in turns.
+priv fn ring(mut c: Canvas, p: Pen, f: Frame, x: f32, y: f32, rx: f32, ry: f32, from: f32, to: f32, strength: i32) {
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    for i in 0i32..25 {
+        let a = 6.2831853 * (from + (to - from) * i.to_f32() / 24.0)
+        let nx = x + std.f32.cos(a) * rx
+        let ny = y + std.f32.sin(a) * ry
+        if i > 0 { edge(mut c, p, f, px, py, nx, ny, strength) }
+        px = nx
+        py = ny
+    }
+}
+
+priv fn dark(mut c: Canvas, f: Frame, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32) {
+    c.line(fx(f, x0), fy(f, y0), fx(f, x1), fy(f, y1), thick * f.u, C_BG, 256)
+}
+
+/// Stone altar: plinth, body with a carved panel, and a slab whose top is seen from a little above.
+pub fn draw_stone(mut c: Canvas, p: Pen, st: Station, scale: f32) {
+    let f = frame(st, scale)
+    // Plinth.
+    face(mut c, p, f, -11.0, -7.0, -43.0, 43.0, -46.0, 46.0, Light { base: 150, across: -60 })
+    face(mut c, p, f, -7.0, 0.0, -46.0, 46.0, -46.0, 46.0, Light { base: 92, across: -40, down: -34 })
+    edge(mut c, p, f, -46.0, -7.0, 46.0, -7.0, 210)
+    edge(mut c, p, f, -46.0, -7.0, -46.0, 0.0, 130)
+    // Body: front, then the side turned from the light.
+    face(mut c, p, f, -39.0, -11.0, -34.0, 30.0, -34.0, 30.0, Light { base: 118, across: -46, down: -26 })
+    face(mut c, p, f, -39.0, -11.0, 30.0, 37.0, 30.0, 37.0, Light { base: 40, down: -16 })
+    edge(mut c, p, f, -34.0, -39.0, -34.0, -11.0, 170)
+    edge(mut c, p, f, 30.0, -39.0, 30.0, -11.0, 90)
+    edge(mut c, p, f, 37.0, -39.0, 37.0, -11.0, 60)
+    // The slab's shadow on the body.
+    block(mut c, p, f, -34.0, -39.0, 71.0, 4.0, Light { base: 22, grain: 8 })
+    // Sunk panel with a drop in relief.
+    block(mut c, p, f, -16.0, -33.0, 28.0, 19.0, Light { base: 44, down: 26, grain: 8 })
+    edge(mut c, p, f, -16.0, -33.0, 12.0, -33.0, 60)
+    edge(mut c, p, f, -16.0, -14.0, 12.0, -14.0, 170)
+    edge(mut c, p, f, 12.0, -33.0, 12.0, -14.0, 110)
+    // Cracks.
+    dark(mut c, f, -28.0, -34.0, -25.0, -27.0, 0.5)
+    dark(mut c, f, -25.0, -27.0, -27.0, -23.0, 0.4)
+    dark(mut c, f, 21.0, -11.0, 23.0, -18.0, 0.5)
+    // Slab.
+    face(mut c, p, f, -57.0, -47.0, -38.0, 38.0, -45.0, 45.0, Light { base: 196, across: -92, down: 20 })
+    face(mut c, p, f, -47.0, -39.0, -45.0, 45.0, -45.0, 45.0, Light { base: 128, across: -62, down: -44 })
+    edge(mut c, p, f, -45.0, -47.0, 45.0, -47.0, 256)
+    edge(mut c, p, f, -38.0, -57.0, 38.0, -57.0, 140)
+    edge(mut c, p, f, -45.0, -47.0, -38.0, -57.0, 170)
+    edge(mut c, p, f, 45.0, -47.0, 38.0, -57.0, 90)
+    edge(mut c, p, f, -45.0, -39.0, 45.0, -39.0, 90)
+}
+
+// Bloodline's game pad in old game pixels, one row a line, its leftmost pixel in the highest bit.
+const PAD: [i32; 9] = [
+    0b0011111000001111100,
+    0b0111111100011111110,
+    0b1111011111111101111,
+    0b1111011111111111111,
+    0b1100000111110111011,
+    0b1111011101011111111,
+    0b1111011111111101111,
+    0b0111111100011111110,
+    0b0011111000001111100,
+]
+
+/// The site's game pad carved in an altar's front panel: bright red while its altar is lit, else dark red.
+pub fn draw_mark(mut c: Canvas, st: Station, scale: f32, lit: bool) {
+    let f = frame(st, scale)
+    let size = std.num.max((f.u * 1.25).to_i32(), 1)
+    let x0 = fx(f, -2.0).to_i32() - size * 19 / 2
+    let y0 = fy(f, -21.0).to_i32() - size * 9 / 2
+    for row in 0i32..9 {
+        let bits = PAD[row.to_u64()]
+        for col in 0i32..19 {
+            if ((bits >> (18 - col)) & 1) == 0 { continue }
+            // Lit from the upper left like the stone, with a dark edge underneath.
+            let low = row >= 7 || (row == 6 && col >= 8 && col <= 10)
+            let shine = (row == 0 && col <= 4) || (row == 1 && col <= 2) || (row == 2 && col == 0)
+            let ink = if lit { if shine { C_RED_HI } else if low { C_RED_DK } else { C_RED } } else if low { C_RED_BLK } else { C_RED_DK }
+            c.rect(x0 + col * size, y0 + row * size, size, size, ink)
+        }
+    }
+}
+
+/// The disc console without its lid.
+pub fn draw_console(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
+    let f = frame(st, scale)
+    disc(mut c, p, f, 0.0, -52.0, 33.0, 1.8, Light { base: 8, grain: 0 })
+    // Top, then front.
+    face(mut c, p, f, -82.0, -63.0, -27.0, 27.0, -32.0, 32.0, Light { base: 236, across: -100, down: -36, grain: 8 })
+    face(mut c, p, f, -63.0, -52.0, -32.0, 32.0, -32.0, 32.0, Light { base: 130, across: -60, down: -40, grain: 8 })
+    edge(mut c, p, f, -27.0, -82.0, 27.0, -82.0, 230)
+    edge(mut c, p, f, -27.0, -82.0, -32.0, -63.0, 200)
+    edge(mut c, p, f, 27.0, -82.0, 32.0, -63.0, 140)
+    edge(mut c, p, f, -32.0, -63.0, 32.0, -63.0, 256)
+    edge(mut c, p, f, -32.0, -63.0, -32.0, -52.0, 180)
+    edge(mut c, p, f, 32.0, -63.0, 32.0, -52.0, 100)
+    edge(mut c, p, f, -32.0, -52.0, 32.0, -52.0, 130)
+    // Two pad ports under two card slots.
+    for side in 0i32..2 {
+        let x: f32 = if side == 0 { -18.0 } else { 10.0 }
+        dark(mut c, f, x, -60.0, x + 8.0, -60.0, 0.9)
+        dark(mut c, f, x + 1.0, -56.0, x + 7.0, -56.0, 2.6)
+    }
+    for i in 0i32..5 {
+        let x = -3.0 + i.to_f32() * 1.5
+        dark(mut c, f, x, -60.5, x, -55.0, 0.5)
+    }
+    c.oval(fx(f, 26.0), fy(f, -57.5), 1.1 * f.u, 0.8 * f.u, if lit { C_RED } else { C_INK1 }, 256)
+    // Round keys and vents beside the well.
+    for side in 0i32..2 {
+        let x: f32 = if side == 0 { -23.5 } else { 23.5 }
+        disc(mut c, p, f, x, -67.0, 3.4, 1.9, Light { base: 30, grain: 0 })
+        disc(mut c, p, f, x, -67.8, 3.0, 1.6, Light { base: 236, across: -90, grain: 0 })
+        for i in 0i32..3 {
+            let y = -79.0 + i.to_f32() * 2.0
+            dark(mut c, f, x - 2.5, y, x + 2.5, y, 0.6)
+        }
+    }
+}
+
+/// The closed lid, with a turning glint when a disc spins beneath.
+pub fn draw_lid_closed(mut c: Canvas, p: Pen, st: Station, scale: f32) {
+    let f = frame(st, scale)
+    disc(mut c, p, f, 0.0, -72.0, 18.6, 8.6, Light { base: 36, grain: 0 })
+    disc(mut c, p, f, 0.0, -72.8, 17.6, 7.8, Light { base: 236, across: -130, down: -40, grain: 8 })
+    disc(mut c, p, f, 0.0, -72.8, 12.0, 5.2, Light { base: 130, across: 40, down: 30, grain: 8 })
+    disc(mut c, p, f, 0.0, -72.8, 3.4, 1.5, Light { base: 50, grain: 0 })
+    ring(mut c, p, f, 0.0, -72.8, 17.8, 8.0, 0.0, 1.0, 190)
+    ring(mut c, p, f, 0.0, -72.8, 12.0, 5.2, 0.55, 0.95, 150)
+    ring(mut c, p, f, 0.0, -72.8, 3.4, 1.5, 0.0, 1.0, 170)
+}
+
+/// The open well and the lid standing behind it; `open` runs 0 to 100.
+pub fn draw_lid_open(mut c: Canvas, p: Pen, st: Station, scale: f32, open: i32) {
+    let f = frame(st, scale)
+    let t = std.num.clamp(open, 0, 100).to_f32() / 100.0
+    disc(mut c, p, f, 0.0, -72.4, 18.6, 8.4, Light { base: 4, down: 44, grain: 6 })
+    disc(mut c, p, f, 0.0, -72.4, 3.0, 1.4, Light { base: 190, grain: 0 })
+    let ry = 7.8 + 9.8 * t
+    let y = -72.8 - (7.8 + ry) * t
+    disc(mut c, p, f, 0.0, y, 18.0, ry, Light { base: 130, across: -70, down: -30, grain: 8 })
+    disc(mut c, p, f, 0.0, y, 13.0, ry * 0.72, Light { base: 74, across: 40, grain: 8 })
+    disc(mut c, p, f, 0.0, y, 3.4, ry * 0.2, Light { base: 170, grain: 0 })
+    ring(mut c, p, f, 0.0, y, 18.0, ry, 0.0, 1.0, 200)
+    ring(mut c, p, f, 0.0, -72.4, 18.6, 8.4, 0.0, 1.0, 150)
+}
+
+/// A loose disc with its centre `y` hundredths above the floor.
+pub fn draw_disc(mut c: Canvas, p: Pen, st: Station, y: f32) {
+    let f = frame(st, 1.0)
+    disc(mut c, p, f, 0.0, y + 0.8, 16.0, 6.6, Light { base: 70, grain: 0 })
+    disc(mut c, p, f, 0.0, y, 16.0, 6.6, Light { base: 260, across: -150, down: 30, grain: 6 })
+    c.oval(fx(f, 0.0), fy(f, y), 6.0 * f.u, 2.5 * f.u, C_RED, 256)
+    c.oval(fx(f, 0.0), fy(f, y), 2.0 * f.u, 0.9 * f.u, C_BG, 256)
+}
+
+pub fn draw_handheld(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
+    let f = frame(st, scale)
+    disc(mut c, p, f, 0.0, -51.5, 33.0, 1.8, Light { base: 8, grain: 0 })
+    // Shoulder keys.
+    engrave_round(mut c, p, fx(f, -34.0), fy(f, -87.0), 17.0 * f.u, 7.0 * f.u, 3.0 * f.u, Light { base: 140, across: -40 })
+    engrave_round(mut c, p, fx(f, 17.0), fy(f, -87.0), 17.0 * f.u, 7.0 * f.u, 3.0 * f.u, Light { base: 100, across: -40 })
+    engrave_round(mut c, p, fx(f, -41.0), fy(f, -84.0), 82.0 * f.u, 33.0 * f.u, 13.0 * f.u, Light { base: 244, across: -100, down: -80, grain: 8 })
+    // The case's outline, lit from the upper left.
+    edge(mut c, p, f, -28.0, -84.0, 28.0, -84.0, 256)
+    edge(mut c, p, f, -41.0, -71.0, -41.0, -64.0, 220)
+    edge(mut c, p, f, 41.0, -71.0, 41.0, -64.0, 130)
+    edge(mut c, p, f, -28.0, -51.0, 28.0, -51.0, 140)
+    ring(mut c, p, f, -28.0, -71.0, 13.0, 13.0, 0.5, 0.75, 240)
+    ring(mut c, p, f, 28.0, -71.0, 13.0, 13.0, 0.75, 1.0, 190)
+    ring(mut c, p, f, -28.0, -64.0, 13.0, 13.0, 0.25, 0.5, 180)
+    ring(mut c, p, f, 28.0, -64.0, 13.0, 13.0, 0.0, 0.25, 130)
+    // Screen in its black frame.
+    engrave_round(mut c, p, fx(f, -19.0), fy(f, -81.0), 38.0 * f.u, 27.0 * f.u, 3.0 * f.u, Light { base: 14, grain: 4 })
+    block(mut c, p, f, -15.0, -78.0, 30.0, 21.0, Light { base: 30, across: 30, down: 14, grain: 8 })
+    edge(mut c, p, f, -15.0, -78.0, 15.0, -78.0, 170)
+    edge(mut c, p, f, -15.0, -57.0, 15.0, -57.0, 120)
+    edge(mut c, p, f, -15.0, -78.0, -15.0, -57.0, 150)
+    edge(mut c, p, f, 15.0, -78.0, 15.0, -57.0, 90)
+    if lit {
+        c.oval(fx(f, 0.0), fy(f, -67.5), 15.0 * f.u, 10.5 * f.u, C_RED_BLK, 200)
+    }
+    // Pad on the left.
+    dark(mut c, f, -34.5, -68.0, -23.5, -68.0, 4.6)
+    dark(mut c, f, -29.0, -73.5, -29.0, -62.5, 4.6)
+    c.oval(fx(f, -29.0), fy(f, -68.0), 1.2 * f.u, 1.2 * f.u, C_INK1, 256)
+    // Two keys on the right.
+    for side in 0i32..2 {
+        let x: f32 = if side == 0 { 32.5 } else { 25.5 }
+        let y: f32 = if side == 0 { -72.0 } else { -65.0 }
+        c.oval(fx(f, x), fy(f, y), 3.6 * f.u, 3.6 * f.u, C_BG, 256)
+        c.oval(fx(f, x), fy(f, y - 0.5), 2.6 * f.u, 2.6 * f.u, if lit { C_RED } else { C_INK1 }, 256)
+    }
+    for i in 0i32..3 {
+        let x = 24.0 + i.to_f32() * 3.0
+        dark(mut c, f, x, -58.0, x + 1.5, -54.5, 0.8)
+    }
+    dark(mut c, f, -33.0, -57.0, -28.0, -57.0, 1.4)
+    dark(mut c, f, -26.0, -57.0, -21.0, -57.0, 1.4)
+}
+
+/// A cartridge with its bottom at `y`, showing only what is above `cut`.
+pub fn draw_cart(mut c: Canvas, p: Pen, st: Station, y: f32, cut: f32) {
+    let top = y - 15.0
+    let seen = std.f32.min(15.0, cut - top)
+    if seen <= 0.5 { return }
+    let f = frame(st, 1.0)
+    block(mut c, p, f, -12.0, top, 24.0, seen, Light { base: 200, across: -80, grain: 8 })
+    edge(mut c, p, f, -12.0, top, 12.0, top, 256)
+    if seen > 6.0 {
+        let h = std.f32.min(seen - 6.0, 7.0)
+        c.line(fx(f, -7.0), fy(f, top + 6.0 + h * 0.5), fx(f, 7.0), fy(f, top + 6.0 + h * 0.5), h * f.u, C_RED, 256)
+    }
+}

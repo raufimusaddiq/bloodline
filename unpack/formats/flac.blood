@@ -1,0 +1,206 @@
+/// FLAC frames as chdman stores CD audio: 16 bit stereo, one frame after another with no header.
+namespace unpack
+
+@derive(Copy)
+priv struct Bits {
+    at: u64
+}
+
+priv fn bits_read(mut b: Bits, d: [u8], n: u64) -> u64 fails { Bad } {
+    if n > d.len() * 8 - b.at { fail damaged() }
+    let v: u64 = 0
+    let left = n
+    while left > 0 {
+        let used = b.at & 7
+        let k = std.num.min(8 - used, left)
+        let byte = d[b.at >> 3].to_u64()
+        v = (v << k) | ((byte >> (8 - used - k)) & ((1u64 << k) - 1))
+        b.at += k
+        left -= k
+    }
+    v
+}
+
+priv fn bits_signed(mut b: Bits, d: [u8], n: u64) -> i64 fails { Bad } {
+    if n == 0 { return 0 }
+    let v = bits_read(mut b, d, n)?.to_i64()
+    if v >= (1i64 << (n - 1).to_i64()) { v - (1i64 << n.to_i64()) } else { v }
+}
+
+priv fn bits_unary(mut b: Bits, d: [u8]) -> u64 fails { Bad } {
+    let n: u64 = 0
+    while bits_read(mut b, d, 1)? == 0 {
+        n += 1
+        if n > 1_000_000 { fail damaged() }
+    }
+    n
+}
+
+priv fn flac_residual(mut b: Bits, d: [u8], order: u64, mut out: [i64]) fails { Bad } {
+    let method = bits_read(mut b, d, 2)?
+    if method > 1 { fail damaged() }
+    let pbits = 4 + method
+    let porder = bits_read(mut b, d, 4)?
+    let parts = 1u64 << porder
+    let block = out.len()
+    if block % parts != 0 || block / parts < order { fail damaged() }
+    let i = order
+    for p in 0..parts {
+        let n = block / parts - (if p == 0 { order } else { 0 })
+        let k = bits_read(mut b, d, pbits)?
+        if k == (1u64 << pbits) - 1 {
+            let raw = bits_read(mut b, d, 5)?
+            for _ in 0..n {
+                out[i] = bits_signed(mut b, d, raw)?
+                i += 1
+            }
+        } else {
+            for _ in 0..n {
+                let q = bits_unary(mut b, d)?
+                let v = (q << k) | bits_read(mut b, d, k)?
+                if v > 0xFFFF_FFFF { fail damaged() }
+                out[i] = if (v & 1) == 0 { (v >> 1).to_i64() } else { -((v >> 1).to_i64()) - 1 }
+                i += 1
+            }
+        }
+    }
+}
+
+/// Samples are kept inside 32 bits, so damaged data cannot overflow a later sum.
+priv fn flac_hold(v: i64) -> i64 fails { Bad } {
+    if v > 0x7FFF_FFFF || v < -0x8000_0000 { fail damaged() }
+    v
+}
+
+priv fn flac_subframe(mut b: Bits, d: [u8], depth: u64, mut out: [i64]) fails { Bad } {
+    let block = out.len()
+    if bits_read(mut b, d, 1)? != 0 { fail damaged() }
+    let kind = bits_read(mut b, d, 6)?
+    let wasted: u64 = 0
+    if bits_read(mut b, d, 1)? == 1 { wasted = bits_unary(mut b, d)? + 1 }
+    if wasted >= depth { fail damaged() }
+    let bps = depth - wasted
+    if kind == 0 {
+        let v = bits_signed(mut b, d, bps)?
+        for i in 0..block { out[i] = v }
+    } else if kind == 1 {
+        for i in 0..block { out[i] = bits_signed(mut b, d, bps)? }
+    } else if kind >= 8 && kind <= 12 {
+        let order = kind - 8
+        if order > block { fail damaged() }
+        for i in 0..order { out[i] = bits_signed(mut b, d, bps)? }
+        flac_residual(mut b, d, order, mut out)?
+        for i in order..block {
+            let guess = if order == 0 {
+                0i64
+            } else if order == 1 {
+                out[i - 1]
+            } else if order == 2 {
+                2 * out[i - 1] - out[i - 2]
+            } else if order == 3 {
+                3 * out[i - 1] - 3 * out[i - 2] + out[i - 3]
+            } else {
+                4 * out[i - 1] - 6 * out[i - 2] + 4 * out[i - 3] - out[i - 4]
+            }
+            out[i] = flac_hold(out[i] + guess)?
+        }
+    } else if kind >= 32 {
+        let order = kind - 31
+        if order > block { fail damaged() }
+        for i in 0..order { out[i] = bits_signed(mut b, d, bps)? }
+        let precision = bits_read(mut b, d, 4)? + 1
+        if precision == 16 { fail damaged() }
+        let shift = bits_signed(mut b, d, 5)?
+        if shift < 0 { fail damaged() }
+        let coef: [i64; 32] = [0; 32]
+        for i in 0..order { coef[i] = bits_signed(mut b, d, precision)? }
+        flac_residual(mut b, d, order, mut out)?
+        let down = shift.to_u64()
+        for i in order..block {
+            let sum: i64 = 0
+            for j in 0..order { sum += coef[j] * out[i - 1 - j] }
+            out[i] = flac_hold(out[i] + (sum >> down.to_i64()))?
+        }
+    } else {
+        fail damaged()
+    }
+    if wasted > 0 {
+        for i in 0..block { out[i] = flac_hold(out[i] * (1i64 << wasted.to_i64()))? }
+    }
+}
+
+/// Decodes the frame at `start` into `out` as big-endian stereo samples.
+/// Returns (bytes of `d` used, bytes written).
+pub fn flac_frame(d: [u8], start: u64, mut left: Vec<i64>, mut right: Vec<i64>, mut out: [u8]) -> (u64, u64) fails { Bad } {
+    if start >= d.len() { fail damaged() }
+    let b = Bits { at: start * 8 }
+    if bits_read(mut b, d, 14)? != 0x3FFE { fail damaged() }
+    let _ = bits_read(mut b, d, 2)?
+    let size_code = bits_read(mut b, d, 4)?
+    let rate_code = bits_read(mut b, d, 4)?
+    let channels = bits_read(mut b, d, 4)?
+    let depth_code = bits_read(mut b, d, 3)?
+    let _ = bits_read(mut b, d, 1)?
+    // The frame or sample number, coded like UTF-8.
+    let first = bits_read(mut b, d, 8)?
+    let extra: u64 = 0
+    let mask: u64 = 0x80
+    while (first & mask) != 0 {
+        extra += 1
+        mask >>= 1
+    }
+    if extra == 1 || extra > 7 { fail damaged() }
+    if extra > 1 { let _ = bits_read(mut b, d, (extra - 1) * 8)? }
+    let block = if size_code == 1 {
+        192u64
+    } else if size_code >= 2 && size_code <= 5 {
+        576u64 << (size_code - 2)
+    } else if size_code == 6 {
+        bits_read(mut b, d, 8)? + 1
+    } else if size_code == 7 {
+        bits_read(mut b, d, 16)? + 1
+    } else if size_code >= 8 {
+        256u64 << (size_code - 8)
+    } else {
+        fail damaged()
+    }
+    if rate_code == 12 { let _ = bits_read(mut b, d, 8)? }
+    if rate_code == 13 || rate_code == 14 { let _ = bits_read(mut b, d, 16)? }
+    let _ = bits_read(mut b, d, 8)?
+    if (depth_code != 4 && depth_code != 0) || (channels != 1 && (channels < 8 || channels > 10)) { fail damaged() }
+    if block * 4 > out.len() { fail damaged() }
+    left.clear()
+    right.clear()
+    for _ in 0..block {
+        left.push(0)
+        right.push(0)
+    }
+    flac_subframe(mut b, d, if channels == 9 { 17 } else { 16 }, mut left.slice_mut(0, block))?
+    flac_subframe(mut b, d, if channels == 8 || channels == 10 { 17 } else { 16 }, mut right.slice_mut(0, block))?
+    let end = (b.at + 7) / 8 + 2
+    if end > d.len() { fail damaged() }
+    for i in 0..block {
+        let x = left[i]
+        let y = right[i]
+        let l = x
+        let r = y
+        if channels == 8 {
+            r = x - y
+        } else if channels == 9 {
+            l = x + y
+        } else if channels == 10 {
+            let mid = (x * 2) | (y & 1)
+            l = (mid + y) >> 1
+            r = (mid - y) >> 1
+        }
+        flac_put(mut out, i * 4, l)
+        flac_put(mut out, i * 4 + 2, r)
+    }
+    (end - start, block * 4)
+}
+
+priv fn flac_put(mut out: [u8], at: u64, v: i64) {
+    let w = (v & 0xFFFF).to_u64()
+    out[at] = (w >> 8).to_u8()
+    out[at + 1] = (w & 0xFF).to_u8()
+}

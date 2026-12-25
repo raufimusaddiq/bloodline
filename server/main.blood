@@ -1,0 +1,250 @@
+/// Serves the games page, its scripts and the two emulator cores.
+namespace server
+
+priv const PORT: u16 = 8080
+priv const CSP: str = "default-src 'none'; font-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+/// Where `index.html` says which build its files belong to.
+priv const VERSION_MARK: str = "__V__"
+priv const FOREVER: str = "public, max-age=31536000, immutable"
+
+priv struct Asset {
+    name: str
+    kind: str
+    plain: Vec<u8>
+    packed: Vec<u8>
+}
+
+priv struct Site {
+    version: str
+    /// The page first, then every file under `/v/<version>/`.
+    assets: Vec<Asset>
+}
+
+priv fn server_names() -> Vec<str> {
+    ["index.html", "app.css", "app.js", "menu.js", "worker.js", "worklet.js", "unpack.js", "psx.wasm", "gba.wasm", "unpack.wasm", "menu.wasm",
+        "OpenMonoKinky-Regular.woff2", "OpenMono-CondensedMedium.woff2", "OpenMono-Bold.woff2",
+        "OFL.txt", "OpenBIOS-LICENSE.txt", "text.sdf", "icon.png", "touch.png", "og.png"]
+}
+
+priv fn server_type(name: str) -> str {
+    if name.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if name.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if name.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else if name.ends_with(".wasm") {
+        "application/wasm"
+    } else if name.ends_with(".woff2") {
+        "font/woff2"
+    } else if name.ends_with(".png") {
+        "image/png"
+    } else if name.ends_with(".txt") {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+priv fn server_asset(name: str, move plain: Vec<u8>) -> Asset {
+    let packed = std.compress.gzip.compress_level(plain, 9)
+    Asset { name: name.clone(), kind: server_type(name), plain, packed }
+}
+
+/// Every file name and byte goes into the version, so a changed core gets a new address and a new page.
+priv fn server_site(move files: Vec<Vec<u8>>) -> Site {
+    let names = server_names()
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..names.len() {
+        all.push_str(names[i])
+        all.push_u64_le(files[i].len())
+        all.push_bytes(files[i].view_of())
+    }
+    let digest: str = std.enc.hex_str(std.hash.blake3(all.view_of()))
+    let version: str = digest[0..16].clone()
+    let assets: Vec<Asset> = []
+    for i in 0..names.len() {
+        let body: Vec<u8> = std.mem.take(mut files[i])
+        if i == 0 {
+            let page: str = std.text.from_utf8_lossy(body)
+            assets.push(server_asset(names[i], std.bytes.of_str(page.replace(VERSION_MARK, version))))
+        } else {
+            assets.push(server_asset(names[i], move body))
+        }
+    }
+    Site { version, assets }
+}
+
+priv fn server_load(dir: str) -> Site needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<Vec<u8>> = []
+    for name in server_names() {
+        let path: str = std.path.join(dir, name)
+        // Without menu.wasm the page uses its own plain screens.
+        let body: Vec<u8> = if name == "menu.wasm" && !std.sys.Fs.exists(path)? { [] } else { std.sys.Fs.read(path)? }
+        files.push(move body)
+    }
+    server_site(move files)
+}
+
+priv fn server_secure(move response: http.Response) -> http.Response {
+    response
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Cross-Origin-Resource-Policy", "same-origin")
+        .with_header("Content-Security-Policy", CSP)
+}
+
+priv fn server_etag_matches(header: str, etag: str) -> bool {
+    for part in header.split(",") {
+        let candidate: str = part.trim()
+        if candidate == "*" || candidate == etag {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `Accept-Encoding` allows gzip: listed, and not with a quality of zero.
+priv fn server_gzip_ok(header: str) -> bool {
+    for part in header.split(",") {
+        let fields = part.split(";")
+        if fields.len() == 0 || fields[0].trim() != "gzip" { continue }
+        if fields.len() < 2 { return true }
+        let q: str = fields[1].trim()
+        return q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000"
+    }
+    false
+}
+
+priv fn server_file(asset: Asset, etag: str, cache: str, req: http.Request) -> http.Response {
+    // A woff2 is compressed already, and gzip would only grow it.
+    let zipped = asset.packed.len() < asset.plain.len() && server_gzip_ok(req.header("accept-encoding") ?? "")
+    let tag: str = if zipped { "\"${etag}-gz\"" } else { "\"${etag}\"" }
+    let fresh = server_etag_matches(req.header("if-none-match") ?? "", tag)
+    let response = if fresh {
+        http.Response.empty(304u16)
+    } else if zipped {
+        http.Response.bytes(200u16, asset.packed.clone()).with_header("Content-Encoding", "gzip")
+    } else {
+        http.Response.bytes(200u16, asset.plain.clone())
+    }
+    server_secure(response
+        .with_header("Content-Type", asset.kind)
+        .with_header("Cache-Control", cache)
+        .with_header("Vary", "Accept-Encoding")
+        .with_header("ETag", tag))
+}
+
+priv layer StaticSite(move site: Site): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", 0u32)?
+        b.add(http.Method.Get, "/healthz", 100u32)?
+        // The link preview keeps one address: apps ask for it long after a new version is out.
+        b.add(http.Method.Get, "/og.png", 101u32)?
+        for i in 1..site.assets.len() {
+            if site.assets[i].plain.len() == 0 { continue }
+            b.add(http.Method.Get, "/v/${site.version}/${site.assets[i].name}", i.to_u32())?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) {
+            return server_secure(move response)
+        }
+        let id = req.route_id().to_u64()
+        if id == 100 {
+            return server_secure(http.Response.ok("ok")
+                .with_header("Content-Type", "text/plain; charset=utf-8")
+                .with_header("Cache-Control", "no-store"))
+        }
+        if id == 101 {
+            return server_file(site.assets[site.assets.len() - 1], site.version, "public, max-age=86400", req)
+                .with_header("Cross-Origin-Resource-Policy", "cross-origin")
+        }
+        let cache: str = if id == 0 { "no-cache" } else { FOREVER }
+        server_file(site.assets[id], site.version, cache, req)
+    }
+}
+
+priv fn server_check(port: u16) -> bool needs { std.sys.Net } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    defer { std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.send(fd, "GET /healthz HTTP/1.1\r\nHost: games.musaddiqr.com\r\nConnection: close\r\n\r\n") catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = std.sys.Net.recv_upto(fd, mut buf, 4096u64) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if n == 0u64 { return false }
+    let body: [u8] = buf.view_of()
+    if body.len() < 12u64 { return false }
+    std.bytes.eq_ignore_ascii_case(body, 0u64, 12u64, "HTTP/1.1 200")
+}
+
+priv fn server_port(text: str) -> Option<u16> {
+    let n: u64 = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if n == 0u64 || n > 65535u64 { return .None }
+    .Some(n.to_u16())
+}
+
+priv fn server_run(dir: str, port: u16) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
+    let site: Site = server_load(dir) catch {
+        std.sys.IoError { .. } => return .Err("server: cannot read the site files in $dir"),
+    }
+    let listener: std.os.Fd = http.listen_on(http.ANY_ADDR, port) catch {
+        std.sys.IoError { .. } => return .Err("server: cannot listen on port ${port}"),
+    }
+    defer { std.sys.Net.close_quiet(move listener) }
+    let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch {
+        std.sys.IoError { .. } => return .Err("server: cannot watch signals"),
+    }
+    defer signals.close() ?? ()
+    provide { StaticSite(move site) } {
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, |_ms: u64| -> http.TickAction {
+            http.TickAction.Continue
+        }) catch {
+            std.sys.IoError { .. } => return .Err("server: failed while serving"),
+            _ => return .Err("server: route conflict"),
+        }
+    }
+    .Ok(())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let usage: str = "usage: server <site-dir> [port] | server --check [port]"
+        let args: Vec<str> = std.os.args()
+        if args.len() == 0u64 {
+            std.sys.Stdio.eprintln(usage)
+            return 2
+        }
+        let port: u16 = if args.len() > 1u64 {
+            match server_port(args[1u64]) {
+                .Some(p) => p,
+                .None => {
+                    std.sys.Stdio.eprintln(usage)
+                    return 2
+                }
+            }
+        } else {
+            PORT
+        }
+        if args[0u64] == "--check" {
+            return if server_check(port) { 0 } else { 1 }
+        }
+        match server_run(args[0u64], port) {
+            .Ok(_) => 0,
+            .Err(message) => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+        }
+    }
+}

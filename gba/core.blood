@@ -1,0 +1,133 @@
+namespace gba
+
+// What the page sees: one loaded cartridge, its save and the sound waiting to be played.
+
+const core_AUDIO_CAP: u64 = 96000
+// 2026-01-01 00:00:00 UTC. The page gives no clock, so the cartridge's starts here.
+const core_RTC_BASE: u64 = 1767225600
+const core_FRAME_DONE: u32 = 0
+const core_STOPPED: u32 = 2
+
+pub struct Core {
+    pub m: Machine
+    /// Interleaved stereo at 48 kHz that the host has not taken yet.
+    pub audio: Vec<f32>
+    pub audio_len: u64
+    scratch: Vec<f32>
+    pub loaded: bool
+    pub frames: u64
+    pub error: str
+}
+
+pub fn Core.new() -> Core {
+    Core {
+        m: Machine.new(),
+        audio: Vec.filled(core_AUDIO_CAP, 0.0),
+        audio_len: 0,
+        scratch: Vec.filled(8192, 0.0),
+        loaded: false,
+        frames: 0,
+        error: "",
+    }
+}
+
+priv fn core_refuse(mut c: Core, why: str) -> bool {
+    c.error = why.clone()
+    false
+}
+
+priv fn core_load_rom(mut c: Core, data: [u8]) -> bool {
+    if data.len() < 192 || data.len() > 0x2000000 || (data[0xB2] != 0x96 && data[3] != 0xEA) {
+        return core_refuse(mut c, "This is not a GBA game.")
+    }
+    c.m.cart = Cart.new()
+    cart_set_type(mut c.m.cart, cart_detect(data))
+    c.m.has_rtc = cart_has(data, b"SIIRTC_V")
+    cart_set_time(mut c.m.cart, core_RTC_BASE)
+    if !cpu_load_rom(mut c.m, data) { return core_refuse(mut c, "This is not a GBA game.") }
+    c.loaded = true
+    c.frames = 0
+    c.audio_len = 0
+    true
+}
+
+priv fn core_load_save(mut c: Core, data: [u8]) -> bool {
+    let n: u64 = data.len()
+    let kind: u32 = cart_kind(c.m.cart)
+    let want: u32 = if n == 512 { CART_SAVE_EEPROM512 }
+        else if n == 8192 { CART_SAVE_EEPROM8K }
+        else if n == 32768 { CART_SAVE_SRAM }
+        else if n == 65536 { CART_SAVE_FLASH64 }
+        else if n == 131072 { CART_SAVE_FLASH128 }
+        else { return core_refuse(mut c, "This file is not a GBA save.") }
+    // The game's own type wins; the file decides only what detection cannot.
+    let eeprom: bool = kind == CART_SAVE_EEPROM512 && want == CART_SAVE_EEPROM8K
+    if kind == CART_SAVE_NONE || eeprom { cart_set_type(mut c.m.cart, want) }
+    let _n = cart_load(mut c.m.cart, data)
+    true
+}
+
+pub fn Core.load(mut c: Core, kind: u32, data: [u8]) -> bool {
+    c.error = ""
+    if kind == 1 { return core_load_rom(mut c, data) }
+    if kind == 5 { return core_load_save(mut c, data) }
+    core_refuse(mut c, "This console does not take that kind of file.")
+}
+
+pub fn Core.reset(mut c: Core) {
+    if !c.loaded { return }
+    cpu_reset(mut c.m)
+    c.audio_len = 0
+}
+
+pub fn Core.buttons(mut c: Core, pad: u32, mask: u32) {
+    if pad != 0 { return }
+    let keys: u32 = mask & 0x3FF
+    if keys == c.m.keys { return }
+    c.m.keys = keys
+    bus_check_keys(mut c.m)
+}
+
+pub fn Core.run_frame(mut c: Core) -> u32 {
+    if !c.loaded {
+        c.error = "No game is loaded."
+        return core_STOPPED
+    }
+    sys_run_frame(mut c.m)
+    c.frames += 1
+    if c.m.has_rtc && c.frames % 60 == 0 { c.m.cart.rtc_unix += 1 }
+    core_collect_audio(mut c)
+    core_FRAME_DONE
+}
+
+priv fn core_collect_audio(mut c: Core) {
+    let got: u64 = apu_take(mut c.m.apu, mut c.scratch.items.slice_mut(0, 8192)).to_u64()
+    // Keep about a second; the oldest goes first.
+    if c.audio_len + got > core_AUDIO_CAP {
+        let drop: u64 = c.audio_len + got - core_AUDIO_CAP
+        for i in drop..c.audio_len { c.audio[i - drop] = c.audio[i] }
+        c.audio_len -= drop
+    }
+    for i in 0..got { c.audio[c.audio_len + i] = c.scratch[i] }
+    c.audio_len += got
+}
+
+/// Move up to `out.len() / 2` stereo frames into `out` and return how many.
+pub fn Core.take_audio(mut c: Core, mut out: [f32]) -> u64 {
+    let n: u64 = std.num.min((out.len() / 2) * 2, c.audio_len)
+    for i in 0..n { out[i] = c.audio[i] }
+    for i in n..c.audio_len { c.audio[i - n] = c.audio[i] }
+    c.audio_len -= n
+    n / 2
+}
+
+pub fn Core.save_size(c: Core, card: u32) -> u64 {
+    if card == 0 { c.m.cart.save_len.to_u64() } else { 0 }
+}
+
+pub fn Core.save_read(c: Core, card: u32, mut out: [u8]) -> u64 {
+    let n: u64 = c.save_size(card)
+    if n == 0 || out.len() < n { return 0 }
+    for i in 0..n { out[i] = c.m.cart.data[i] }
+    n
+}

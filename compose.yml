@@ -1,0 +1,34 @@
+# https://games.musaddiqr.com, behind the host's Caddy (proxy to games:8080).
+name: games
+
+services:
+  games:
+    container_name: games
+    image: games:local
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    networks:
+      - idx_default
+    healthcheck:
+      test: ["CMD", "/app/server", "--check"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+networks:
+  idx_default:
+    external: true
