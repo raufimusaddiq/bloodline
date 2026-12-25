@@ -474,7 +474,15 @@ test "bios files load exec" {
     bios_test_step(mut m)
     assert files_ft_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180004) == 0x801F_FD00
-    assert (bios_r32(mut m, 0x180008) & 0x405) == 0x405
+    assert (bios_r32(mut m, 0x180008) & 0x405) == 0x401
+    // The disc's events are open and its interrupts let through before any program starts.
+    let ev = bios_r32(mut m, 0x120)
+    let specs: [u32; 5] = [0x10, 0x20, 0x40, 0x80, 0x8000]
+    for i in 0..5u32 {
+        assert bios_r32(mut m, ev + i * 0x1C) == 0xF000_0003
+        assert bios_r32(mut m, ev + i * 0x1C + 8) == specs[i.to_u64()]
+    }
+    assert (bios_r32(mut m, 0x1F80_1074) & 0xC) == 0xC
 }
 
 @overflow(wrap)

@@ -341,6 +341,7 @@ priv fn bios_start(mut m: Machine) -> BiosStep {
         }
         // This trap runs again for every sector the boot waits for; the intro is for once.
         m.skip_intro = false
+        bios_handoff(mut m)
     }
     if m.exe_pending {
         m.exe_pending = false

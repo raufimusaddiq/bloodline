@@ -1784,6 +1784,7 @@ priv fn files_adddel_run(mut m: Machine, state: u32) -> BiosStep {
                 bios_w32(mut m, at + i * 4, bios_r32(mut m, arg + i * 4))
                 i += 1
             }
+            lib_flushcache(mut m)
             files_st_set(mut m, state, 5, at)
             let initp = bios_r32(mut m, at + 0x10)
             if initp == 0 {
@@ -2091,12 +2092,15 @@ priv fn files_load_run(mut m: Machine, path: u32, header: u32, load_body: u32, s
         files_st_set(mut m, state, 3, path)
         files_st_set(mut m, state, 4, header)
         files_st_set(mut m, state, 5, load_body)
+        // Before the program goes in is as good as after: nothing runs in between.
+        if load_body != 0 { lib_flushcache(mut m) }
     }
     if files_st_get(mut m, state, 2) == 1 {
         let id_out = files_S_TEMP + 0x10
         let rest_out = files_S_TEMP + 0x14
         let dcb = files_split(mut m, files_st_get(mut m, state, 3), id_out, rest_out)
         if dcb == 0 {
+            files_set_psxerrno(mut m, 19)
             files_st_set(mut m, state, 0, 0)
             return .Done
         }
@@ -2116,6 +2120,7 @@ priv fn files_load_run(mut m: Machine, path: u32, header: u32, load_body: u32, s
         } else {
             let filename = bios_r32(mut m, rest_out)
             if files_cd_canon(mut m, filename) == 0xFFFF_FFFF {
+                files_set_psxerrno(mut m, 2)
                 files_st_set(mut m, state, 0, 0)
                 return .Done
             }
@@ -2200,6 +2205,7 @@ priv fn files_load_run(mut m: Machine, path: u32, header: u32, load_body: u32, s
         let r = files_cd_load_path(mut m, files_S_MISC, false)
         if r is .Again { return .Again }
         if files_st_get(mut m, files_S_MISC, 1) == 0 {
+            files_set_psxerrno(mut m, 2)
             files_st_set(mut m, state, 0, 0)
             return .Done
         }
@@ -2210,6 +2216,7 @@ priv fn files_load_run(mut m: Machine, path: u32, header: u32, load_body: u32, s
         let r = files_cd_walk_step(mut m)
         if r is .Again { return .Again }
         if bios_r32(mut m, files_F_WALK + 0) != 3 {
+            files_set_psxerrno(mut m, 2)
             files_st_set(mut m, state, 0, 0)
             return .Done
         }
@@ -2575,6 +2582,8 @@ BOOTSTRAP LOADER
         let threads = bios_r32(mut m, files_F_BOOT + files_B_THREADS)
         kernel_init(mut m, events, threads)
         files_write_ptrs(mut m)
+        files_cd_hardware(mut m)
+        files_cd_relink(mut m, events)
         bios_log(mut m, "boot file     : ")
         files_log_cstr(mut m, files_F_BINPATH)
         bios_log(mut m, "
@@ -2987,13 +2996,27 @@ priv fn files_card_ret(mut m: Machine, fcb: u32, err: u32) {
     let _ = bios_ret(mut m, if err == 0 { 0 } else { 1 })
 }
 
-// SetConf empties the kernel's lists; the disc's interrupt handlers and five events go back in.
+priv fn files_cd_handlers(mut m: Machine) {
+    let a90 = bios_r32(mut m, 0x200 + 0x90 * 4)
+    let a91 = bios_r32(mut m, 0x200 + 0x91 * 4)
+    let a92 = bios_r32(mut m, 0x200 + 0x92 * 4)
+    let a93 = bios_r32(mut m, 0x200 + 0x93 * 4)
+    bios_w32(mut m, files_S_CDEV + 0x00, 0)
+    bios_w32(mut m, files_S_CDEV + 0x04, a92)
+    bios_w32(mut m, files_S_CDEV + 0x08, a90)
+    bios_w32(mut m, files_S_CDEV + 0x0C, 0)
+    bios_w32(mut m, files_S_CDEV + 0x10, 0)
+    bios_w32(mut m, files_S_CDEV + 0x14, a93)
+    bios_w32(mut m, files_S_CDEV + 0x18, a91)
+    bios_w32(mut m, files_S_CDEV + 0x1C, 0)
+}
+
+// Setting up the kernel empties its lists; the disc's interrupt handlers and five events go in after.
 @overflow(wrap)
 pub fn files_cd_relink(mut m: Machine, events: u32) {
-    if bios_r32(mut m, files_S_CDEV + 4) != 0 {
-        let _ = kern_enqueue_raw(mut m, 0, files_S_CDEV)
-        let _ = kern_enqueue_raw(mut m, 0, files_S_CDEV + 0x10)
-    }
+    files_cd_handlers(mut m)
+    let _ = kern_enqueue_raw(mut m, 0, files_S_CDEV)
+    let _ = kern_enqueue_raw(mut m, 0, files_S_CDEV + 0x10)
     let specs: [u32; 5] = [0x10, 0x20, 0x40, 0x80, 0x8000]
     for i in 0..5u32 {
         if i >= events { return }
@@ -3685,18 +3708,7 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
         if slot == 29 || slot == 30 {
             let ph = m.cpu.r[17]
             if slot == 29 && ph == 2 {
-                let a90 = bios_r32(mut m, 0x200 + 0x90 * 4)
-                let a91 = bios_r32(mut m, 0x200 + 0x91 * 4)
-                let a92 = bios_r32(mut m, 0x200 + 0x92 * 4)
-                let a93 = bios_r32(mut m, 0x200 + 0x93 * 4)
-                bios_w32(mut m, files_S_CDEV + 0x00, 0)
-                bios_w32(mut m, files_S_CDEV + 0x04, a92)
-                bios_w32(mut m, files_S_CDEV + 0x08, a90)
-                bios_w32(mut m, files_S_CDEV + 0x0C, 0)
-                bios_w32(mut m, files_S_CDEV + 0x10, 0)
-                bios_w32(mut m, files_S_CDEV + 0x14, a93)
-                bios_w32(mut m, files_S_CDEV + 0x18, a91)
-                bios_w32(mut m, files_S_CDEV + 0x1C, 0)
+                files_cd_handlers(mut m)
             }
             // Taken out first even when putting in: twice in the list would make it a ring.
             if ph < 2 || (slot == 29 && ph < 4) {
@@ -4457,7 +4469,7 @@ priv fn files_loadexec_trap(mut m: Machine) -> BiosStep {
         bios_w32(mut m, bios_local(m, 3), bios_r32(mut m, files_F_BOOT_HDR + 0x24))
         bios_w32(mut m, bios_local(m, 4), 1)
         m.cpu.r[17] = 1
-        m.cpu.sr = m.cpu.sr | 0x405
+        m.cpu.sr = m.cpu.sr | 0x401
     }
     let ph = bios_r32(mut m, bios_local(m, 4))
     if ph == 1 {
@@ -4468,7 +4480,7 @@ priv fn files_loadexec_trap(mut m: Machine) -> BiosStep {
             bios_w32(mut m, files_F_BOOT_HDR + 0x20, bios_r32(mut m, bios_local(m, 0)))
             bios_w32(mut m, files_F_BOOT_HDR + 0x24, bios_r32(mut m, bios_local(m, 1)))
             bios_w32(mut m, bios_local(m, 4), 2)
-            m.cpu.sr = m.cpu.sr | 0x405
+            m.cpu.sr = m.cpu.sr | 0x401
             m.cpu.r[9] = 0x43
             m.cpu.r[6] = 0
             bios_call(mut m, 0xA0, files_F_BOOT_HDR, 1)
@@ -4485,7 +4497,7 @@ priv fn files_loadexec_trap(mut m: Machine) -> BiosStep {
         files_log_cstr(mut m, files_F_BINPATH)
         bios_log(mut m, ".\n")
         bios_w32(mut m, bios_local(m, 4), 4)
-        m.cpu.sr = m.cpu.sr | 0x405
+        m.cpu.sr = m.cpu.sr | 0x401
     }
     if bios_r32(mut m, bios_local(m, 4)) == 4 {
         let r = files_load_run(mut m, files_F_BINPATH, files_F_BOOT_HDR, 1, files_S_LOAD)
@@ -4495,7 +4507,7 @@ priv fn files_loadexec_trap(mut m: Machine) -> BiosStep {
             bios_w32(mut m, files_F_BOOT_HDR + 0x20, bios_r32(mut m, bios_local(m, 2)))
             bios_w32(mut m, files_F_BOOT_HDR + 0x24, bios_r32(mut m, bios_local(m, 3)))
             bios_w32(mut m, bios_local(m, 4), 5)
-            m.cpu.sr = m.cpu.sr | 0x405
+            m.cpu.sr = m.cpu.sr | 0x401
             m.cpu.r[9] = 0x43
             m.cpu.r[6] = 0
             bios_call(mut m, 0xA0, files_F_BOOT_HDR, 1)
