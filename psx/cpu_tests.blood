@@ -366,3 +366,20 @@ test "cpu coprocessor usability matches psx-tests cop" {
     assert m.cpu.pc == 0x8001_0004
     assert bus_read32(mut m, 0) == 0xDEAD_BEEF
 }
+
+test "the BIOS intro is skipped only when asked" {
+    let m = Machine.new()
+    m.ram[0x30000 / 4] = 0x2402_0001
+    m.cpu.r[31] = 0xBFC0_1000
+    m.cpu.pc = 0x8003_0000
+    m.cpu.npc = 0x8003_0004
+    let _ = cpu_run(mut m, 1)
+    assert m.cpu.r[2] == 1
+    m.skip_intro = true
+    m.cpu.r[2] = 0
+    m.cpu.pc = 0x8003_0000
+    m.cpu.npc = 0x8003_0004
+    let _ = cpu_run(mut m, 1)
+    assert m.cpu.r[2] == 0
+    assert m.cpu.pc >= 0xBFC0_1000
+}

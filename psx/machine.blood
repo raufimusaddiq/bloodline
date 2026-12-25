@@ -47,6 +47,8 @@ pub struct Machine {
     /// A program waiting to be started when the BIOS reaches its shell.
     pub exe: Vec<u8>
     pub exe_pending: bool
+    /// Go straight to the disc instead of playing the BIOS intro.
+    pub skip_intro: bool
     /// Interleaved stereo at 48 kHz, a ring of AUDIO_CAP frames.
     pub audio: Vec<f32>
     pub audio_head: u64
@@ -104,6 +106,7 @@ pub fn Machine.new() -> Machine {
         mdec_out_pos: 0
         exe: Vec.new<u8>()
         exe_pending: false
+        skip_intro: false
         audio: Vec.filled(AUDIO_CAP * 2, 0.0f32)
         audio_head: 0
         audio_len: 0

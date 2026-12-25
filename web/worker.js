@@ -2,11 +2,14 @@
 "use strict";
 const TARGET = 3600, LOW = 1600, MAX_FRAMES = 4;
 const PIXELS = 1024 * 576, AUDIO_FRAMES = 8192;
+// A disc game that has shown and played nothing for DARK ticks is loading: hurry, for a minute of its time at most.
+const DARK = 20, HURRY_MS = 24, HURRY_FRAMES = 3600;
 
 let x = null, h = 0n, files = [], link = null;
 let pxPtr = 0, auPtr = 0, smallPtr = 0;
 let paused = false, dead = false, running = false;
 let credit = 0, last = 0, rate = 60;
+let disc = false, dark = DARK, hurried = 0;
 let sent = 0, report = null, reportAt = 0;
 const latest = [0, 0], sticky = [0, 0];
 let sticks = [[128, 128, 128, 128], [128, 128, 128, 128]];
@@ -159,6 +162,7 @@ async function boot(m) {
     files = m.files.map(f => disk(f));
     if (media === "cue") cue = readAll(m.cue);
   }
+  disc = media !== "gba";
   if (media === "gba") {
     if (!load(1, whole(files[0]))) throw new Error(lastError());
   } else if (media === "exe") {
@@ -205,16 +209,34 @@ function runOne() {
   return false;
 }
 
-function drainAudio(deliver) {
+// Returns whether there was anything to hear. With `quiet`, silence is not passed on.
+function drainAudio(deliver, quiet) {
+  let loud = false;
   for (let guard = 0; guard < 8; guard++) {
-    if (!(x.core_audio_frames(h) >>> 0)) return;
+    if (!(x.core_audio_frames(h) >>> 0)) break;
     const n = x.core_audio(h, auPtr, AUDIO_FRAMES * 2) >>> 0;
-    if (!n) return;
-    if (deliver) {
+    if (!n) break;
+    loud = loud || new Float32Array(x.memory.buffer, auPtr, n * 2).some(v => v > 0.0005 || v < -0.0005);
+    if (deliver && (loud || !quiet)) {
       const samples = new Float32Array(x.memory.buffer, auPtr, n * 2).slice();
       link.postMessage({ samples }, [samples.buffer]);
       sent += n;
     }
+  }
+  return loud;
+}
+
+function black() {
+  const n = x.core_picture(h, pxPtr, PIXELS) >>> 0;
+  return !new Uint32Array(x.memory.buffer, pxPtr, n).some(v => v & 0xffffff);
+}
+
+// Run through a loading screen as fast as the device can, up to the first picture or sound.
+function hurry(now, heard) {
+  while (hurried < HURRY_FRAMES && performance.now() - now < HURRY_MS) {
+    if (!runOne()) return;
+    hurried++;
+    if (drainAudio(!report || heard, true) || !black()) { dark = hurried = 0; present(); return; }
   }
 }
 
@@ -260,13 +282,18 @@ function tick(m) {
   if (heard && fill > 12000) n = 0;
   if (n > MAX_FRAMES) { n = MAX_FRAMES; credit = n; }
   credit -= n;
-  let ran = 0;
+  let ran = 0, loud = false;
   for (let i = 0; i < n; i++) {
     if (!runOne()) break;
     ran++;
-    drainAudio(!report || heard);
+    if (drainAudio(!report || heard)) loud = true;
   }
-  if (ran) { present(); if (ran > 1) stats.dropped += ran - 1; }
+  if (ran) {
+    present();
+    if (ran > 1) stats.dropped += ran - 1;
+    if (!disc || loud || !black()) dark = hurried = 0;
+    else if (++dark > DARK) hurry(now, heard);
+  }
   saves(now, false);
   if (now - stats.at > 250) {
     stats.at = now;
@@ -300,6 +327,7 @@ const handle = {
   flush(m) { saves(performance.now(), true); postMessage({ t: "flushed", id: m.id }); },
   reset() {
     x.core_reset(h);
+    dark = DARK; hurried = 0;
     link.postMessage({ clear: true });
     credit = 0;
     if (paused && runOne()) { drainAudio(false); present(); }

@@ -40,6 +40,7 @@ pub fn Core.new() -> Core {
 
 priv fn core_fill_bios(mut c: Core) {
     let custom = c.user_bios.len() == BIOS_BYTES
+    c.m.skip_intro = !custom
     for i in 0..BUS_BIOS_WORDS {
         let at = i * 4
         let w: u32 = 0
