@@ -110,6 +110,8 @@ body[data-screen=play]{position:fixed;inset:0;min-height:0;overflow:hidden;user-
 #bar{flex:none;display:flex;gap:14px;padding:4px 8px}
 #bar .btn{font-size:14px}
 .grow{flex:1}
+#fps{align-self:center;text-align:center;white-space:nowrap;font-size:13px;font-variant-numeric:tabular-nums}
+#fps.slow{color:var(--accent)}
 #stage{flex:1;min-height:0;min-width:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden}
 #screen{position:absolute;image-rendering:pixelated;background:#000;touch-action:none;display:block}
 #loading{position:relative;font-family:var(--bold);font-weight:700;background:var(--strip) center/100% 100% no-repeat;color:var(--bg);padding:8px 20px}
@@ -174,6 +176,8 @@ html.touch .sys.l{grid-area:sysl}html.touch .sys.r{grid-area:sysr}
 html.touch #bar{position:absolute;inset:0 0 auto 0;z-index:1;pointer-events:none;padding:4px 8px}
 html.touch #bar .btn{pointer-events:auto;padding:0 3px;letter-spacing:.01em;font-size:13px}
 html.touch #bar .btn::after{left:3px;right:3px}
+/* beside Menu, off the picture */
+html.touch #fps{text-align:left}
 html.touch #bar{gap:8px}
 html.touch #stage{margin:0 var(--side)}
 /* a third row has to fit in the height of a phone */
@@ -189,5 +193,5 @@ html:not(.touch) #bar .btn:not(#pause),html:not(.touch) #bar .grow{display:none}
 html:not(.touch) #stage{margin:0 56px}
 }
 @media (orientation:portrait) and (max-width:360px){.dpad{width:144px;height:144px;grid-template:repeat(3,48px)/repeat(3,48px)}.sq{width:58px}}
-@media (orientation:portrait) and (max-width:340px){html.touch #pads{zoom:.9}html.sticks .sys .pill{font-size:12px;letter-spacing:0}}
+@media (orientation:portrait) and (max-width:340px){#bar{gap:6px}#bar .btn{font-size:13px;letter-spacing:0;white-space:nowrap}html.touch #pads{zoom:.9}html.sticks .sys .pill{font-size:12px;letter-spacing:0}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

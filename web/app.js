@@ -610,6 +610,7 @@ async function play() {
   if (game.media === "pack") claimScratch(s);
   buildPads();
   showSticks();
+  speeds.length = 0; $("fps").textContent = "";
   const screen = $("screen");
   screen.width = kind === "gba" ? 240 : 320; screen.height = kind === "gba" ? 160 : 240;
   s.ctx = screen.getContext("2d", { alpha: false });
@@ -681,6 +682,7 @@ function fromWorker(s, m) {
     toast(m.text);
   } else if (m.t === "stats") {
     s.stats = m;
+    showSpeed(m);
   } else if (m.t === "fatal") {
     fatal(m.msg);
   }
@@ -778,6 +780,22 @@ function toggleFull() {
   if (fullscreenElement()) return void exitFullscreen();
   const p = (root.requestFullscreen || root.webkitRequestFullscreen).call(root);
   if (p && p.catch) p.catch(() => {});
+}
+
+/* ---------- speed ---------- */
+const speeds = [];                  // the last second of the worker's counts
+function showSpeed(m) {
+  // After a pause, start counting again.
+  if (speeds.length && m.at - speeds[speeds.length - 1].at > 700) speeds.length = 0;
+  speeds.push(m);
+  while (speeds.length > 5) speeds.shift();
+  const first = speeds[0], span = m.at - first.at;
+  if (span < 700) return;
+  // While a disc loads the game runs ahead of its clock; that is not a speed to show.
+  // One frame more or less in a second is only where the count was cut.
+  const counted = (m.frames - first.frames) * 1000 / span, now = counted > m.rate - 1.5 ? m.rate : counted;
+  $("fps").textContent = Math.round(now) + " fps";
+  $("fps").classList.toggle("slow", now < m.rate * 0.95);
 }
 
 /* ---------- controls ---------- */

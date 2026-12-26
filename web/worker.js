@@ -345,7 +345,7 @@ function tick(m) {
   saves(now, false);
   if (now - stats.at > 250) {
     stats.at = now;
-    postMessage({ t: "stats", at: now, frames: stats.frames, drawn: stats.drawn, dropped: stats.dropped, sectors: stats.sectors,
+    postMessage({ t: "stats", at: now, rate: x.core_frame_rate(h), frames: stats.frames, drawn: stats.drawn, dropped: stats.dropped, sectors: stats.sectors,
       fill: heard ? fill : -1, underruns: report ? report.underruns : 0, rate });
   }
 }
