@@ -2489,7 +2489,7 @@ BOOTSTRAP LOADER
         bios_w32(mut m, 0x1F80_1070, 0)
         files_write_ptrs(mut m)
         files_cd_hardware(mut m)
-        files_cd_relink(mut m, events)
+        files_cd_relink(mut m, kernel_config_get(mut m, 1))
         bios_log(mut m, "boot file     : ")
         files_log_cstr(mut m, files_F_BINPATH)
         bios_log(mut m, "

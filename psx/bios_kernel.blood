@@ -551,10 +551,16 @@ priv fn kern_current_thread(mut m: Machine) -> u32 {
     bios_r32(mut m, proc)
 }
 
+// These lengths live in guest RAM. A corrupt size can wrap the scan offset before it reaches the end.
+priv fn kern_table_bytes(mut m: Machine, at: u32) -> u32 {
+    let size = bios_r32(mut m, at)
+    if size.to_u64() > BUS_RAM_WORDS * 4 { 0 } else { size }
+}
+
 @overflow(wrap)
 priv fn kern_get_free_tcb(mut m: Machine) -> u32 {
     let threads = bios_r32(mut m, 0x110)
-    let size = bios_r32(mut m, 0x114)
+    let size = kern_table_bytes(mut m, 0x114)
     let count = size / 0xC0
     if bios_ram_ok(m, threads, size) && (threads & 3) == 0 && size % 0xC0 == 0 {
         let base = ((threads & 0x1F_FFFF) >> 2).to_u64()
@@ -572,7 +578,7 @@ priv fn kern_get_free_tcb(mut m: Machine) -> u32 {
 @overflow(wrap)
 priv fn kern_get_free_evcb(mut m: Machine) -> u32 {
     let events = bios_r32(mut m, 0x120)
-    let size = bios_r32(mut m, 0x124)
+    let size = kern_table_bytes(mut m, 0x124)
     let count = size / 0x1C
     if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 {
         let base = ((events & 0x1F_FFFF) >> 2).to_u64()
@@ -703,6 +709,8 @@ priv fn kern_enqueue_rcnt(mut m: Machine, priority: u32) -> u32 {
 }
 
 priv fn kern_setup(mut m: Machine, events: u32, threads: u32) -> bool {
+    // Check counts before multiplying by the entry sizes.
+    if events > kern_HEAP_SIZE / 0x1C || threads > kern_HEAP_SIZE / 0xC0 { return false }
     kern_heap_init(mut m, kern_HEAP_BASE, kern_HEAP_SIZE)
     kern_init_handlers_array(mut m)
     kern_prepare_handlers(mut m)
@@ -730,7 +738,12 @@ pub fn kernel_init(mut m: Machine, events: u32, threads: u32) {
     bios_w32(mut m, kern_DFLT_JMPBUF + 4, kern_EXC_STACK_TOP - 4)
     kern_install_vector(mut m)
     kern_place_mips(mut m)
-    let _ = kern_setup(mut m, events, threads)
+    if !kern_setup(mut m, events, threads) {
+        // A damaged SYSTEM.CNF must still leave a usable kernel.
+        bios_w32(mut m, kern_CONFIG + 0, 4)
+        bios_w32(mut m, kern_CONFIG + 4, 16)
+        let _ = kern_setup(mut m, 16, 4)
+    }
 }
 
 pub fn kernel_set_stack(mut m: Machine, v: u32) {
@@ -754,7 +767,7 @@ pub fn kernel_dequeue(mut m: Machine, priority: u32, struc: u32) {
 @overflow(wrap)
 priv fn kern_deliver_scan(mut m: Machine, off_in: u32, class: u32, spec: u32) -> (u32, u32) {
     let events = bios_r32(mut m, 0x120)
-    let size = bios_r32(mut m, 0x124)
+    let size = kern_table_bytes(mut m, 0x124)
     let o = off_in
     let cb: u32 = 0
     if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 && (o % 0x1C) == 0 {
@@ -918,7 +931,7 @@ priv fn kern_undeliver_event(mut m: Machine) -> BiosStep {
     let class = bios_arg(mut m, 0)
     let spec = bios_arg(mut m, 1)
     let events = bios_r32(mut m, 0x120)
-    let size = bios_r32(mut m, 0x124)
+    let size = kern_table_bytes(mut m, 0x124)
     if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 {
         let base = ((events & 0x1F_FFFF) >> 2).to_u64()
         let count = size / 0x1C
@@ -946,7 +959,7 @@ priv fn kern_undeliver_event(mut m: Machine) -> BiosStep {
 @overflow(wrap)
 pub fn kernel_undeliver_mask(mut m: Machine, class: u32, spec_mask: u32) {
     let events = bios_r32(mut m, 0x120)
-    let size = bios_r32(mut m, 0x124)
+    let size = kern_table_bytes(mut m, 0x124)
     if events == 0 || size == 0 { return }
     let count = size / 0x1C
     if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 {

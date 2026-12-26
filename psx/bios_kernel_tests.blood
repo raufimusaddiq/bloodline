@@ -1450,6 +1450,39 @@ test "bios kernel set_conf keeps the disc's events" {
     assert bios_test_call(mut a, 1, 0x08, [0xF000_0010, 0x1000, 0x2000, 0]) == 0xF100_0005
 }
 
+test "bios kernel ignores table lengths larger than RAM" {
+    let m = bios_test_ours()
+    let ev: u32 = 0x8003_0000
+    bios_w32(mut m, 0x120, ev)
+    bios_w32(mut m, 0x124, 0xFFFF_FFFF)
+    bios_w32(mut m, 0x110, ev)
+    bios_w32(mut m, 0x114, 0xFFFF_FFFF)
+    bios_w32(mut m, ev, 0x1000)
+    bios_w32(mut m, ev + 4, 0)
+    assert kern_get_free_evcb(mut m) == 0xFFFF_FFFF
+    assert kern_get_free_tcb(mut m) == 0xFFFF_FFFF
+    bios_w32(mut m, ev + 4, 0x2000)
+    bios_w32(mut m, ev + 8, 4)
+    bios_w32(mut m, ev + 12, 0x2000)
+    let (cb, next) = kern_deliver_scan(mut m, 0, 0x1000, 4)
+    assert cb == 0 && next == 0
+    assert bios_r32(mut m, ev + 4) == 0x2000
+    let _ = kern_undeliver_event(mut m)
+    kernel_undeliver_mask(mut m, 0x1000, 4)
+    assert bios_r32(mut m, ev + 4) == 0x2000
+}
+
+test "bios boot falls back to default tables if the counts cannot fit" {
+    let m = bios_test_ours()
+    // Both multiplications would wrap to the size of a single entry.
+    kernel_init(mut m, 0x4000_0001, 4)
+    assert bios_r32(mut m, 0x124) == 16 * 0x1C
+    kernel_init(mut m, 16, 0x0400_0001)
+    assert bios_r32(mut m, 0x114) == 4 * 0xC0
+    assert kernel_config_get(mut m, 1) == 16
+    assert kernel_config_get(mut m, 0) == 4
+}
+
 test "bios kernel event table short and wrapped cases keep bus behaviour" {
     // DeliverEvent at the end of RAM with a short table must wrap reads instead of trapping.
     let a = bios_test_ours()
