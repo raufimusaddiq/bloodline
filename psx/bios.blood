@@ -257,6 +257,16 @@ pub fn bios_rom() -> Asm {
     a
 }
 
+/// Fills the ROM: our code at its start and the characters where games look for them.
+pub fn bios_install(mut m: Machine) {
+    let rom = bios_rom()
+    for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
+    for i in 0..BIOS_FONT.len() / 4 {
+        let at = i * 4
+        m.bios[0x66000 / 4 + i] = BIOS_FONT[at].to_u32() | (BIOS_FONT[at + 1].to_u32() << 8) | (BIOS_FONT[at + 2].to_u32() << 16) | (BIOS_FONT[at + 3].to_u32() << 24)
+    }
+}
+
 /// Copies code into guest memory at its own base address.
 @overflow(wrap)
 pub fn bios_place(mut m: Machine, a: Asm) {

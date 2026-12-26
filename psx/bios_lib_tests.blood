@@ -1180,3 +1180,20 @@ test "bios lib puts the call vectors back" {
     assert was != 0
     assert bios_r32(mut m, 0xB0) == was
 }
+
+test "bios characters are in the rom and none is blank but the space" {
+    let ours = bios_test_ours()
+    for i in 0..BIOS_FONT.len() { assert bios_r8(mut ours, 0xBFC6_6000 + i.to_u32()) == BIOS_IMAGE[0x66000 + i].to_u32() }
+    let blank = 0u32
+    for i in 0..3489u32 {
+        let any = 0u32
+        for k in 0..30u32 { any |= bios_r8(mut ours, 0xBFC6_6000 + i * 30 + k) }
+        if any == 0 { blank += 1 }
+    }
+    assert blank == 1
+    // Games trim the empty rows off the top of a character, and never stop on an empty one.
+    let minus = lib_krom_raw_add(0x817C)
+    let ink = 0u32
+    for k in 0..30u32 { ink |= bios_r8(mut ours, minus + k) }
+    assert ink != 0
+}

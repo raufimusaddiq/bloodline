@@ -104,6 +104,7 @@ Both consoles run free homebrew at full speed, but this is young blood:
 
 - **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** showed our own PSX BIOS the way, and the tests still compare the two. [MIT licence](psx/bios/LICENSE).
 - **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
+- **Shinonome**, a public domain font by Yasuyuki Furukawa after a design by Toshihiro Takada, kept by /efont/, gives the PSX BIOS its Japanese characters.
 - **[Blood](https://blood-lang.org)** runs through all of it.
 
 PlayStation and Game Boy Advance are trademarks of Sony and Nintendo. This project has no connection to either.

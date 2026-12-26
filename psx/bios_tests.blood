@@ -5,8 +5,7 @@ namespace psx
 /// A machine that has been through our BIOS's reset, waiting in its idle loop.
 pub fn bios_test_ours() -> Machine {
     let m = Machine.new()
-    let rom = bios_rom()
-    for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
+    bios_install(mut m)
     m.blood_bios = true
     for _ in 0..4 { bios_test_step(mut m) }
     m

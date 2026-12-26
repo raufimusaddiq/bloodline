@@ -46,8 +46,8 @@ priv fn core_fill_bios(mut c: Core) {
     c.m.skip_intro = !custom
     c.m.blood_bios = !custom
     if !custom {
-        let rom = bios_rom()
-        for i in 0..BUS_BIOS_WORDS { c.m.bios[i] = if i < rom.words.len() { rom.words[i] } else { 0 } }
+        for i in 0..BUS_BIOS_WORDS { c.m.bios[i] = 0 }
+        bios_install(mut c.m)
         return
     }
     for i in 0..BUS_BIOS_WORDS {
