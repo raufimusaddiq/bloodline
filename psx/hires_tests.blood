@@ -1,6 +1,6 @@
 namespace psx
 
-// The opcodes of a command stream in order, a batch as its opcode and then its instances.
+// The opcodes of a command stream in order. A batch is followed by its instances, palettes by their rows.
 priv fn hires_t_ops(mut g: Gpu) -> Vec<u32> {
     let n = hires_end(mut g, false)
     let s: Vec<u32> = Vec.filled(n, 0u32)
@@ -18,7 +18,8 @@ priv fn hires_t_ops(mut g: Gpu) -> Vec<u32> {
         } else if op == HR_RESOLVE {
             i += 2 + s[i + 1].to_u64() * 4
         } else if op == HR_PALETTE {
-            i += 3 + (s[i + 2] / 2).to_u64()
+            out.push(s[i + 3])
+            i += 4 + (s[i + 2] * s[i + 3] / 2).to_u64()
         } else if op == HR_PALCOPY {
             i += 6
         } else {
@@ -52,7 +53,7 @@ priv fn hires_t_count(ops: Vec<u32>, op: u32) -> u32 {
     let i: u64 = 0
     while i < ops.len() {
         if ops[i] == op { n += 1 }
-        i += if ops[i] == HR_BATCH { 2 } else { 1 }
+        i += if ops[i] == HR_BATCH || ops[i] == HR_PALETTE { 2 } else { 1 }
     }
     n
 }
@@ -122,22 +123,62 @@ test "the mask test resolves what it is about to draw over" {
     assert ops == [HR_BATCH, 2, HR_RESOLVE, HR_BATCH, 1]
 }
 
-test "a palette comes from the CPU unless the GPU drew it" {
-    let g = hires_t_new()
-    // A 4-bit sprite with its palette where nothing is drawn, then with one inside the drawing area.
+// A 4-bit sprite whose palette starts at (column * 16, line).
+priv fn hires_t_paletted(mut g: Gpu, x: u32, column: u32, line: u32) {
     gpu_gp0(mut g, 0xe1000000 | 8)
     gpu_gp0(mut g, 0x65808080)
-    gpu_gp0(mut g, 0)
-    gpu_gp0(mut g, (480 << 6) << 16)
+    gpu_gp0(mut g, x)
+    gpu_gp0(mut g, ((line << 6) | column) << 16)
     gpu_gp0(mut g, 8 | (8 << 16))
-    let cpu = hires_t_ops(mut g)
-    assert hires_t_count(cpu, HR_PALETTE) == 1 && hires_t_count(cpu, HR_PALCOPY) == 0
-    gpu_gp0(mut g, 0x65808080)
-    gpu_gp0(mut g, 16)
-    gpu_gp0(mut g, (2 << 6) << 16)
-    gpu_gp0(mut g, 8 | (8 << 16))
+}
+
+test "a palette is sent once, and again only when its colours change" {
+    let g = hires_t_new()
+    hires_t_paletted(mut g, 0, 0, 480)
+    hires_t_paletted(mut g, 8, 1, 480)
+    hires_t_paletted(mut g, 16, 0, 480)
+    let first = hires_t_ops(mut g)
+    // Both in one upload.
+    assert first == [HR_PALETTE, 2, HR_BATCH, 3]
+    hires_t_paletted(mut g, 0, 1, 480)
+    let again = hires_t_ops(mut g)
+    assert again == [HR_BATCH, 1]
+    gpu_t_put(mut g, 3, 480, 0x1234)
+    hires_t_paletted(mut g, 0, 0, 480)
+    let changed = hires_t_ops(mut g)
+    assert hires_t_count(changed, HR_PALETTE) == 1
+}
+
+test "a palette row that a waiting batch uses is not written over" {
+    let g = hires_t_new()
+    let i: u32 = 0
+    while i <= HR_PALETTE_ROWS {
+        hires_t_paletted(mut g, 0, i & 31, 300 + (i >> 5))
+        i += 1
+    }
+    let ops = hires_t_ops(mut g)
+    assert hires_t_count(ops, HR_BATCH) == 2
+}
+
+test "a palette the GPU drew is read where it lies" {
+    let g = hires_t_new()
+    hires_t_paletted(mut g, 100, 0, 2)
     let drawn = hires_t_ops(mut g)
-    assert hires_t_count(drawn, HR_PALCOPY) == 1 && hires_t_count(drawn, HR_RESOLVE) == 1
+    assert hires_t_count(drawn, HR_PALETTE) == 1
+    gpu_t_rect(mut g, 0, 0x102030, 0, 0, 16, 8)
+    hires_t_paletted(mut g, 120, 1, 2)
+    hires_t_paletted(mut g, 100, 0, 2)
+    let direct = hires_t_ops(mut g)
+    assert direct == [HR_BATCH, 1, HR_RESOLVE, HR_BATCH, 2]
+    // Drawing next to it changes nothing; drawing over it keeps the old colours first.
+    gpu_t_rect(mut g, 0, 0x102030, 0, 3, 16, 8)
+    hires_t_paletted(mut g, 140, 0, 2)
+    let beside = hires_t_ops(mut g)
+    assert beside == [HR_BATCH, 2]
+    gpu_t_rect(mut g, 0, 0x405060, 0, 0, 16, 8)
+    hires_t_paletted(mut g, 140, 0, 2)
+    let over = hires_t_ops(mut g)
+    assert over == [HR_PALCOPY, HR_BATCH, 2]
     hires_off(mut g)
     assert g.clut_valid == 0
 }

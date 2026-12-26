@@ -20,7 +20,7 @@ are included or linked.
 - **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
 - **Two can play.** A second controller is player 2 on PSX.
 - **Saves stay with you.** They are kept in the browser. Export them, or bring PSX memory cards and GBA saves from other emulators.
-- **Sharper 3D.** Picture in the pause menu draws PSX games at 2x or 4x on your device's GPU. 1x is the console's own picture.
+- **Sharper 3D.** Picture in the pause menu draws PSX games at 2x or 4x on your device's GPU. 1x is the console's own picture, and the game goes back towards it when the device can't keep up.
 - **Your own BIOS, if you like.** Bloodline has its own for PSX. You can load a 512 KB one instead; it stays in your browser.
 - **Share the kill.** A story or post picture with your paused game hung in the hall.
 

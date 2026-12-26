@@ -21,6 +21,8 @@ const spare = [];
 let inFlight = 0;
 // The GPU's renderer (gl.js) and the canvas it draws on, while the player wants a sharper picture.
 let gl = null, glCanvas = null, dim = false, peek = 0;
+// Milliseconds since the last report: the console, handing its work to the GPU, showing; and ticks spent waiting.
+const spent = { run: 0, gpu: 0, show: 0, waits: 0 };
 const stats = { frames: 0, drawn: 0, dropped: 0, sectors: 0, at: 0 };
 const reader = new FileReaderSync();
 
@@ -244,7 +246,11 @@ function runOne() {
   for (let reads = 0; reads < 256; reads++) {
     const code = x.core_run_frame(h);
     if (code === 0) {
-      if (gl) gl.run(false);
+      if (gl) {
+        const at = performance.now();
+        gl.run(false);
+        spent.gpu += performance.now() - at;
+      }
       sticky[0] = sticky[1] = 0; stats.frames++;
       return true;
     }
@@ -326,10 +332,12 @@ function sharpen(scale, lost) {
 function present() {
   if (inFlight > 1) { stats.dropped++; return; }
   if (gl) {
+    const at = performance.now();
     gl.run(true);
     // The canvas of a lost GPU has no picture to take, and its event may come later.
     if (gl.lost) return sharpen(1, true);
     const image = glCanvas.transferToImageBitmap();
+    spent.show += performance.now() - at;
     inFlight++; stats.drawn++;
     postMessage({ t: "frame", w: image.width, h: image.height, image }, [image]);
     return;
@@ -373,14 +381,16 @@ function tick(m) {
   let n = Math.max(0, Math.round(credit));
   if (heard && fill > 12000) n = 0;
   if (n > MAX_FRAMES) { n = MAX_FRAMES; credit = n; }
-  if (gl && gl.behind()) { n = 0; credit = Math.min(credit, 1); }
+  if (gl && gl.behind()) { spent.waits++; n = 0; credit = Math.min(credit, 1); }
   credit -= n;
   let ran = 0, loud = false;
+  const began = performance.now();
   for (let i = 0; i < n; i++) {
     if (!runOne()) break;
     ran++;
     if (drainAudio(!report || heard)) loud = true;
   }
+  spent.run += performance.now() - began;
   if (ran) {
     present();
     if (ran > 1) stats.dropped += ran - 1;
@@ -392,7 +402,9 @@ function tick(m) {
   if (now - stats.at > 250) {
     stats.at = now;
     postMessage({ t: "stats", at: now, rate: x.core_frame_rate(h), frames: stats.frames, drawn: stats.drawn, dropped: stats.dropped, sectors: stats.sectors,
-      fill: heard ? fill : -1, underruns: report ? report.underruns : 0, rate });
+      fill: heard ? fill : -1, underruns: report ? report.underruns : 0, rate,
+      loading: hurried > 0, spent: { ...spent, late: gl ? gl.late : 0 } });
+    spent.run = spent.gpu = spent.show = spent.waits = 0;
   }
 }
 

@@ -825,6 +825,25 @@ function showSpeed(m) {
   const counted = (m.frames - first.frames) * 1000 / span, now = counted > m.rate - 1.5 ? m.rate : counted;
   $("fps").textContent = Math.round(now) + " fps";
   $("fps").classList.toggle("slow", now < m.rate * 0.95);
+  if (timing) {
+    const sum = k => speeds.slice(1).reduce((n, v) => n + v.spent[k], 0), each = k => (sum(k) / Math.max(1, m.frames - first.frames)).toFixed(1);
+    $("fps").textContent += ` ${session.sharp}x run ${each("run")} gpu ${each("gpu")} show ${each("show")} late ${Math.round(m.spent.late)} wait ${sum("waits")}`;
+  }
+  ease(session, m, now);
+}
+
+const timing = new URLSearchParams(location.search).has("gpu");
+// A sharper picture that the device cannot keep up with is taken down a step. Never while a disc loads,
+// and not again once the player has insisted.
+function ease(s, m, now) {
+  if (s.sharp < 2 || s.insisted || m.loading || now >= m.rate * 0.85) { s.slowSince = 0; return; }
+  s.slowSince = s.slowSince || m.at;
+  if (m.at - s.slowSince < 5000) return;
+  s.slowSince = 0; s.eased = true;
+  const to = s.sharp === 4 ? 2 : 1;
+  toast("Picture " + s.sharp + "x is too much for this device. It is now at " + to + "x.");
+  setSharp(to);
+  s.worker.postMessage({ t: "sharp", scale: to });
 }
 
 /* ---------- controls ---------- */
@@ -1314,6 +1333,8 @@ $("analog").addEventListener("click", () => { if (session && session.ready) { se
 $("picture").addEventListener("click", () => {
   if (!session || !session.ready) return;
   setSharp(sharp === 1 ? 2 : sharp === 2 ? 4 : 1);
+  // Turned up again after it was taken down: leave it to the player.
+  if (session.eased && sharp > 1) session.insisted = true;
   session.worker.postMessage({ t: "sharp", scale: sharp });
 });
 $("disc").addEventListener("click", () => { if (session && session.ready) { $("file").value = ""; $("file").click(); } });

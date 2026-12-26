@@ -121,7 +121,7 @@ gpu/bandwidth 179 to 356, spu/stereo 269 to 314, mdec/movie 241 to 295.
 
 ## 6. Sharper pictures
 At 2x and 4x the picture is drawn by the device's GPU (`hires.blood`). At 1x the same code was compared with the
-exact drawing, over all of VRAM, in Chromium's software GPU: the ps1-tests GPU programs, 260 random lists of 300
+exact drawing, over all of VRAM, in Chromium's software GPU: the ps1-tests GPU programs, 320 random lists of 300
 commands and about 22,000 frames of four commercial games were equal. Only shapes that read the very pixels they are
 drawing differ. A real GPU may round see-through colours one step differently.
 

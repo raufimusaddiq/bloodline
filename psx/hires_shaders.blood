@@ -166,7 +166,9 @@ void main() {
     int t = native(page + ivec2(uv.x >> (2 - depth), uv.y));
     if (depth < 2) {
       int index = depth == 0 ? (t >> ((uv.x & 3) * 4)) & 15 : (t >> ((uv.x & 1) * 8)) & 255;
-      t = int(texelFetch(u_clut, ivec2(index, (flags >> 18) & 255), 0).r);
+      // A palette the GPU drew is read where it lies in VRAM.
+      if ((flags & (1 << 28)) != 0) t = native(ivec2(((flags >> 18) & 63) * 16 + index, (v_meta.w >> 5) & 511));
+      else t = int(texelFetch(u_clut, ivec2(index, (flags >> 18) & 1023), 0).r);
     }
     if (t == 0) discard;
     if ((flags & 16) != 0) c = split15(t);

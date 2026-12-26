@@ -182,7 +182,7 @@ and empties it. With `show` it ends in command 6. Words are little-endian `u32`.
 | 1 batch | blend, count, then `count` instances of 20 words |
 | 2 native | 0 for VRAM or 1 for the staging texture, x, y, w, h, then `w * h` 16-bit pixels |
 | 3 resolve | count, then x, y, w, h for each rectangle to copy from the big target into VRAM |
-| 4 palette | row, count, then `count` 16-bit colours |
+| 4 palettes | first row, colours in each, rows, then the 16-bit colours |
 | 5 palette from VRAM | row, source x, source y, destination x, count |
 | 6 show | display x, display y, width, height, flags (1 display off, 2 24-bit) |
 

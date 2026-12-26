@@ -34,13 +34,16 @@ pub const HR_FLIP_Y: u32 = 1024
 pub const HR_FLAT2D: u32 = 2048
 pub const HR_XMAJOR: u32 = 4096
 pub const HR_BACKWARDS: u32 = 8192
+// The palette is in native, not in the palette texture.
+pub const HR_DIRECT: u32 = 1 << 28
 
 // Words of one instance.
 pub const HR_WORDS: u64 = 20
 pub const HR_BATCH_MAX: u64 = 8192
 // Instances of a textured subtraction, which are drawn twice and so must not overlap.
 pub const HR_APART_MAX: u64 = 64
-pub const HR_PALETTE_ROWS: u32 = 256
+pub const HR_PALETTE_ROWS: u32 = 1024
+const HR_NO_KEY: u32 = 0xffffffff
 
 // How a batch is blended: everything but subtraction shares one blend state.
 pub const HR_NORMAL: u32 = 0
@@ -69,7 +72,21 @@ pub struct Hires {
     // Drawn since the CPU's VRAM last held it.
     pub stale: HrBlocks
     pub boxes: Vec<u32>
+    // The palette in use: a row of the palette texture, or where it lies in native.
     pub row: u32
+    pub direct: bool
+    // For each row what it holds, and the batch that last used it.
+    pub row_key: Vec<u32>
+    pub row_size: Vec<u32>
+    pub row_batch: Vec<u32>
+    pub colours: Vec<u16>
+    // Palette address -> the row it was last put in.
+    pub row_of: Vec<u16>
+    pub last_row: u32
+    pub batch_id: u32
+    // The last palette upload in the stream, for the next one to join.
+    pub palette_at: u64
+    pub palette_end: u64
     pub clut_from_gpu: bool
     pub want: bool
     pub want_x: i32
@@ -91,6 +108,16 @@ pub fn Hires.new() -> Hires {
         stale: hr_none()
         boxes: Vec.new<u32>()
         row: 0
+        direct: false
+        row_key: Vec.new<u32>()
+        row_size: Vec.new<u32>()
+        row_batch: Vec.new<u32>()
+        colours: Vec.new<u16>()
+        row_of: Vec.new<u16>()
+        last_row: 0
+        batch_id: 1
+        palette_at: 0
+        palette_end: 0
         clut_from_gpu: false
         want: false
         want_x: 0
@@ -154,6 +181,7 @@ pub fn hr_flush(mut g: Gpu) {
     g.hr.cmd.push((n / HR_WORDS).to_u32())
     for i in 0..n { g.hr.cmd.push(g.hr.batch[i]) }
     g.hr.batch.clear()
+    g.hr.batch_id += 1
     g.hr.boxes.clear()
     g.hr.reads = hr_none()
 }
@@ -238,11 +266,21 @@ priv fn hr_draw(mut g: Gpu, w: [u32; 20], ctx: RasCtx, x1: i32, y1: i32, x2: i32
     hr_need(mut g, texels)
     // The mask test reads what is there already.
     if ctx.mask_check { hr_need(mut g, target) }
+    hr_keep_palette(mut g, x1, y1, x2 - x1 + 1, y2 - y1 + 1)
+    let v = w
+    if (w[4] & HR_TEXTURED) != 0 { hr_use_palette(g, mut v, ctx) }
     let kind = if !ctx.abe || ctx.abr != 2 { HR_NORMAL } else if (w[4] & HR_TEXTURED) != 0 { HR_SUBTRACT_TEXTURED } else { HR_SUBTRACT }
     hr_begin(mut g, kind)
     if kind == HR_SUBTRACT_TEXTURED { hr_apart(mut g, x1, y1, x2, y2) }
-    hr_push(mut g, w)
+    hr_push(mut g, v)
     hr_add(mut g.hr.reads, texels)
+    if (w[4] & HR_TEXTURED) != 0 && ctx.depth < 2 {
+        if g.hr.direct {
+            hr_add(mut g.hr.reads, hr_blocks(((g.clut_key & 63) * 16).to_i32(), ((g.clut_key >> 6) & 511).to_i32(), g.clut_valid.to_i32(), 1))
+        } else {
+            g.hr.row_batch[g.hr.row.to_u64()] = g.hr.batch_id
+        }
+    }
     if ctx.mask_check { hr_add(mut g.hr.reads, target) }
     hr_add(mut g.hr.dirty, target)
     hr_add(mut g.hr.stale, target)
@@ -306,11 +344,10 @@ priv fn hires_tri(mut g: Gpu, ctx: RasCtx, v0: RasVert, v1: RasVert, v2: RasVert
         let uhi = std.num.max(v0.u, std.num.max(v1.u, v2.u))
         let vlo = std.num.min(v0.v, std.num.min(v1.v, v2.v))
         let vhi = std.num.max(v0.v, std.num.max(v1.v, v2.v))
-        w[7] = ctx.texpage | (v0.u.to_u32() << 16) | (v0.v.to_u32() << 24)
+        w[7] = (ctx.texpage & 31) | (v0.u.to_u32() << 16) | (v0.v.to_u32() << 24)
         w[8] = ctx.texwin
         // Between the native pixels, a texel past the last one would be a neighbour's.
         w[9] = (ulo | (std.num.max(ulo, uhi - 1) << 8) | (vlo << 16) | (std.num.max(vlo, vhi - 1) << 24)).to_u32()
-        w[4] |= g.hr.row << 18
         texels = hr_texels(ctx, ulo - 1, vlo - 1, uhi + 1, vhi + 1)
     }
     if gouraud {
@@ -357,8 +394,7 @@ priv fn hr_box(mut g: Gpu, ctx: RasCtx, x0: i32, y0: i32, color: u32, u0: i32, v
     if textured {
         if ctx.flip_x { w[4] |= HR_FLIP_X }
         if ctx.flip_y { w[4] |= HR_FLIP_Y }
-        w[4] |= g.hr.row << 18
-        w[7] = ctx.texpage | (u0.to_u32() << 16) | (v0.to_u32() << 24)
+        w[7] = (ctx.texpage & 31) | (u0.to_u32() << 16) | (v0.to_u32() << 24)
         w[8] = ctx.texwin
         let ua = if ctx.flip_x { u0 + 1 - (x2 - x0) } else { u0 + (x1 - x0) }
         let ub = if ctx.flip_x { u0 + 1 - (x1 - x0) } else { u0 + (x2 - x0) }
@@ -452,6 +488,7 @@ pub fn hires_fill(mut g: Gpu, x: i32, y: i32, w: i32, h: i32, c15: u32) {
         let v = hr_plain(HR_RECT, px, py, pw, ph)
         v[3] = color
         let target = hr_blocks(px, py, pw, ph)
+        hr_keep_palette(mut g, px, py, pw, ph)
         hr_begin(mut g, HR_NORMAL)
         hr_push(mut g, v)
         hr_add(mut g.hr.dirty, target)
@@ -483,6 +520,7 @@ pub fn hires_copy(mut g: Gpu, sx: i32, sy: i32, dx: i32, dy: i32, wid: i32, hei:
             v[4] |= hr_mask(g)
             let source = hr_blocks((sx + ox) & 1023, (from + oy) & 511, pw, ph)
             let target = hr_blocks(px, py, pw, ph)
+            hr_keep_palette(mut g, px, py, pw, ph)
             hr_begin(mut g, HR_NORMAL)
             hr_push(mut g, v)
             hr_add(mut g.hr.reads, source)
@@ -498,6 +536,7 @@ pub fn hires_copy(mut g: Gpu, sx: i32, sy: i32, dx: i32, dy: i32, wid: i32, hei:
 @overflow(wrap)
 priv fn hr_send(mut g: Gpu, x: i32, y: i32, w: i32, h: i32, checked: bool) {
     let target = hr_blocks(x, y, w, h)
+    hr_keep_palette(mut g, x, y, w, h)
     if checked {
         // The pixels wait in a texture of their own, to be tested against what is there.
         hr_flush(mut g)
@@ -584,7 +623,30 @@ pub fn hires_upload(mut g: Gpu) {
 
 // ---------------------------------------------------------------- palettes
 
-/// gpu_clut_ready for the hardware renderer: each palette that is loaded becomes a row of a texture.
+/// A row of the palette texture for a new palette. The waiting batch may still use the one that comes
+/// round again, so the batch goes first.
+priv fn hr_row(mut g: Gpu) -> u32 {
+    let row = (g.hr.last_row + 1) % HR_PALETTE_ROWS
+    if g.hr.row_batch[row.to_u64()] == g.hr.batch_id { hr_flush(mut g) }
+    g.hr.last_row = row
+    g.hr.row_key[row.to_u64()] = HR_NO_KEY
+    row
+}
+
+/// The row that holds this palette with the colours VRAM has now, or HR_PALETTE_ROWS.
+@overflow(wrap)
+priv fn hr_known(g: Gpu, key: u32, cx: i32, cy: i32, need: u32) -> u32 {
+    let row = g.hr.row_of[key.to_u64()].to_u64()
+    if g.hr.row_key[row] != key || g.hr.row_size[row] < need { return HR_PALETTE_ROWS }
+    for i in 0..need {
+        if g.hr.colours[row * 256 + i.to_u64()] != g.vram[gpu_vidx(cx + i.to_i32(), cy)] { return HR_PALETTE_ROWS }
+    }
+    row.to_u32()
+}
+
+/// gpu_clut_ready for the hardware renderer. Games go from palette to palette hundreds of times a
+/// frame, and every upload or copy costs a phone's GPU a new pass. So a palette that is still in the
+/// texture is used again, and one that only the GPU has is read from native where it lies.
 @overflow(wrap)
 pub fn hires_clut(mut g: Gpu, ctx: RasCtx) {
     if ctx.depth > 1 { return }
@@ -594,44 +656,84 @@ pub fn hires_clut(mut g: Gpu, ctx: RasCtx) {
     let cx = ((ctx.clut & 63) * 16).to_i32()
     let cy = ((ctx.clut >> 6) & 511).to_i32()
     let n = need.to_i32()
-    let row = (g.hr.row + 1) % HR_PALETTE_ROWS
-    // The waiting batch may still use the row that comes round again.
-    if row == 0 { hr_flush(mut g) }
-    g.hr.row = row
     let at = hr_blocks(cx, cy, n, 1)
-    if hr_overlap(g.hr.stale, at) {
-        // Only the GPU has these colours.
+    g.hr.direct = hr_overlap(g.hr.stale, at)
+    if g.hr.direct {
         hr_need(mut g, at)
         g.hr.clut_from_gpu = true
-        let first = std.num.min(n, 1024 - cx)
-        for part in [(cx, 0i32, first), (0i32, first, n - first)] {
-            let (sx, dx, len) = part
-            if len <= 0 { continue }
-            g.hr.cmd.push(HR_PALCOPY)
-            g.hr.cmd.push(row)
-            g.hr.cmd.push(sx.to_u32())
-            g.hr.cmd.push(cy.to_u32())
-            g.hr.cmd.push(dx.to_u32())
-            g.hr.cmd.push(len.to_u32())
-        }
     } else {
         for i in 0..n { g.clut_cache[i.to_u64()] = g.vram[gpu_vidx(cx + i, cy)] }
-        hr_palette(mut g, row, n)
+        let row = hr_known(g, key, cx, cy, need)
+        if row == HR_PALETTE_ROWS {
+            row = hr_row(mut g)
+            hr_palette(mut g, row, need)
+            g.hr.row_key[row.to_u64()] = key
+            g.hr.row_size[row.to_u64()] = need
+            g.hr.row_of[key.to_u64()] = row.to_u16()
+            for i in 0..need.to_u64() { g.hr.colours[row.to_u64() * 256 + i] = g.clut_cache[i] }
+        }
+        g.hr.row = row
     }
     g.clut_key = key
     g.clut_valid = need
 }
 
+/// A palette in use keeps its colours when VRAM changes under it. One that is read from native is
+/// copied out before the rectangle, which does not wrap, is written.
 @overflow(wrap)
-priv fn hr_palette(mut g: Gpu, row: u32, n: i32) {
-    g.hr.cmd.push(HR_PALETTE)
-    g.hr.cmd.push(row)
-    g.hr.cmd.push(n.to_u32())
+priv fn hr_keep_palette(mut g: Gpu, x: i32, y: i32, w: i32, h: i32) {
+    if !g.hr.direct || g.clut_valid == 0 { return }
+    let cy = ((g.clut_key >> 6) & 511).to_i32()
+    if cy < y || cy >= y + h { return }
+    let cx = ((g.clut_key & 63) * 16).to_i32()
+    let n = g.clut_valid.to_i32()
+    let first = std.num.min(n, 1024 - cx)
+    if (x >= cx + first || x + w <= cx) && x >= n - first { return }
+    let row = hr_row(mut g)
+    for part in [(cx, 0i32, first), (0i32, first, n - first)] {
+        let (sx, dx, len) = part
+        if len <= 0 { continue }
+        g.hr.cmd.push(HR_PALCOPY)
+        g.hr.cmd.push(row)
+        g.hr.cmd.push(sx.to_u32())
+        g.hr.cmd.push(cy.to_u32())
+        g.hr.cmd.push(dx.to_u32())
+        g.hr.cmd.push(len.to_u32())
+    }
+    g.hr.row = row
+    g.hr.direct = false
+}
+
+/// Tell a textured instance where its palette is.
+priv fn hr_use_palette(g: Gpu, mut w: [u32; 20], ctx: RasCtx) {
+    if ctx.depth > 1 { return }
+    if g.hr.direct {
+        w[4] |= HR_DIRECT | ((g.clut_key & 63) << 18)
+        w[7] |= ((g.clut_key >> 6) & 511) << 5
+    } else {
+        w[4] |= g.hr.row << 18
+    }
+}
+
+/// Send a palette. Those for the next rows of the same size go in one upload.
+@overflow(wrap)
+priv fn hr_palette(mut g: Gpu, row: u32, n: u32) {
+    let at = g.hr.palette_at
+    if g.hr.cmd.len() > 0 && g.hr.palette_end == g.hr.cmd.len() && g.hr.cmd[at + 1] + g.hr.cmd[at + 3] == row && g.hr.cmd[at + 2] == n {
+        g.hr.cmd[at + 3] += 1
+    } else {
+        g.hr.palette_at = g.hr.cmd.len()
+        g.hr.cmd.push(HR_PALETTE)
+        g.hr.cmd.push(row)
+        g.hr.cmd.push(n)
+        g.hr.cmd.push(1)
+    }
     let i: u64 = 0
     while i < n.to_u64() {
         g.hr.cmd.push(g.clut_cache[i].to_u32() | (g.clut_cache[i + 1].to_u32() << 16))
         i += 2
     }
+    g.hr.palette_end = g.hr.cmd.len()
 }
 
 // ---------------------------------------------------------------- the host's side
@@ -647,6 +749,11 @@ pub fn hires_reload(mut g: Gpu) {
 pub fn hires_on(mut g: Gpu) {
     g.hr = Hires.new()
     g.hr.on = true
+    g.hr.row_key = Vec.filled(HR_PALETTE_ROWS.to_u64(), HR_NO_KEY)
+    g.hr.row_size = Vec.filled(HR_PALETTE_ROWS.to_u64(), 0u32)
+    g.hr.row_batch = Vec.filled(HR_PALETTE_ROWS.to_u64(), 0u32)
+    g.hr.colours = Vec.filled(HR_PALETTE_ROWS.to_u64() * 256, 0u16)
+    g.hr.row_of = Vec.filled(32768, 0u16)
     hires_reload(mut g)
     hr_palette(mut g, 0, 256)
     if g.xfer_active { g.hr.sent = g.xfer_done }

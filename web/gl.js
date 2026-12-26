@@ -74,7 +74,7 @@ self.makeGl = function (canvas, x, h, opts) {
   }
 
   // Units: 0 native, 1 palettes, 2 a transfer waiting for its mask test, 3 and 4 the big target.
-  const native = texture(0, gl.R16UI, 1024, 512), palettes = texture(1, gl.R16UI, 256, 256), stage = texture(2, gl.R16UI, 1024, 512);
+  const native = texture(0, gl.R16UI, 1024, 512), palettes = texture(1, gl.R16UI, 256, 1024), stage = texture(2, gl.R16UI, 1024, 512);
   const nativeTarget = target(native), paletteTarget = target(palettes);
   const limit = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
   let scale = 0, bigTarget = null;
@@ -101,7 +101,7 @@ self.makeGl = function (canvas, x, h, opts) {
   gl.disable(gl.DITHER);
   gl.activeTexture(gl.TEXTURE5);
 
-  const stats = { batches: 0, targets: 0, resolves: 0, bytes: 0, shows: 0 };
+  const stats = { uploads: 0, copies: 0, batches: 0, targets: 0, resolves: 0, bytes: 0, shows: 0 };
   let bound = false, lost = false, gone = false, off = false;
   // Changing the target is what costs on a tiled GPU, so it is only done when needed, and counted.
   function draw(f, w, hgt) {
@@ -116,6 +116,7 @@ self.makeGl = function (canvas, x, h, opts) {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, left, y, w, hgt, gl.RED_INTEGER, gl.UNSIGNED_SHORT, pixels);
     gl.activeTexture(gl.TEXTURE5);
     stats.bytes += w * hgt * 2;
+    stats.uploads++;
   }
 
   function batch(words, at, kind, count) {
@@ -172,15 +173,16 @@ self.makeGl = function (canvas, x, h, opts) {
         stats.bytes += count * 16;
         i += count * 4;
       } else if (op === 4) {
-        const row = words[i], count = words[i + 1];
-        i += 2;
-        upload(1, 0, row, count, 1, halves.subarray(i * 2, i * 2 + count));
-        i += count >> 1;
+        const row = words[i], count = words[i + 1], rows = words[i + 2];
+        i += 3;
+        upload(1, 0, row, count, rows, halves.subarray(i * 2, i * 2 + count * rows));
+        i += count * rows >> 1;
       } else if (op === 5) {
         const [row, sx, sy, dx, count] = words.subarray(i, i + 5);
         i += 5;
-        draw(paletteTarget, 256, 256);
+        draw(paletteTarget, 256, 1024);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, nativeTarget);
+        stats.copies++;
         gl.blitFramebuffer(sx, sy, sx + count, sy + 1, dx, row, dx + count, row + 1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       } else if (op === 6) {
         const [dx, dy, w, hgt, flags] = words.subarray(i, i + 5);
@@ -239,6 +241,7 @@ self.makeGl = function (canvas, x, h, opts) {
   // A mark in the GPU's queue. Work can be handed over faster than a slow GPU does it, and then the
   // picture falls behind the player's hands: the host marks every tick and waits while `behind`.
   const marks = [];
+  let late = 0;                   // how long the last mark took
   function mark() {
     if (gone || lost) return;
     const m = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -247,7 +250,10 @@ self.makeGl = function (canvas, x, h, opts) {
   }
   function behind() {
     // After a second a mark counts as passed: a browser that never tells must not stop the game.
-    while (marks.length && (performance.now() - marks[0].at > 1000 || gl.getSyncParameter(marks[0].m, gl.SYNC_STATUS) !== gl.UNSIGNALED)) gl.deleteSync(marks.shift().m);
+    while (marks.length && (performance.now() - marks[0].at > 1000 || gl.getSyncParameter(marks[0].m, gl.SYNC_STATUS) !== gl.UNSIGNALED)) {
+      late = performance.now() - marks[0].at;
+      gl.deleteSync(marks.shift().m);
+    }
     return marks.length > 2;
   }
 
@@ -273,6 +279,7 @@ self.makeGl = function (canvas, x, h, opts) {
     run,
     read,
     mark,
+    get late() { return late; },
     behind,
     // Before core_picture: brings the shown part of VRAM back to the core.
     picture() { x.core_gpu_want(h, 2); read(); },
