@@ -42,7 +42,7 @@ is unpacked into the browser's own storage. Many games start while the rest of t
 If the game needs a part that isn't ready, it waits and shows progress. The browser removes the
 unpacked files when the game stops or at the next start.
 
-An `.m3u` is picked together with the discs it lists. A game on several discs starts with the first. When it asks for the next one, pause and choose Change disc.
+An `.m3u` is picked together with the discs it lists. A game on several discs starts with the first. A `.pbp` that holds several plays only its first. When it asks for the next one, pause and choose Change disc.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Anatomy
 
@@ -53,7 +53,6 @@ An `.m3u` is picked together with the discs it lists. A game on several discs st
 | [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
 | [`menu/`](menu) | Draws the altars, the signs, the blood and the share pictures |
 | [`server/`](server) | The small web server |
-| [`standin/`](standin) | A fake console for testing the page without an emulator |
 | [`web/`](web) | The thin skin of HTML, CSS and JavaScript. [`INTERFACE.md`](web/INTERFACE.md) is the pact every console follows, the next ones too |
 
 The emulators, unpacker and menu are built to WebAssembly. The server is a native program.
@@ -63,14 +62,14 @@ The emulators, unpacker and menu are built to WebAssembly. The server is a nativ
 Draw a sample from every package:
 
 ```sh
-for p in psx gba unpack menu standin server; do (cd $p && blood test && blood check) || break; done
+for p in psx gba unpack menu server; do (cd $p && blood test && blood check) || break; done
 ```
 
 `blood test` runs the tests. `blood check` verifies types and ownership.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Transfusion
 
-You need [Blood](https://blood-lang.org) 0.0.23. Each package names the version it wants, and Blood fetches it.
+You need [Blood](https://blood-lang.org) 0.0.23. Every package or workspace names the version it wants, and Blood fetches it.
 
 ```sh
 ./build.sh                # builds everything into dist/
@@ -107,9 +106,10 @@ The PSX and GBA run free homebrew at full speed, but this is young blood:
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
 
 - **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** guided our own PSX BIOS. Its program is used nowhere, not even in the tests. [MIT licence](psx/OPENBIOS-LICENSE).
+- **[ps1-tests](https://github.com/JaCzekanski/ps1-tests)** by Jakub Czekański (MIT) and **[PeterLemon/PSX](https://github.com/PeterLemon/PSX)** are the hardware tests we measure against. Neither is included.
 - **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
 - **Shinonome**, a public domain font by Yasuyuki Furukawa after a design by Toshihiro Takada, kept by /efont/, gives the PSX BIOS its Japanese characters; its other letters are **misc-fixed**, from the X Window System.
-- **[Blood](https://blood-lang.org)** runs through all of it.
+- **[Blood](https://blood-lang.org)** runs through all of it. The Blood mark on the page is theirs.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Blood oath
 

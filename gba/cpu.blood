@@ -3,8 +3,6 @@ namespace gba
 pub const cpu_FN: u32 = 0x80000000
 pub const cpu_FZ: u32 = 0x40000000
 pub const cpu_FC: u32 = 0x20000000
-pub const cpu_FV: u32 = 0x10000000
-pub const cpu_FMASK: u32 = 0xF0000000
 pub const cpu_TBIT: u32 = 0x00000020
 pub const cpu_IBIT: u32 = 0x00000080
 pub const cpu_IRQ_RETURN: u32 = 0x0000FFF0
@@ -233,15 +231,6 @@ priv fn cpu_set_nz(mut cpu: Cpu, res: u32) {
 
 @overflow(wrap)
 @inline(always)
-priv fn cpu_set_nzc(mut cpu: Cpu, res: u32, carry: u32) {
-    let n: u32 = res & 0x80000000
-    let z: u32 = if res == 0 { cpu_FZ } else { 0 }
-    let c: u32 = carry << 29
-    cpu.cpsr = (cpu.cpsr & (~(cpu_FN | cpu_FZ | cpu_FC))) | n | z | c
-}
-
-@overflow(wrap)
-@inline(always)
 priv fn cpu_set_nzcv(mut cpu: Cpu, res: u32, carry: u32, ov: u32) {
     let n: u32 = res & 0x80000000
     let z: u32 = if res == 0 { 0x40000000 } else { 0 }
@@ -342,7 +331,6 @@ priv fn cpu_shift(rm: u32, stype: u32, amount: u32, is_reg: bool, oldc: u32) -> 
     }
     res.to_u64() | (c.to_u64() << 32) | (upd.to_u64() << 33)
 }
-
 
 @overflow(wrap)
 @inline(always)
@@ -472,10 +460,6 @@ pub fn cpu_irq_return(mut m: Machine) {
     m.cpu.seq_pc = 0xFFFFFFFC
     m.cpu.pf_count = 0
     m.bios_open = 0xE55EC002
-}
-
-priv fn cpu_shadow_clear(mut m: Machine) {
-    m.cpu.pf_count = 0
 }
 
 @overflow(wrap)
@@ -1781,7 +1765,6 @@ priv fn cpu_step_thumb(mut m: Machine) -> u32 {
     cpu_thumb_finish(mut m, pc0)
     return fcyc
 }
-
 
 /// Run instructions until the next event is due.
 @overflow(wrap)

@@ -44,7 +44,7 @@ priv fn cell_at(mut c: Canvas, p: Pen, gx: i32, gy: i32, value: i32) {
     c.rect(x, y, dot, dot, col)
 }
 
-priv fn shade(p: Pen, l: Light, tx: f32, ty: f32, gx: i32, gy: i32) -> i32 {
+priv fn shade(l: Light, tx: f32, ty: f32, gx: i32, gy: i32) -> i32 {
     let n = if l.grain > 0 { jitter(gx, gy) % (l.grain * 2 + 1) - l.grain } else { 0 }
     l.base + (l.across.to_f32() * tx).to_i32() + (l.down.to_f32() * ty).to_i32() + n
 }
@@ -67,7 +67,7 @@ pub fn engrave_trap(mut c: Canvas, p: Pen, y0: f32, y1: f32, top_l: f32, top_r: 
             let wide = std.f32.max(right - left, 1.0)
             while gx <= gx1 {
                 let cx = (gx * size).to_f32() + half
-                if cx >= left && cx < right { cell_at(mut c, p, gx, gy, shade(p, l, (cx - left) / wide, t, gx, gy)) }
+                if cx >= left && cx < right { cell_at(mut c, p, gx, gy, shade(l, (cx - left) / wide, t, gx, gy)) }
                 gx += 1
             }
         }
@@ -93,7 +93,7 @@ pub fn engrave_oval(mut c: Canvas, p: Pen, cx: f32, cy: f32, rx: f32, ry: f32, l
         while gx <= gx1 {
             let x = (gx * size).to_f32() + half
             let dx = (x - cx) / rx
-            if dx * dx + dy * dy <= 1.0 { cell_at(mut c, p, gx, gy, shade(p, l, dx * 0.5 + 0.5, dy * 0.5 + 0.5, gx, gy)) }
+            if dx * dx + dy * dy <= 1.0 { cell_at(mut c, p, gx, gy, shade(l, dx * 0.5 + 0.5, dy * 0.5 + 0.5, gx, gy)) }
             gx += 1
         }
         gy += 1
@@ -115,7 +115,7 @@ pub fn engrave_round(mut c: Canvas, p: Pen, x: f32, y: f32, w: f32, h: f32, r: f
             let dx = std.f32.max(std.f32.max(x + r - cx, cx - (x + w - r)), 0.0)
             let dy = std.f32.max(std.f32.max(y + r - cy, cy - (y + h - r)), 0.0)
             if cx >= x && cx < x + w && cy >= y && cy < y + h && dx * dx + dy * dy <= r * r {
-                cell_at(mut c, p, gx, gy, shade(p, l, (cx - x) / w, (cy - y) / h, gx, gy))
+                cell_at(mut c, p, gx, gy, shade(l, (cx - x) / w, (cy - y) / h, gx, gy))
             }
             gx += 1
         }

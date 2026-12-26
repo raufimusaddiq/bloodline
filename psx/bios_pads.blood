@@ -58,10 +58,6 @@ priv const pads_BU_BUFFER: u32 = 0x4B8
 priv const pads_BU_FILE: u32 = 0x4C0
 priv const pads_BU_STATE: u32 = 0x4C8
 priv const pads_BU_CUR_SECTOR: u32 = 0x4D0
-priv const pads_BU_REPLACEMENT: u32 = 0x4D8
-priv const pads_BU_RETIRED: u32 = 0x4E0
-priv const pads_BU_BEHIND: u32 = 0x4E8
-priv const pads_BU_CUR_FAILED: u32 = 0x4F0
 priv const pads_BU_OP_ERROR: u32 = 0x4F8
 priv const pads_FIND_PATTERN: u32 = 0x500
 priv const pads_NEXT_FILE_INDEX: u32 = 0x518
@@ -70,7 +66,6 @@ priv const pads_PAD_INTERNAL2: u32 = 0x544
 priv const pads_DIR_ENTRIES: u32 = 0x580
 priv const pads_BROKEN: u32 = 0x940
 priv const pads_BU_BUF: u32 = 0x9E0
-priv const pads_SCRATCH_NAME: u32 = 0xB00
 priv const pads_SCRATCH_PAT: u32 = 0xB20
 priv const pads_SCRATCH_OLD: u32 = 0xB40
 priv const pads_SCRATCH_STORED: u32 = 0xB60
@@ -84,10 +79,6 @@ priv const pads_NO_CLIP: u32 = 0x23D8
 priv fn pads_r(mut m: Machine, off: u32) -> u32 { bios_r32(mut m, pads_BASE + off) }
 @overflow(wrap)
 priv fn pads_w(mut m: Machine, off: u32, v: u32) { bios_w32(mut m, pads_BASE + off, v) }
-@overflow(wrap)
-priv fn pads_r8(mut m: Machine, off: u32) -> u32 { bios_r8(mut m, pads_BASE + off) }
-@overflow(wrap)
-priv fn pads_w8(mut m: Machine, off: u32, v: u32) { bios_w8(mut m, pads_BASE + off, v) }
 
 @overflow(wrap)
 priv fn pads_arr(off: u32, idx: u32) -> u32 { off + idx * 4 }
@@ -583,28 +574,6 @@ priv fn pads_path_to_guest(mut m: Machine, path: [u8], start: u32, dst: u32, max
     let i: u32 = 0
     while i < max {
         let b = pads_path_byte(path, start, i)
-        if b == 0 { break }
-        bios_w8(mut m, dst + i, b)
-        i += 1
-    }
-    bios_w8(mut m, dst + i, 0)
-}
-
-@overflow(wrap)
-priv fn pads_guest_strlen(mut m: Machine, at: u32, max: u32) -> u32 {
-    let i: u32 = 0
-    while i < max {
-        if bios_r8(mut m, at + i) == 0 { return i }
-        i += 1
-    }
-    max
-}
-
-@overflow(wrap)
-priv fn pads_guest_to_guest(mut m: Machine, src: u32, dst: u32, max: u32) {
-    let i: u32 = 0
-    while i < max {
-        let b = bios_r8(mut m, src + i)
         if b == 0 { break }
         bios_w8(mut m, dst + i, b)
         i += 1

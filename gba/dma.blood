@@ -94,11 +94,6 @@ pub fn dma_write16(mut d: Dma, addr: u32, v: u16) {
     d.ch[idx] = c
 }
 
-pub fn dma_write32(mut d: Dma, addr: u32, v: u32) {
-    dma_write16(mut d, addr, (v & 0xFFFF).to_u16())
-    dma_write16(mut d, addr + 2, (v >> 16).to_u16())
-}
-
 pub fn dma_pending(d: Dma, timing: u32) -> u32 {
     let t = timing & 3
     let bits: u32 = 0

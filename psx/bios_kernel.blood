@@ -292,13 +292,6 @@ priv fn kern_hang_asm() -> Asm {
     a
 }
 
-priv fn kern_return_one_asm(addr: u32) -> Asm {
-    let a = Asm.new(addr)
-    a.imm(9, 0, R_V0, 1)
-    a.jr(R_RA)
-    a
-}
-
 priv fn kern_getconf_asm() -> Asm {
     let a = Asm.new(kern_GETCONF)
     a.imm(15, 0, kern_T6, 0) // lui t6, hi(config + 8)
@@ -744,10 +737,6 @@ pub fn kernel_init(mut m: Machine, events: u32, threads: u32) {
     kern_install_vector(mut m)
     kern_place_mips(mut m)
     let _ = kern_setup(mut m, events, threads)
-}
-
-pub fn kernel_alloc(mut m: Machine, size: u32) -> u32 {
-    kern_heap_malloc(mut m, size)
 }
 
 pub fn kernel_set_stack(mut m: Machine, v: u32) {

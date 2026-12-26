@@ -2,25 +2,36 @@ namespace gba
 
 pub const bios_ATAN: [i64; 16] = [8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1, 0, 0]
 
-@overflow(wrap)
+// Quarter-wave sine table in signed 8.8 fixed point for 256 steps per full turn (0..=64).
+priv const bios_QSIN: [i16; 65] = [
+    0, 6, 13, 19, 25, 31, 38, 44, 50, 56, 62, 68, 74, 80, 86, 92,
+    98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177,
+    181, 185, 190, 194, 198, 202, 206, 209, 213, 216, 220, 223, 226, 229, 231, 234,
+    237, 239, 241, 243, 245, 247, 248, 250, 251, 252, 253, 254, 255, 255, 256, 256,
+    256,
+]
+
+@derive(Copy)
+priv struct BiosAffine {
+    pa: i32
+    pb: i32
+    pc: i32
+    pd: i32
+}
+
+// Keep bus_read* (marked @inline(always) in bus.blood) out of line across BIOS routines.
+@inline(never)
 priv fn bios_rd8(m: Machine, addr: u32) -> u8 { bus_read8(m, addr) }
 
-@overflow(wrap)
+@inline(never)
 priv fn bios_rd16(m: Machine, addr: u32) -> u16 { bus_read16(m, addr) }
 
-@overflow(wrap)
+@inline(never)
 priv fn bios_rd32(m: Machine, addr: u32) -> u32 { bus_read32(m, addr) }
 
-priv fn bios_wr8(mut m: Machine, addr: u32, v: u8) { bus_write8(mut m, addr, v) }
-
-priv fn bios_wr16(mut m: Machine, addr: u32, v: u16) { bus_write16(mut m, addr, v) }
-
-priv fn bios_wr32(mut m: Machine, addr: u32, v: u32) { bus_write32(mut m, addr, v) }
-
-@overflow(wrap)
 priv fn bios_wr8_vram(mut m: Machine, addr: u32, v: u8) {
     let a: u32 = addr & 0xFFFFFFFE
-    let old: u16 = bus_read16(m, a)
+    let old: u16 = bios_rd16(m, a)
     if (addr & 1) == 0 {
         bus_write16(mut m, a, (old & 0xFF00) | v.to_u16())
     } else {
@@ -28,9 +39,97 @@ priv fn bios_wr8_vram(mut m: Machine, addr: u32, v: u8) {
     }
 }
 
+priv fn bios_put8(mut m: Machine, addr: u32, v: u8, vram: bool) {
+    if vram { bios_wr8_vram(mut m, addr, v) } else { bus_write8(mut m, addr, v) }
+}
+
+// ---- direct memory region helpers ----
+// Region IDs: 0 = fallback, 1 = ROM, 2 = EWRAM, 3 = IWRAM, 6 = VRAM.
+
+@overflow(wrap)
+priv fn bios_pc_near(m: Machine, dst: u32, len: u32) -> bool {
+    let end: u32 = dst + len
+    if end < dst { return true }
+    let lo: u32 = m.cpu.pc & 0xFFFFFFFC
+    let hi: u32 = m.cpu.pc + 12
+    if hi < lo { return true }
+    dst < hi && end > lo
+}
+
+@overflow(wrap)
+priv fn bios_vram_span(addr: u32, len: u32) -> (u32, u64) {
+    let i: u32 = addr & 0x1FFFF
+    if i < 0x18000 {
+        if len <= 0x18000 - i { return (6, i.to_u64()) }
+    } else {
+        if len <= 0x20000 - i { return (6, (i - 0x8000).to_u64()) }
+    }
+    (0, 0)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn bios_src_region(m: Machine, addr: u32, len: u32) -> (u32, u64) {
+    let reg: u32 = addr >> 24
+    if reg == 2 {
+        let off: u32 = addr & 0x3FFFF
+        if len <= 0x40000 - off { return (2, off.to_u64()) }
+    } else if reg == 3 {
+        let off: u32 = addr & 0x7FFF
+        if len <= 0x8000 - off { return (3, off.to_u64()) }
+    } else if reg >= 8 && reg <= 12 {
+        let off: u32 = addr & 0x01FFFFFF
+        if off <= m.rom_len && len <= m.rom_len - off && (!m.has_rtc || off > 0xC9 || off + len <= 0xC4) {
+            return (1, off.to_u64())
+        }
+    } else if reg == 6 {
+        return bios_vram_span(addr, len)
+    }
+    (0, 0)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn bios_dst_region(m: Machine, addr: u32, len: u32, allow_vram: bool) -> (u32, u64) {
+    if bios_pc_near(m, addr, len) { return (0, 0) }
+    let reg: u32 = addr >> 24
+    if reg == 2 {
+        let off: u32 = addr & 0x3FFFF
+        if len <= 0x40000 - off { return (2, off.to_u64()) }
+    } else if reg == 3 {
+        let off: u32 = addr & 0x7FFF
+        if len <= 0x8000 - off { return (3, off.to_u64()) }
+    } else if allow_vram && reg == 6 {
+        return bios_vram_span(addr, len)
+    }
+    (0, 0)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn bios_src_open(m: Machine, addr: u32) -> (u32, u64, u64) {
+    let reg: u32 = addr >> 24
+    if reg == 2 { return (2, (addr & 0x3FFFF).to_u64(), 0x40000) }
+    if reg == 3 { return (3, (addr & 0x7FFF).to_u64(), 0x8000) }
+    if reg >= 8 && reg <= 12 {
+        let off: u32 = addr & 0x01FFFFFF
+        if off < m.rom_len && (!m.has_rtc || off > 0xC9) {
+            return (1, off.to_u64(), m.rom_len.to_u64())
+        }
+        return (0, 0, 0)
+    }
+    if reg == 6 {
+        let i: u32 = addr & 0x1FFFF
+        let off: u32 = if i >= 0x18000 { i - 0x8000 } else { i }
+        return (6, off.to_u64(), 0x18000)
+    }
+    (0, 0, 0)
+}
+
+// ---- math and trig ----
+
 priv fn bios_sxt16(v: u32) -> i64 {
-    let x: u32 = v & 0xFFFF
-    if (x & 0x8000) != 0 { (x | 0xFFFF0000).to_i32().to_i64() } else { x.to_i32().to_i64() }
+    v.to_u16().to_i16().to_i64()
 }
 
 priv fn bios_sxt32(v: u32) -> i64 {
@@ -38,24 +137,20 @@ priv fn bios_sxt32(v: u32) -> i64 {
 }
 
 @overflow(wrap)
-priv fn bios_div_impl(num: u32, den: u32) -> u64 {
+priv fn bios_swi_div(mut m: Machine, num: u32, den: u32) {
     let a: i64 = num.to_i32().to_i64()
     let b: i64 = den.to_i32().to_i64()
     let q: i64 = if b == 0 { 0 } else { a / b }
     let r: i64 = if b == 0 { 0 } else { a % b }
-    (q.to_u32().to_u64()) | (r.to_u32().to_u64() << 32)
+    let qv: u32 = q.to_u32()
+    m.cpu.r[0] = qv
+    m.cpu.r[1] = r.to_u32()
+    let qi: i32 = qv.to_i32()
+    m.cpu.r[3] = (if qi < 0 { -qi } else { qi }).to_u32()
 }
 
-@overflow(wrap)
 priv fn bios_isqrt(v: u32) -> u32 {
-    let lo: u32 = 0
-    let hi: u32 = 65536
-    while lo + 1 < hi {
-        let mid: u32 = (lo + hi) >> 1
-        let sq: u64 = mid.to_u64() * mid.to_u64()
-        if sq <= v.to_u64() { lo = mid } else { hi = mid }
-    }
-    lo
+    std.f64.sqrt(v.to_f64()).to_u32()
 }
 
 @overflow(wrap)
@@ -63,91 +158,60 @@ priv fn bios_cordic_atan2(xin: i32, yin: i32) -> i32 {
     // returns angle in 16-bit turn units (0..65535)
     if yin == 0 { return if xin < 0 { 0x8000 } else { 0 } }
     if xin == 0 { return if yin < 0 { 0xC000 } else { 0x4000 } }
+    let x0: i32 = xin
+    let y0: i32 = yin
+    let base: i32 = 0
     // The steps below only reach the right half; the left half is the opposite point, turned around.
-    if xin < 0 { return (bios_cordic_atan2(-xin, -yin) + 0x8000) & 0xFFFF }
-    let x: i64 = xin.to_i64() << 8
-    let y: i64 = yin.to_i64() << 8
-    let mut_x: i64 = x
-    let mut_y: i64 = y
-    let mut_z: i64 = 0
+    if x0 < 0 {
+        x0 = -x0
+        y0 = -y0
+        base = 0x8000
+    }
+    let mx: i32 = x0 << 8
+    let my: i32 = y0 << 8
+    let mz: i32 = 0
     let i: u32 = 0
-    while i < 16 {
-        let ox: i64 = mut_x
-        let oy: i64 = mut_y
-        if mut_y >= 0 {
-            mut_x = ox + (oy >> i.to_i64())
-            mut_y = oy - (ox >> i.to_i64())
-            mut_z = mut_z + bios_ATAN[i.to_u64()]
+    while i < 14 {
+        let ox: i32 = mx
+        let oy: i32 = my
+        let step: i32 = bios_ATAN[i.to_u64()].to_i32()
+        let sh: i32 = i.to_i32()
+        if my >= 0 {
+            mx = ox + (oy >> sh)
+            my = oy - (ox >> sh)
+            mz = mz + step
         } else {
-            mut_x = ox - (oy >> i.to_i64())
-            mut_y = oy + (ox >> i.to_i64())
-            mut_z = mut_z - bios_ATAN[i.to_u64()]
+            mx = ox - (oy >> sh)
+            my = oy + (ox >> sh)
+            mz = mz - step
         }
         i += 1
     }
-    let mut_z2: i64 = mut_z & 0xFFFF
-    mut_z2.to_i32()
+    (mz + base) & 0xFFFF
 }
 
 @overflow(wrap)
-priv fn bios_sin_cos(angle8: u32) -> u64 {
-    // returns sin (s16 8.8) in low 16, cos (s16 8.8) in high 16
+priv fn bios_sin8(angle8: u32) -> i32 {
     let a: u32 = angle8 & 0xFF
-    let q: u32 = a >> 6
-    let rem: i32 = ((a & 63) * 256).to_i32()
-    let mut_x: i64 = 9950
-    let mut_y: i64 = 0
-    let mut_z: i64 = rem.to_i64()
-    let i: u32 = 0
-    while i < 16 {
-        let ox: i64 = mut_x
-        let oy: i64 = mut_y
-        if mut_z >= 0 {
-            mut_x = ox - (oy >> i.to_i64())
-            mut_y = oy + (ox >> i.to_i64())
-            mut_z = mut_z - bios_ATAN[i.to_u64()]
-        } else {
-            mut_x = ox + (oy >> i.to_i64())
-            mut_y = oy - (ox >> i.to_i64())
-            mut_z = mut_z + bios_ATAN[i.to_u64()]
-        }
-        i += 1
-    }
-    let sy: i64 = mut_y * 256
-    let cx: i64 = mut_x * 256
-    let s0: i64 = if sy >= 0 { (sy + 8192) >> 14 } else { -(((-sy) + 8192) >> 14) }
-    let c0: i64 = if cx >= 0 { (cx + 8192) >> 14 } else { -(((-cx) + 8192) >> 14) }
-    let mut_s: i64 = s0
-    let mut_c: i64 = c0
-    if q == 1 {
-        mut_s = c0
-        mut_c = -s0
-    } else if q == 2 {
-        mut_s = -s0
-        mut_c = -c0
-    } else if q == 3 {
-        mut_s = -c0
-        mut_c = s0
-    }
-    let su: u32 = (mut_s.to_i32().to_u32()) & 0xFFFF
-    let cu: u32 = (mut_c.to_i32().to_u32()) & 0xFFFF
-    su.to_u64() | (cu.to_u64() << 16)
+    if a <= 64 { return bios_QSIN[a.to_u64()].to_i32() }
+    if a <= 128 { return bios_QSIN[(128u32 - a).to_u64()].to_i32() }
+    if a <= 192 { return -bios_QSIN[(a - 128u32).to_u64()].to_i32() }
+    -bios_QSIN[(256u32 - a).to_u64()].to_i32()
 }
 
 @overflow(wrap)
-priv fn bios_affine_params(sx: u16, sy: u16, angle: u16) -> u64 {
+priv fn bios_affine_params(sx: u16, sy: u16, angle: u16) -> BiosAffine {
     let idx: u32 = ((angle >> 8) & 0xFF).to_u32()
-    let sc: u64 = bios_sin_cos(idx)
-    let sinv: i64 = bios_sxt16((sc & 0xFFFF).to_u32())
-    let cosv: i64 = bios_sxt16(((sc >> 16) & 0xFFFF).to_u32())
-    let sxi: i64 = bios_sxt16(sx.to_u32())
-    let syi: i64 = bios_sxt16(sy.to_u32())
-    let pa: i64 = (sxi * cosv) >> 8
-    let pb: i64 = -((sxi * sinv) >> 8)
-    let pc: i64 = (syi * sinv) >> 8
-    let pd: i64 = (syi * cosv) >> 8
-    (pa.to_u32().to_u64() & 0xFFFF) | ((pb.to_u32().to_u64() & 0xFFFF) << 16)
-        | ((pc.to_u32().to_u64() & 0xFFFF) << 32) | ((pd.to_u32().to_u64() & 0xFFFF) << 48)
+    let sinv: i64 = bios_sin8(idx).to_i64()
+    let cosv: i64 = bios_sin8(idx + 64).to_i64()
+    let sxi: i64 = sx.to_i16().to_i64()
+    let syi: i64 = sy.to_i16().to_i64()
+    BiosAffine {
+        pa: ((sxi * cosv) >> 8).to_i16().to_i32(),
+        pb: (-((sxi * sinv) >> 8)).to_i16().to_i32(),
+        pc: ((syi * sinv) >> 8).to_i16().to_i32(),
+        pd: ((syi * cosv) >> 8).to_i16().to_i32(),
+    }
 }
 
 // No destination is bigger than work RAM, so no request is honoured past it. A real BIOS
@@ -168,13 +232,10 @@ priv fn bios_size(mut m: Machine, hdr: u32) -> u32 {
     size
 }
 
-@overflow(wrap)
+// ---- resets and IntrWait ----
+
 priv fn bios_ram_reset(mut m: Machine) {
-    let i: u64 = 0
-    while i < 0x200 {
-        m.iwram[(0x7E00u64) + i] = 0
-        i += 1
-    }
+    std.slice.fill(mut m.iwram.items.slice_mut(0x7E00, 0x8000), 0)
     cpu_set_cpsr(mut m.cpu, 0x1F)
     m.cpu.bank_sp[0] = 0x03007F00
     m.cpu.bank_sp[2] = 0x03007FE0
@@ -184,17 +245,12 @@ priv fn bios_ram_reset(mut m: Machine) {
     m.cpu.spsr[2] = 0
     m.cpu.spsr[4] = 0
     m.cpu.r[13] = 0x03007F00
-    let j: u32 = 0
-    while j < 13 {
-        m.cpu.r[j.to_u64()] = 0
-        j += 1
-    }
+    for j in 0..13u64 { m.cpu.r[j] = 0 }
 }
 
-@overflow(wrap)
 priv fn bios_swi_reset(mut m: Machine) {
     // Read before the clearing, which covers it.
-    let flag: u8 = bus_read8(m, 0x03007FFA)
+    let flag: u8 = m.iwram[0x7FFA]
     bios_ram_reset(mut m)
     let target: u32 = if flag == 0 { 0x08000000 } else { 0x02000000 }
     m.cpu.r[15] = target
@@ -206,40 +262,30 @@ priv fn bios_swi_reset(mut m: Machine) {
 @overflow(wrap)
 priv fn bios_swi_reg_ram_reset(mut m: Machine) {
     let flags: u32 = m.cpu.r[0]
-    if (flags & 1) != 0 {
-        for i in 0..0x40000u64 { m.ewram[i] = 0 }
-    }
-    if (flags & 2) != 0 {
-        for i in 0..0x7E00u64 { m.iwram[i] = 0 }
-    }
-    if (flags & 4) != 0 {
-        for x in mut m.pal { x = 0 }
-    }
-    if (flags & 8) != 0 {
-        for x in mut m.vram { x = 0 }
-    }
-    if (flags & 16) != 0 {
-        for x in mut m.oam { x = 0 }
-    }
+    if (flags & 1) != 0 { std.slice.fill(mut m.ewram.items.slice_mut(0, 0x40000), 0) }
+    if (flags & 2) != 0 { std.slice.fill(mut m.iwram.items.slice_mut(0, 0x7E00), 0) }
+    if (flags & 4) != 0 { std.slice.fill(mut m.pal.items.slice_mut(0, m.pal.len()), 0) }
+    if (flags & 8) != 0 { std.slice.fill(mut m.vram.items.slice_mut(0, m.vram.len()), 0) }
+    if (flags & 16) != 0 { std.slice.fill(mut m.oam.items.slice_mut(0, m.oam.len()), 0) }
     if (flags & 32) != 0 {
-        for i in 0x90..0xB0u64 { m.io[i] = 0 }
+        std.slice.fill(mut m.io.items.slice_mut(0x90, 0xB0), 0)
         m.io[0x9A] = 0x8000
     }
     if (flags & 64) != 0 {
         sys_sync_apu(mut m)
         apu_write16(mut m.apu, 0x82, 0)
-        for off in 0x90..0xA0u32 { if off % 2 == 0 { apu_write16(mut m.apu, off, 0) } }
+        for i in 0..8u32 { apu_write16(mut m.apu, 0x90 + i * 2, 0) }
         apu_write16(mut m.apu, 0x84, 0)
         apu_write16(mut m.apu, 0x88, 0x200)
     }
     if (flags & 128) != 0 {
-        for i in 0x02..0x30u64 { m.io[i] = 0 }
+        std.slice.fill(mut m.io.items.slice_mut(0x02, 0x30), 0)
         m.io[0x10] = 0x0100
         m.io[0x13] = 0x0100
         m.io[0x18] = 0x0100
         m.io[0x1B] = 0x0100
-        for off in 0xB0..0xE0u32 { bus_io_write16(mut m, off, 0) }
-        for off in 0x100..0x110u32 { bus_io_write16(mut m, off, 0) }
+        for i in 0..24u32 { bus_io_write16(mut m, 0xB0 + i * 2, 0) }
+        for i in 0..8u32 { bus_io_write16(mut m, 0x100 + i * 2, 0) }
         m.io[0x100] = 0
         m.io[0x101] = 0
         m.io[0x104] = 0
@@ -252,12 +298,11 @@ priv fn bios_swi_reg_ram_reset(mut m: Machine) {
 
 /// IntrWait: until one of the wanted flags shows up at 0x03007FF8, sleep and run the SWI again
 /// after each interrupt.
-@overflow(wrap)
 priv fn bios_swi_intr_wait(mut m: Machine, discard: u32, mask_in: u32) {
     let mask: u16 = (mask_in & 0x3FFF).to_u16()
     let resumed: bool = m.intr_wait_pc == m.cpu.pc
     m.io[0x104] = 1
-    let flags: u16 = bus_read16(m, 0x03007FF8)
+    let flags: u16 = std.bytes.load_u16_le(m.iwram, 0x7FF8)
     if (flags & mask) != 0 && (resumed || discard == 0) {
         bus_write16(mut m, 0x03007FF8, flags & (~mask))
         m.intr_wait_pc = 0
@@ -273,124 +318,230 @@ priv fn bios_swi_intr_wait(mut m: Machine, discard: u32, mask_in: u32) {
     bus_update_irq(mut m)
 }
 
+// ---- CpuSet and CpuFastSet ----
+
+priv fn bios_slice_fill_u32(mut dst: [u8], off: u64, n_words: u64, v: u32) {
+    let b: u8 = v.to_u8()
+    if b.to_u32() * 0x01010101u32 == v {
+        std.slice.fill(mut dst[off..off + n_words * 4], b)
+        return
+    }
+    for i in 0..n_words {
+        std.bytes.store_u32_le_slice(mut dst, off + i * 4, v)
+    }
+}
+
+priv fn bios_slice_fill_u16(mut dst: [u8], off: u64, n_half: u64, v: u16) {
+    let b: u8 = v.to_u8()
+    if b.to_u16() * 0x0101u16 == v {
+        std.slice.fill(mut dst[off..off + n_half * 2], b)
+        return
+    }
+    for i in 0..n_half {
+        std.bytes.store_u16_le_slice(mut dst, off + i * 2, v)
+    }
+}
+
+priv fn bios_copy_same(mut buf: [u8], soff: u64, doff: u64, bytes: u64, word: bool) {
+    if doff == soff { return }
+    if doff < soff || doff >= soff + bytes {
+        std.slice.copy_within(mut buf, doff, soff, bytes)
+        return
+    }
+    if word {
+        let n: u64 = bytes >> 2
+        for i in 0..n {
+            let v: u32 = std.bytes.load_u32_le(buf, soff + i * 4)
+            std.bytes.store_u32_le_slice(mut buf, doff + i * 4, v)
+        }
+    } else {
+        let n: u64 = bytes >> 1
+        for i in 0..n {
+            let v: u16 = std.bytes.load_u16_le(buf, soff + i * 2)
+            std.bytes.store_u16_le_slice(mut buf, doff + i * 2, v)
+        }
+    }
+}
+
 @overflow(wrap)
+priv fn bios_fill_or_copy(mut m: Machine, src0: u32, dst0: u32, count: u32, fill: bool, word: bool) {
+    let align: u32 = if word { 0xFFFFFFFC } else { 0xFFFFFFFE }
+    let src_aligned: u32 = src0 & align
+    let dst_aligned: u32 = dst0 & align
+    let bytes: u32 = count * (if word { 4 } else { 2 })
+    let (dreg, doff) = bios_dst_region(m, dst_aligned, bytes, true)
+    if fill {
+        if word {
+            let fixed: u32 = bios_rd32(m, src0)
+            if dreg == 2 { bios_slice_fill_u32(mut m.ewram.items.slice_mut(0, 0x40000), doff, count.to_u64(), fixed); return }
+            if dreg == 3 { bios_slice_fill_u32(mut m.iwram.items.slice_mut(0, 0x8000), doff, count.to_u64(), fixed); return }
+            if dreg == 6 { bios_slice_fill_u32(mut m.vram.items.slice_mut(0, 0x18000), doff, count.to_u64(), fixed); return }
+            for i in 0..count { bus_write32(mut m, dst0 + i * 4, fixed) }
+        } else {
+            let fixed: u16 = bios_rd16(m, src0)
+            if dreg == 2 { bios_slice_fill_u16(mut m.ewram.items.slice_mut(0, 0x40000), doff, count.to_u64(), fixed); return }
+            if dreg == 3 { bios_slice_fill_u16(mut m.iwram.items.slice_mut(0, 0x8000), doff, count.to_u64(), fixed); return }
+            if dreg == 6 { bios_slice_fill_u16(mut m.vram.items.slice_mut(0, 0x18000), doff, count.to_u64(), fixed); return }
+            for i in 0..count { bus_write16(mut m, dst0 + i * 2, fixed) }
+        }
+        return
+    }
+    let (sreg, soff) = bios_src_region(m, src_aligned, bytes)
+    let blen: u64 = bytes.to_u64()
+    if sreg != 0 && dreg != 0 {
+        if sreg == dreg {
+            if dreg == 2 { bios_copy_same(mut m.ewram.items.slice_mut(0, 0x40000), soff, doff, blen, word); return }
+            if dreg == 3 { bios_copy_same(mut m.iwram.items.slice_mut(0, 0x8000), soff, doff, blen, word); return }
+            if dreg == 6 { bios_copy_same(mut m.vram.items.slice_mut(0, 0x18000), soff, doff, blen, word); return }
+        } else {
+            let send: u64 = soff + blen
+            let dend: u64 = doff + blen
+            match sreg * 8 + dreg {
+                10 => { let _ = std.slice.copy_bytes(mut m.ewram.items.slice_mut(doff, dend), m.rom.view_of()[soff..send]); return }
+                11 => { let _ = std.slice.copy_bytes(mut m.iwram.items.slice_mut(doff, dend), m.rom.view_of()[soff..send]); return }
+                14 => { let _ = std.slice.copy_bytes(mut m.vram.items.slice_mut(doff, dend), m.rom.view_of()[soff..send]); return }
+                19 => { let _ = std.slice.copy_bytes(mut m.iwram.items.slice_mut(doff, dend), m.ewram.view_of()[soff..send]); return }
+                22 => { let _ = std.slice.copy_bytes(mut m.vram.items.slice_mut(doff, dend), m.ewram.view_of()[soff..send]); return }
+                26 => { let _ = std.slice.copy_bytes(mut m.ewram.items.slice_mut(doff, dend), m.iwram.view_of()[soff..send]); return }
+                30 => { let _ = std.slice.copy_bytes(mut m.vram.items.slice_mut(doff, dend), m.iwram.view_of()[soff..send]); return }
+                50 => { let _ = std.slice.copy_bytes(mut m.ewram.items.slice_mut(doff, dend), m.vram.view_of()[soff..send]); return }
+                51 => { let _ = std.slice.copy_bytes(mut m.iwram.items.slice_mut(doff, dend), m.vram.view_of()[soff..send]); return }
+                _ => {}
+            }
+        }
+    }
+    if word {
+        for i in 0..count { bus_write32(mut m, dst0 + i * 4, bios_rd32(m, src0 + i * 4)) }
+    } else {
+        for i in 0..count { bus_write16(mut m, dst0 + i * 2, bios_rd16(m, src0 + i * 2)) }
+    }
+}
+
 priv fn bios_swi_cpuset(mut m: Machine) {
     let src0: u32 = m.cpu.r[0]
     let dst0: u32 = m.cpu.r[1]
     let r2: u32 = m.cpu.r[2]
     let count: u32 = std.num.min(r2 & 0x1FFFFF, bios_MAX_BYTES)
     bios_charge(mut m, count)
-    let fill: bool = (r2 & 0x01000000) != 0
-    let word: bool = (r2 & 0x04000000) != 0
-    if src0 < 0x4000 { return }
-    let mut_src: u32 = src0
-    let mut_dst: u32 = dst0
-    let mut_n: u32 = count
-    if word {
-        let fixed: u32 = bus_read32(m, mut_src)
-        while mut_n > 0 {
-            let v: u32 = if fill { fixed } else { bus_read32(m, mut_src) }
-            bus_write32(mut m, mut_dst, v)
-            if !fill { mut_src += 4 }
-            mut_dst += 4
-            mut_n -= 1
-        }
-    } else {
-        let fixed: u16 = bus_read16(m, mut_src)
-        while mut_n > 0 {
-            let v: u16 = if fill { fixed } else { bus_read16(m, mut_src) }
-            bus_write16(mut m, mut_dst, v)
-            if !fill { mut_src += 2 }
-            mut_dst += 2
-            mut_n -= 1
-        }
-    }
+    if src0 < 0x4000 || count == 0 { return }
+    bios_fill_or_copy(mut m, src0, dst0, count, (r2 & 0x01000000) != 0, (r2 & 0x04000000) != 0)
 }
 
-@overflow(wrap)
 priv fn bios_swi_cpufastset(mut m: Machine) {
     let src0: u32 = m.cpu.r[0]
     let dst0: u32 = m.cpu.r[1]
     let r2: u32 = m.cpu.r[2]
     let count: u32 = std.num.min(r2 & 0x1FFFFF, bios_MAX_BYTES / 4)
     bios_charge(mut m, count)
-    let fill: bool = (r2 & 0x01000000) != 0
-    if src0 < 0x4000 { return }
-    let mut_n: u32 = 0
-    if count > 0 { mut_n = (count + 7) & (~7u32) }
-    let mut_src: u32 = src0
-    let mut_dst: u32 = dst0
-    let fixed: u32 = bus_read32(m, mut_src)
-    while mut_n > 0 {
-        let v: u32 = if fill { fixed } else { bus_read32(m, mut_src) }
-        bus_write32(mut m, mut_dst, v)
-        if !fill { mut_src += 4 }
-        mut_dst += 4
-        mut_n -= 1
-    }
+    if src0 < 0x4000 || count == 0 { return }
+    let n: u32 = (count + 7) & (~7u32)
+    bios_fill_or_copy(mut m, src0, dst0, n, (r2 & 0x01000000) != 0, true)
 }
+
+// ---- affine transforms ----
 
 @overflow(wrap)
 priv fn bios_swi_bg_affine(mut m: Machine) {
-    let mut_src: u32 = m.cpu.r[0]
-    let mut_dst: u32 = m.cpu.r[1]
-    let mut_n: u32 = std.num.min(m.cpu.r[2], 1024)
-    bios_charge(mut m, mut_n * 16)
-    while mut_n > 0 {
-        let cx: i64 = bios_sxt32(bus_read32(m, mut_src))
-        let cy: i64 = bios_sxt32(bus_read32(m, mut_src + 4))
-        let dx: i64 = bios_sxt16(bus_read16(m, mut_src + 8).to_u32())
-        let dy: i64 = bios_sxt16(bus_read16(m, mut_src + 10).to_u32())
-        let sx: u16 = bus_read16(m, mut_src + 12)
-        let sy: u16 = bus_read16(m, mut_src + 14)
-        let angle: u16 = bus_read16(m, mut_src + 16)
-        let refs: u64 = bios_affine_params(sx, sy, angle)
-        let pa: u32 = (refs & 0xFFFF).to_u32()
-        let pb: u32 = ((refs >> 16) & 0xFFFF).to_u32()
-        let pc: u32 = ((refs >> 32) & 0xFFFF).to_u32()
-        let pd: u32 = ((refs >> 48) & 0xFFFF).to_u32()
-        bus_write16(mut m, mut_dst, pa.to_u16())
-        bus_write16(mut m, mut_dst + 2, pb.to_u16())
-        bus_write16(mut m, mut_dst + 4, pc.to_u16())
-        bus_write16(mut m, mut_dst + 6, pd.to_u16())
-        let pae: i64 = bios_sxt16(pa)
-        let pbe: i64 = bios_sxt16(pb)
-        let pce: i64 = bios_sxt16(pc)
-        let pde: i64 = bios_sxt16(pd)
-        let startx: i64 = cx - (pae * dx + pbe * dy)
-        let starty: i64 = cy - (pce * dx + pde * dy)
-        bus_write32(mut m, mut_dst + 8, startx.to_u32())
-        bus_write32(mut m, mut_dst + 12, starty.to_u32())
-        mut_src += 20
-        mut_dst += 16
-        mut_n -= 1
+    let src: u32 = m.cpu.r[0]
+    let dst: u32 = m.cpu.r[1]
+    let n: u32 = std.num.min(m.cpu.r[2], 1024)
+    bios_charge(mut m, n * 16)
+    while n > 0 {
+        let cx: i64 = bios_sxt32(bios_rd32(m, src))
+        let cy: i64 = bios_sxt32(bios_rd32(m, src + 4))
+        let dx: i64 = bios_sxt16(bios_rd16(m, src + 8).to_u32())
+        let dy: i64 = bios_sxt16(bios_rd16(m, src + 10).to_u32())
+        let sx: u16 = bios_rd16(m, src + 12)
+        let sy: u16 = bios_rd16(m, src + 14)
+        let angle: u16 = bios_rd16(m, src + 16)
+        let af: BiosAffine = bios_affine_params(sx, sy, angle)
+        bus_write16(mut m, dst, af.pa.to_u16())
+        bus_write16(mut m, dst + 2, af.pb.to_u16())
+        bus_write16(mut m, dst + 4, af.pc.to_u16())
+        bus_write16(mut m, dst + 6, af.pd.to_u16())
+        let startx: i64 = cx - (af.pa.to_i64() * dx + af.pb.to_i64() * dy)
+        let starty: i64 = cy - (af.pc.to_i64() * dx + af.pd.to_i64() * dy)
+        bus_write32(mut m, dst + 8, startx.to_u32())
+        bus_write32(mut m, dst + 12, starty.to_u32())
+        src += 20
+        dst += 16
+        n -= 1
     }
 }
 
 @overflow(wrap)
 priv fn bios_swi_obj_affine(mut m: Machine) {
-    let mut_src: u32 = m.cpu.r[0]
-    let mut_dst: u32 = m.cpu.r[1]
-    let mut_n: u32 = std.num.min(m.cpu.r[2], 1024)
-    bios_charge(mut m, mut_n * 8)
+    let src: u32 = m.cpu.r[0]
+    let dst: u32 = m.cpu.r[1]
+    let n: u32 = std.num.min(m.cpu.r[2], 1024)
+    bios_charge(mut m, n * 8)
     let offset: u32 = m.cpu.r[3]
-    let mut_step: u32 = offset * 4
-    while mut_n > 0 {
-        let sx: u16 = bus_read16(m, mut_src)
-        let sy: u16 = bus_read16(m, mut_src + 2)
-        let angle: u16 = bus_read16(m, mut_src + 4)
-        let refs: u64 = bios_affine_params(sx, sy, angle)
-        let pa: u32 = (refs & 0xFFFF).to_u32()
-        let pb: u32 = ((refs >> 16) & 0xFFFF).to_u32()
-        let pc: u32 = ((refs >> 32) & 0xFFFF).to_u32()
-        let pd: u32 = ((refs >> 48) & 0xFFFF).to_u32()
-        bus_write16(mut m, mut_dst, pa.to_u16())
-        bus_write16(mut m, mut_dst + offset, pb.to_u16())
-        bus_write16(mut m, mut_dst + offset * 2, pc.to_u16())
-        bus_write16(mut m, mut_dst + offset * 3, pd.to_u16())
-        mut_src += 8
-        mut_dst += mut_step
-        mut_n -= 1
+    while n > 0 {
+        let sx: u16 = bios_rd16(m, src)
+        let sy: u16 = bios_rd16(m, src + 2)
+        let angle: u16 = bios_rd16(m, src + 4)
+        let af: BiosAffine = bios_affine_params(sx, sy, angle)
+        bus_write16(mut m, dst, af.pa.to_u16())
+        dst += offset
+        bus_write16(mut m, dst, af.pb.to_u16())
+        dst += offset
+        bus_write16(mut m, dst, af.pc.to_u16())
+        dst += offset
+        bus_write16(mut m, dst, af.pd.to_u16())
+        dst += offset
+        src += 8
+        n -= 1
+    }
+}
+
+// ---- decompression and filters ----
+
+@overflow(wrap)
+priv fn bios_bitunpack_slice(
+    src: [u8], sp0: u64, mut dst: [u8], dp0: u64,
+    total_units: u32, sw: u32, dw: u32, offset: u32, zero_flag: bool
+) {
+    let src_mask: u32 = (1u32 << sw) - 1
+    let out_mask: u32 = if dw == 32 { 0xFFFFFFFF } else { (1u32 << dw) - 1 }
+    let sp: u64 = sp0
+    let dp: u64 = dp0
+    let in_buf: u32 = 0
+    let in_bits: u32 = 0
+    let word: u32 = 0
+    let wbits: u32 = 0
+    let u: u32 = 0
+    while u < total_units {
+        while in_bits < sw {
+            in_buf = (in_buf << 8) | src[sp].to_u32()
+            sp += 1
+            in_bits += 8
+        }
+        in_bits -= sw
+        let unit: u32 = (in_buf >> in_bits) & src_mask
+        let out: u32 = if unit != 0 || zero_flag { (unit + offset) & out_mask } else { 0 }
+        if dw < 32 {
+            word |= out << wbits
+            wbits += dw
+            if wbits >= 32 {
+                std.bytes.store_u32_le_slice(mut dst, dp, word)
+                dp += 4
+                if wbits > 32 {
+                    let over: u32 = wbits - 32
+                    word = out >> (dw - over)
+                    wbits = over
+                } else {
+                    word = 0
+                    wbits = 0
+                }
+            }
+        } else {
+            std.bytes.store_u32_le_slice(mut dst, dp, out)
+            dp += 4
+        }
+        u += 1
+    }
+    if wbits > 0 {
+        std.bytes.store_u32_le_slice(mut dst, dp, word)
     }
 }
 
@@ -399,169 +550,395 @@ priv fn bios_swi_bitunpack(mut m: Machine) {
     let src: u32 = m.cpu.r[0]
     let dst: u32 = m.cpu.r[1]
     let info: u32 = m.cpu.r[2]
-    let len: u32 = bus_read16(m, info).to_u32()
-    let sw: u32 = bus_read8(m, info + 2).to_u32()
-    let dw: u32 = bus_read8(m, info + 3).to_u32()
-    let offs: u32 = bus_read32(m, info + 4)
+    let len: u32 = bios_rd16(m, info).to_u32()
+    let sw: u32 = bios_rd8(m, info + 2).to_u32()
+    let dw: u32 = bios_rd8(m, info + 3).to_u32()
+    let offs: u32 = bios_rd32(m, info + 4)
     let offset: u32 = offs & 0x7FFFFFFF
     let zero_flag: bool = (offs & 0x80000000) != 0
     if sw == 0 || dw == 0 || dw > 32 || sw > 16 { return }
     bios_charge(mut m, len * 8)
-    let total_bits: u32 = len * 8
-    let total_units: u32 = total_bits / sw
-    let out_mask: u32 = if dw == 32 { 0xFFFFFFFF } else { (1u32 << dw) - 1 }
-    let src_mask: u32 = if sw == 32 { 0xFFFFFFFF } else { (1u32 << sw) - 1 }
-    let mut_word: u32 = 0
-    let mut_wbits: u32 = 0
-    let mut_dst: u32 = dst
-    let u: u32 = 0
-    let mut_bitpos: u32 = 0
-    while u < total_units {
-        let mut_unit: u32 = 0
-        let k: u32 = 0
-        while k < sw {
-            let byte: u32 = bus_read8(m, src + (mut_bitpos >> 3)).to_u32()
-            let bit: u32 = (byte >> (7 - (mut_bitpos & 7))) & 1
-            mut_unit = (mut_unit << 1) | bit
-            mut_bitpos += 1
-            k += 1
+    let total_units: u32 = (len * 8) / sw
+    if total_units == 0 { return }
+    let out_words: u32 = ((total_units.to_u64() * dw.to_u64() + 31) >> 5).to_u32()
+    let out_bytes: u32 = out_words * 4
+    let dst_aligned: u32 = dst & 0xFFFFFFFC
+    let (sreg, soff) = bios_src_region(m, src, len)
+    let (dreg, doff) = bios_dst_region(m, dst_aligned, out_bytes, true)
+    if sreg != 0 && dreg != 0 && sreg != dreg {
+        match sreg * 8 + dreg {
+            10 => { bios_bitunpack_slice(m.rom.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, total_units, sw, dw, offset, zero_flag); return }
+            11 => { bios_bitunpack_slice(m.rom.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, total_units, sw, dw, offset, zero_flag); return }
+            14 => { bios_bitunpack_slice(m.rom.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, total_units, sw, dw, offset, zero_flag); return }
+            19 => { bios_bitunpack_slice(m.ewram.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, total_units, sw, dw, offset, zero_flag); return }
+            22 => { bios_bitunpack_slice(m.ewram.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, total_units, sw, dw, offset, zero_flag); return }
+            26 => { bios_bitunpack_slice(m.iwram.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, total_units, sw, dw, offset, zero_flag); return }
+            30 => { bios_bitunpack_slice(m.iwram.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, total_units, sw, dw, offset, zero_flag); return }
+            50 => { bios_bitunpack_slice(m.vram.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, total_units, sw, dw, offset, zero_flag); return }
+            51 => { bios_bitunpack_slice(m.vram.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, total_units, sw, dw, offset, zero_flag); return }
+            _ => {}
         }
-        mut_unit = mut_unit & src_mask
-        let mut_out: u32 = if mut_unit != 0 || zero_flag { (mut_unit + offset) & out_mask } else { 0 }
+    }
+    let src_mask: u32 = (1u32 << sw) - 1
+    let out_mask: u32 = if dw == 32 { 0xFFFFFFFF } else { (1u32 << dw) - 1 }
+    let sp: u32 = src
+    let dp: u32 = dst
+    let in_buf: u32 = 0
+    let in_bits: u32 = 0
+    let word: u32 = 0
+    let wbits: u32 = 0
+    let u: u32 = 0
+    while u < total_units {
+        while in_bits < sw {
+            in_buf = (in_buf << 8) | bios_rd8(m, sp).to_u32()
+            sp += 1
+            in_bits += 8
+        }
+        in_bits -= sw
+        let unit: u32 = (in_buf >> in_bits) & src_mask
+        let out: u32 = if unit != 0 || zero_flag { (unit + offset) & out_mask } else { 0 }
         if dw < 32 {
-            mut_word = mut_word | ((mut_out & out_mask) << mut_wbits)
-            mut_wbits += dw
-            if mut_wbits >= 32 {
-                bus_write32(mut m, mut_dst, mut_word)
-                mut_dst += 4
-                mut_word = 0
-                if mut_wbits > 32 {
-                    mut_word = mut_out >> (dw - (mut_wbits - 32))
-                    mut_wbits = mut_wbits - 32
+            word |= out << wbits
+            wbits += dw
+            if wbits >= 32 {
+                bus_write32(mut m, dp, word)
+                dp += 4
+                if wbits > 32 {
+                    let over: u32 = wbits - 32
+                    word = out >> (dw - over)
+                    wbits = over
                 } else {
-                    mut_wbits = 0
+                    word = 0
+                    wbits = 0
                 }
             }
         } else {
-            bus_write32(mut m, mut_dst, mut_out)
-            mut_dst += 4
+            bus_write32(mut m, dp, out)
+            dp += 4
         }
         u += 1
     }
-    if mut_wbits > 0 {
-        bus_write32(mut m, mut_dst, mut_word)
+    if wbits > 0 {
+        bus_write32(mut m, dp, word)
     }
+}
+
+priv fn bios_lz77_slice(src: [u8], sp0: u64, send: u64, mut dst: [u8], dp0: u64, rem0: u64) -> (u64, u64, u64, u32, u32) {
+    let sp: u64 = sp0
+    let dp: u64 = dp0
+    let rem: u64 = rem0
+    while rem > 0 && sp + 17 <= send {
+        let flags: u32 = src[sp].to_u32()
+        sp += 1
+        let mask: u32 = 0x80
+        while mask != 0 && rem > 0 {
+            if (flags & mask) == 0 {
+                dst[dp] = src[sp]
+                sp += 1
+                dp += 1
+                rem -= 1
+            } else {
+                let b0: u32 = src[sp].to_u32()
+                let b1: u32 = src[sp + 1].to_u32()
+                sp += 2
+                let raw_len: u64 = ((b0 >> 4) + 3).to_u64()
+                let n: u64 = std.num.min(raw_len, rem)
+                let dist: u64 = (((b0 & 0xF) << 8) | b1).to_u64() + 1
+                if dist > dp {
+                    sp -= 2
+                    return (sp - sp0, dp - dp0, rem, flags, mask)
+                }
+                if dist >= n {
+                    std.slice.copy_within(mut dst, dp, dp - dist, n)
+                } else if dist == 1 {
+                    let b: u8 = dst[dp - 1]
+                    std.slice.fill(mut dst[dp..dp + n], b)
+                } else {
+                    for k in 0..n { dst[dp + k] = dst[dp - dist + k] }
+                }
+                dp += n
+                rem -= n
+            }
+            mask >>= 1
+        }
+    }
+    (sp - sp0, dp - dp0, rem, 0, 0)
 }
 
 @overflow(wrap)
 priv fn bios_swi_lz77(mut m: Machine, vram: bool) {
-    let mut_src: u32 = m.cpu.r[0]
-    let mut_dst: u32 = m.cpu.r[1]
-    let hdr: u32 = bus_read32(m, mut_src)
-    let mut_remain: u32 = bios_size(mut m, hdr)
-    mut_src += 4
-    while mut_remain > 0 {
-        let flags: u32 = bus_read8(m, mut_src).to_u32()
-        mut_src += 1
-        let mut_bit: u32 = 0
-        while mut_bit < 8 && mut_remain > 0 {
-            if ((flags >> (7 - mut_bit)) & 1) == 0 {
-                let v: u8 = bus_read8(m, mut_src)
-                mut_src += 1
-                if vram { bios_wr8_vram(mut m, mut_dst, v) } else { bus_write8(mut m, mut_dst, v) }
-                mut_dst += 1
-                mut_remain -= 1
-            } else {
-                let b0: u32 = bus_read8(m, mut_src).to_u32()
-                let b1: u32 = bus_read8(m, mut_src + 1).to_u32()
-                mut_src += 2
-                let length: u32 = (b0 >> 4) + 3
-                let disp: u32 = ((b0 & 0xF) << 8) | b1
-                let mut_k: u32 = 0
-                while mut_k < length && mut_remain > 0 {
-                    let src_byte: u32 = mut_dst - disp - 1
-                    let v: u8 = bus_read8(m, src_byte)
-                    if vram { bios_wr8_vram(mut m, mut_dst, v) } else { bus_write8(mut m, mut_dst, v) }
-                    mut_dst += 1
-                    mut_remain -= 1
-                    mut_k += 1
-                }
+    let s: u32 = m.cpu.r[0]
+    let d: u32 = m.cpu.r[1]
+    let hdr: u32 = bios_rd32(m, s)
+    let rem: u32 = bios_size(mut m, hdr)
+    if rem == 0 { return }
+    s += 4
+    let flags: u32 = 0
+    let mask: u32 = 0
+    let (sreg, soff, send) = bios_src_open(m, s)
+    let (dreg, doff) = if (d >> 24) == 6 && (d & 0x1FFFF) >= 0x18000 {
+        (0u32, 0u64)
+    } else {
+        bios_dst_region(m, d, rem, vram)
+    }
+    if sreg != 0 && dreg != 0 && sreg != dreg {
+        let r0: u64 = rem.to_u64()
+        let res: (u64, u64, u64, u32, u32) = match sreg * 8 + dreg {
+            10 => bios_lz77_slice(m.rom.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, r0),
+            11 => bios_lz77_slice(m.rom.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, r0),
+            14 => bios_lz77_slice(m.rom.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, r0),
+            19 => bios_lz77_slice(m.ewram.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, r0),
+            22 => bios_lz77_slice(m.ewram.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, r0),
+            26 => bios_lz77_slice(m.iwram.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, r0),
+            30 => bios_lz77_slice(m.iwram.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, r0),
+            50 => bios_lz77_slice(m.vram.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, r0),
+            51 => bios_lz77_slice(m.vram.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, r0),
+            _ => (0, 0, r0, 0, 0),
+        }
+        s += res.0.to_u32()
+        d += res.1.to_u32()
+        rem = res.2.to_u32()
+        flags = res.3
+        mask = res.4
+    }
+    while rem > 0 {
+        if mask == 0 {
+            flags = bios_rd8(m, s).to_u32()
+            s += 1
+            mask = 0x80
+        }
+        if (flags & mask) == 0 {
+            let v: u8 = bios_rd8(m, s)
+            s += 1
+            bios_put8(mut m, d, v, vram)
+            d += 1
+            rem -= 1
+        } else {
+            let b0: u32 = bios_rd8(m, s).to_u32()
+            let b1: u32 = bios_rd8(m, s + 1).to_u32()
+            s += 2
+            let length: u32 = (b0 >> 4) + 3
+            let disp: u32 = ((b0 & 0xF) << 8) | b1
+            let k: u32 = 0
+            while k < length && rem > 0 {
+                let v: u8 = bios_rd8(m, d - disp - 1)
+                bios_put8(mut m, d, v, vram)
+                d += 1
+                rem -= 1
+                k += 1
             }
-            mut_bit += 1
+        }
+        mask >>= 1
+    }
+}
+
+priv fn bios_rle_slice(src: [u8], sp0: u64, send: u64, mut dst: [u8], dp0: u64, rem0: u64) -> (u64, u64, u64) {
+    let sp: u64 = sp0
+    let dp: u64 = dp0
+    let rem: u64 = rem0
+    while rem > 0 && sp < send {
+        let flag: u32 = src[sp].to_u32()
+        if (flag & 0x80) != 0 {
+            if sp + 2 > send { break }
+            let n: u64 = std.num.min(((flag & 0x7F) + 3).to_u64(), rem)
+            std.slice.fill(mut dst[dp..dp + n], src[sp + 1])
+            sp += 2
+            dp += n
+            rem -= n
+        } else {
+            let n: u64 = std.num.min(((flag & 0x7F) + 1).to_u64(), rem)
+            if sp + 1 + n > send { break }
+            let _ = std.slice.copy_bytes(mut dst[dp..dp + n], src[sp + 1..sp + 1 + n])
+            sp += 1 + n
+            dp += n
+            rem -= n
+        }
+    }
+    (sp - sp0, dp - dp0, rem)
+}
+
+@overflow(wrap)
+priv fn bios_swi_rle(mut m: Machine, vram: bool) {
+    let s: u32 = m.cpu.r[0]
+    let d: u32 = m.cpu.r[1]
+    let hdr: u32 = bios_rd32(m, s)
+    let rem: u32 = bios_size(mut m, hdr)
+    if rem == 0 { return }
+    s += 4
+    let (sreg, soff, send) = bios_src_open(m, s)
+    let (dreg, doff) = bios_dst_region(m, d, rem, vram)
+    if sreg != 0 && dreg != 0 && sreg != dreg {
+        let r0: u64 = rem.to_u64()
+        let res: (u64, u64, u64) = match sreg * 8 + dreg {
+            10 => bios_rle_slice(m.rom.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, r0),
+            11 => bios_rle_slice(m.rom.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, r0),
+            14 => bios_rle_slice(m.rom.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, r0),
+            19 => bios_rle_slice(m.ewram.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, r0),
+            22 => bios_rle_slice(m.ewram.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, r0),
+            26 => bios_rle_slice(m.iwram.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, r0),
+            30 => bios_rle_slice(m.iwram.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, r0),
+            50 => bios_rle_slice(m.vram.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, r0),
+            51 => bios_rle_slice(m.vram.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, r0),
+            _ => (0, 0, r0),
+        }
+        s += res.0.to_u32()
+        d += res.1.to_u32()
+        rem = res.2.to_u32()
+    }
+    while rem > 0 {
+        let flag: u32 = bios_rd8(m, s).to_u32()
+        s += 1
+        if (flag & 0x80) != 0 {
+            let count: u32 = (flag & 0x7F) + 3
+            let v: u8 = bios_rd8(m, s)
+            s += 1
+            let k: u32 = 0
+            while k < count && rem > 0 {
+                bios_put8(mut m, d, v, vram)
+                d += 1
+                rem -= 1
+                k += 1
+            }
+        } else {
+            let count: u32 = (flag & 0x7F) + 1
+            let k: u32 = 0
+            while k < count && rem > 0 {
+                let v: u8 = bios_rd8(m, s)
+                s += 1
+                bios_put8(mut m, d, v, vram)
+                d += 1
+                rem -= 1
+                k += 1
+            }
         }
     }
 }
 
 @overflow(wrap)
-priv fn bios_swi_rle(mut m: Machine, vram: bool) {
-    let mut_src: u32 = m.cpu.r[0]
-    let mut_dst: u32 = m.cpu.r[1]
-    let hdr: u32 = bus_read32(m, mut_src)
-    let mut_remain: u32 = bios_size(mut m, hdr)
-    mut_src += 4
-    while mut_remain > 0 {
-        let flag: u32 = bus_read8(m, mut_src).to_u32()
-        mut_src += 1
-        if (flag & 0x80) != 0 {
-            let count: u32 = (flag & 0x7F) + 3
-            let v: u8 = bus_read8(m, mut_src)
-            mut_src += 1
-            let mut_k: u32 = 0
-            while mut_k < count && mut_remain > 0 {
-                if vram { bios_wr8_vram(mut m, mut_dst, v) } else { bus_write8(mut m, mut_dst, v) }
-                mut_dst += 1
-                mut_remain -= 1
-                mut_k += 1
-            }
+priv fn bios_huff_slice(
+    tree: [u8], tree_bytes: u32, width: u32, sym_mask: u32,
+    src: [u8], sp0: u64, send: u64, mut dst: [u8], dp0: u64, size: u32
+) -> (u32, u64, u32, u32, u32, u32, u32, u64) {
+    let sp: u64 = sp0
+    let done: u32 = 0
+    let node_rel: u32 = 1
+    let word: u32 = 0
+    let bits_left: u32 = 0
+    let out: u32 = 0
+    let out_bits: u32 = 0
+    let budget: u64 = size.to_u64() * 32
+    while done < size && budget > 0 {
+        if bits_left == 0 {
+            if sp + 4 > send { break }
+            word = std.bytes.load_u32_le(src, sp)
+            sp += 4
+            bits_left = 32
+        }
+        if node_rel >= tree_bytes { break }
+        let node: u32 = tree[node_rel.to_u64()].to_u32()
+        let bit: u32 = word >> 31
+        let leaf: bool = if bit == 0 { (node & 0x80) != 0 } else { (node & 0x40) != 0 }
+        let child_rel: u32 = (node_rel & 0xFFFFFFFE) + ((node & 0x3F) * 2) + 2 + bit
+        if leaf && child_rel >= tree_bytes { break }
+        word = word << 1
+        bits_left -= 1
+        budget -= 1
+        if !leaf {
+            node_rel = child_rel
         } else {
-            let count: u32 = (flag & 0x7F) + 1
-            let mut_k: u32 = 0
-            while mut_k < count && mut_remain > 0 {
-                let v: u8 = bus_read8(m, mut_src)
-                mut_src += 1
-                if vram { bios_wr8_vram(mut m, mut_dst, v) } else { bus_write8(mut m, mut_dst, v) }
-                mut_dst += 1
-                mut_remain -= 1
-                mut_k += 1
+            out |= (tree[child_rel.to_u64()].to_u32() & sym_mask) << out_bits
+            out_bits += width
+            node_rel = 1
+            if out_bits >= 32 {
+                std.bytes.store_u32_le_slice(mut dst, dp0 + done.to_u64(), out)
+                done += 4
+                out = 0
+                out_bits = 0
             }
         }
     }
+    (done, sp - sp0, node_rel, word, bits_left, out, out_bits, budget)
 }
 
 @overflow(wrap)
 priv fn bios_swi_huff(mut m: Machine) {
     let src: u32 = m.cpu.r[0]
     let dst: u32 = m.cpu.r[1]
-    let hdr: u32 = bus_read32(m, src)
+    let hdr: u32 = bios_rd32(m, src)
     let width: u32 = hdr & 0xF
     if width != 4 && width != 8 { return }
     let size: u32 = bios_size(mut m, hdr)
-    let tree_base: u32 = src + 5
-    let bits_at: u32 = src + 4 + ((bus_read8(m, src + 4).to_u32() + 1) * 2)
+    if size == 0 { return }
+    let sym_mask: u32 = (1u32 << width) - 1
+    let tree_hdr: u32 = bios_rd8(m, src + 4).to_u32()
+    let tree_bytes: u32 = (tree_hdr + 1) * 2
+    let bits_at: u32 = src + 4 + tree_bytes
+    let done: u32 = 0
     let word: u32 = 0
-    let bitpos: u32 = 32
-    let node_at: u32 = tree_base
+    let bits_left: u32 = 0
     let out: u32 = 0
     let out_bits: u32 = 0
-    let done: u32 = 0
     // A broken tree could walk for ever; no real one needs more bits than this.
     let budget: u64 = size.to_u64() * 32
+    let tree_base: u32 = src + 5
+    let node_at: u32 = tree_base
+    if (src & 1) == 0 {
+        let dst_aligned: u32 = dst & 0xFFFFFFFC
+        let out_span: u32 = (size + 3) & 0xFFFFFFFC
+        let (treg, toff) = bios_src_region(m, src + 4, tree_bytes)
+        let (sreg, soff, send) = bios_src_open(m, bits_at & 0xFFFFFFFC)
+        let (dreg, doff) = bios_dst_region(m, dst_aligned, out_span, true)
+        if treg != 0 && sreg != 0 && dreg != 0 && treg != dreg && sreg != dreg {
+            let tree: [u8; 512] = [0; 512]
+            let tblen: u64 = tree_bytes.to_u64()
+            if treg == 1 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.rom.view_of()[toff..toff + tblen])
+            } else if treg == 2 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.ewram.view_of()[toff..toff + tblen])
+            } else if treg == 3 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.iwram.view_of()[toff..toff + tblen])
+            } else if treg == 6 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.vram.view_of()[toff..toff + tblen])
+            }
+            let res: (u32, u64, u32, u32, u32, u32, u32, u64) = match sreg * 8 + dreg {
+                10 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.rom.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, size),
+                11 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.rom.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, size),
+                14 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.rom.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, size),
+                19 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.ewram.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, size),
+                22 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.ewram.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, size),
+                26 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.iwram.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, size),
+                30 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.iwram.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, size),
+                50 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.vram.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, size),
+                51 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.vram.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, size),
+                _ => (0, 0, 1, word, bits_left, out, out_bits, budget),
+            }
+            done = res.0
+            bits_at += res.1.to_u32()
+            node_at = src + 4 + res.2
+            word = res.3
+            bits_left = res.4
+            out = res.5
+            out_bits = res.6
+            budget = res.7
+        }
+    }
     while done < size && budget > 0 {
         budget -= 1
-        if bitpos >= 32 {
-            word = bus_read32(m, bits_at)
+        if bits_left == 0 {
+            word = bios_rd32(m, bits_at)
             bits_at += 4
-            bitpos = 0
+            bits_left = 32
         }
-        let bit: u32 = (word >> (31 - bitpos)) & 1
-        bitpos += 1
-        let node: u32 = bus_read8(m, node_at).to_u32()
+        let bit: u32 = word >> 31
+        word = word << 1
+        bits_left -= 1
+        let node: u32 = bios_rd8(m, node_at).to_u32()
         let leaf: bool = if bit == 0 { (node & 0x80) != 0 } else { (node & 0x40) != 0 }
         let child: u32 = (node_at & 0xFFFFFFFE) + ((node & 0x3F) * 2) + 2 + bit
         if !leaf {
             node_at = child
         } else {
-            out |= (bus_read8(m, child).to_u32() & ((1u32 << width) - 1)) << out_bits
+            out |= (bios_rd8(m, child).to_u32() & sym_mask) << out_bits
             out_bits += width
             node_at = tree_base
             if out_bits >= 32 {
@@ -574,161 +951,176 @@ priv fn bios_swi_huff(mut m: Machine) {
     }
 }
 
+@inline(never)
+@overflow(wrap)
+priv fn bios_diff8_slice(src: [u8], soff: u64, mut dst: [u8], doff: u64, size: u64) {
+    let prev: u8 = 0
+    for i in 0..size {
+        prev += src[soff + i]
+        dst[doff + i] = prev
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn bios_diff16_slice(src: [u8], soff: u64, mut dst: [u8], doff: u64, count: u64) {
+    let prev: u16 = 0
+    for i in 0..count {
+        let off: u64 = i * 2
+        prev += std.bytes.load_u16_le(src, soff + off)
+        std.bytes.store_u16_le_slice(mut dst, doff + off, prev)
+    }
+}
+
 @overflow(wrap)
 priv fn bios_swi_diff(mut m: Machine, unit16: bool, vram: bool) {
     let src: u32 = m.cpu.r[0]
-    let mut_dst: u32 = m.cpu.r[1]
-    let hdr: u32 = bus_read32(m, src)
+    let dst: u32 = m.cpu.r[1]
+    let hdr: u32 = bios_rd32(m, src)
     let size: u32 = bios_size(mut m, hdr)
     if !unit16 {
-        let mut_prev: u32 = 0
-        let i: u32 = 0
-        while i < size {
-            let delta: u32 = bus_read8(m, src + 4 + i).to_u32()
-            mut_prev = (mut_prev + delta) & 0xFF
-            if vram { bios_wr8_vram(mut m, mut_dst, mut_prev.to_u8()) }
-            else { bus_write8(mut m, mut_dst, mut_prev.to_u8()) }
-            mut_dst += 1
-            i += 1
+        let (sreg, soff) = bios_src_region(m, src + 4, size)
+        let (dreg, doff) = bios_dst_region(m, dst, size, vram)
+        if sreg != 0 && dreg != 0 && sreg != dreg {
+            let sz: u64 = size.to_u64()
+            match sreg * 8 + dreg {
+                10 => { bios_diff8_slice(m.rom.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, sz); return }
+                11 => { bios_diff8_slice(m.rom.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, sz); return }
+                14 => { bios_diff8_slice(m.rom.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, sz); return }
+                19 => { bios_diff8_slice(m.ewram.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, sz); return }
+                22 => { bios_diff8_slice(m.ewram.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, sz); return }
+                26 => { bios_diff8_slice(m.iwram.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, sz); return }
+                30 => { bios_diff8_slice(m.iwram.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, sz); return }
+                50 => { bios_diff8_slice(m.vram.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, sz); return }
+                51 => { bios_diff8_slice(m.vram.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, sz); return }
+                _ => {}
+            }
+        }
+        let prev: u32 = 0
+        for i in 0..size {
+            prev = (prev + bios_rd8(m, src + 4 + i).to_u32()) & 0xFF
+            bios_put8(mut m, dst + i, prev.to_u8(), vram)
         }
     } else {
-        let mut_prev: u32 = 0
-        let count: u32 = size / 2
-        let i: u32 = 0
-        while i < count {
-            let delta: u32 = bus_read16(m, src + 4 + i * 2).to_u32()
-            mut_prev = (mut_prev + delta) & 0xFFFF
-            bus_write16(mut m, mut_dst, mut_prev.to_u16())
-            mut_dst += 2
-            i += 1
+        let count: u32 = size >> 1
+        let bytes: u32 = count << 1
+        let s_aligned: u32 = (src + 4) & 0xFFFFFFFE
+        let d_aligned: u32 = dst & 0xFFFFFFFE
+        let (sreg, soff) = bios_src_region(m, s_aligned, bytes)
+        let (dreg, doff) = bios_dst_region(m, d_aligned, bytes, true)
+        if sreg != 0 && dreg != 0 && sreg != dreg {
+            let cnt: u64 = count.to_u64()
+            match sreg * 8 + dreg {
+                10 => { bios_diff16_slice(m.rom.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, cnt); return }
+                11 => { bios_diff16_slice(m.rom.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, cnt); return }
+                14 => { bios_diff16_slice(m.rom.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, cnt); return }
+                19 => { bios_diff16_slice(m.ewram.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, cnt); return }
+                22 => { bios_diff16_slice(m.ewram.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, cnt); return }
+                26 => { bios_diff16_slice(m.iwram.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, cnt); return }
+                30 => { bios_diff16_slice(m.iwram.view_of(), soff, mut m.vram.items.slice_mut(0, 0x18000), doff, cnt); return }
+                50 => { bios_diff16_slice(m.vram.view_of(), soff, mut m.ewram.items.slice_mut(0, 0x40000), doff, cnt); return }
+                51 => { bios_diff16_slice(m.vram.view_of(), soff, mut m.iwram.items.slice_mut(0, 0x8000), doff, cnt); return }
+                _ => {}
+            }
+        }
+        let prev: u32 = 0
+        for i in 0..count {
+            prev = (prev + bios_rd16(m, src + 4 + i * 2).to_u32()) & 0xFFFF
+            bus_write16(mut m, dst + i * 2, prev.to_u16())
         }
     }
 }
+
+// ---- audio ----
 
 @overflow(wrap)
 priv fn bios_swi_midikey(mut m: Machine) {
     let wa: u32 = m.cpu.r[0]
     let mk: u32 = m.cpu.r[1] & 0xFF
     let fp: i32 = (m.cpu.r[2] & 0xFF).to_i32()
-    let freq: u32 = bus_read32(m, wa + 4)
-    let e: i32 = ((mk.to_i32() - 180) * 256 + fp)
-    // 2^(e / 3072): the whole part by doubling or halving, the rest below.
+    let freq: u32 = bios_rd32(m, wa + 4)
+    let e: i32 = (mk.to_i32() - 180) * 256 + fp
+    // 2^(e / 3072): build 2^i directly in IEEE-754 exponent bits, then evaluate exp(frac * ln 2).
     let x: f64 = e.to_f64() / 3072.0
     let i: i32 = x.to_i32()
     let frac: f64 = x - i.to_f64()
-    let mut_scale: f64 = 1.0
-    let mut_n: i32 = i
-    if mut_n >= 0 {
-        while mut_n > 0 {
-            mut_scale = mut_scale * 2.0
-            mut_n -= 1
-        }
-    } else {
-        while mut_n < 0 {
-            mut_scale = mut_scale * 0.5
-            mut_n += 1
-        }
-    }
-    // 2^frac = e^z with z = frac * ln 2, summed as a series.
+    let scale: f64 = std.f64.from_bits(((i + 1023).to_u64()) << 52)
     let z: f64 = frac * 0.6931471805599453
-    let mut_term: f64 = 1.0
-    let mut_sum: f64 = 1.0
-    let mut_k: i32 = 1
-    while mut_k <= 12 {
-        mut_term = mut_term * z / mut_k.to_f64()
-        mut_sum = mut_sum + mut_term
-        mut_k += 1
-    }
-    let res: f64 = freq.to_f64() * mut_scale * mut_sum
-    m.cpu.r[0] = res.to_u32()
+    let p: f64 = 1.0 / 479001600.0
+    p = 1.0 / 39916800.0 + z * p
+    p = 1.0 / 3628800.0 + z * p
+    p = 1.0 / 362880.0 + z * p
+    p = 1.0 / 40320.0 + z * p
+    p = 1.0 / 5040.0 + z * p
+    p = 1.0 / 720.0 + z * p
+    p = 1.0 / 120.0 + z * p
+    p = 1.0 / 24.0 + z * p
+    p = 1.0 / 6.0 + z * p
+    p = 0.5 + z * p
+    p = 1.0 + z * p
+    p = 1.0 + z * p
+    m.cpu.r[0] = (freq.to_f64() * scale * p).to_u32()
 }
 
-@overflow(wrap)
+// ---- SWI dispatcher ----
+
 priv fn bios_swi(mut m: Machine, num: u32) {
     let n: u32 = num & 0xFF
     // What reading the BIOS area gives after any call.
     m.bios_open = 0xE3A02004
-    if n == 0 {
-        bios_swi_reset(mut m)
-    } else if n == 1 {
-        bios_swi_reg_ram_reset(mut m)
-    } else if n == 2 || n == 3 || n == 39 {
-        m.halted = true
-        m.next_event = 0
-    } else if n == 4 {
-        bios_swi_intr_wait(mut m, m.cpu.r[0], m.cpu.r[1])
-    } else if n == 5 {
-        m.cpu.r[0] = 1
-        m.cpu.r[1] = 1
-        bios_swi_intr_wait(mut m, 1, 1)
-    } else if n == 6 {
-        let pk: u64 = bios_div_impl(m.cpu.r[0], m.cpu.r[1])
-        let qv: u32 = pk.to_u32()
-        m.cpu.r[0] = qv
-        m.cpu.r[1] = (pk >> 32).to_u32()
-        let qi: i32 = qv.to_i32()
-        let aq: i32 = if qi < 0 { -qi } else { qi }
-        m.cpu.r[3] = aq.to_u32()
-    } else if n == 7 {
-        let pk: u64 = bios_div_impl(m.cpu.r[1], m.cpu.r[0])
-        let qv: u32 = pk.to_u32()
-        m.cpu.r[0] = qv
-        m.cpu.r[1] = (pk >> 32).to_u32()
-        let qi: i32 = qv.to_i32()
-        let aq: i32 = if qi < 0 { -qi } else { qi }
-        m.cpu.r[3] = aq.to_u32()
-    } else if n == 8 {
-        m.cpu.r[0] = bios_isqrt(m.cpu.r[0])
-    } else if n == 9 {
-        let t: i32 = bios_sxt16(m.cpu.r[0]).to_i32()
-        let ang: i32 = bios_cordic_atan2(16384, t)
-        m.cpu.r[0] = (ang & 0xFFFF).to_u32()
-    } else if n == 10 {
-        let x: i32 = bios_sxt16(m.cpu.r[0]).to_i32()
-        let y: i32 = bios_sxt16(m.cpu.r[1]).to_i32()
-        let ang: i32 = bios_cordic_atan2(x, y)
-        m.cpu.r[0] = ang.to_u32() & 0xFFFF
-    } else if n == 11 {
-        bios_swi_cpuset(mut m)
-    } else if n == 12 {
-        bios_swi_cpufastset(mut m)
-    } else if n == 13 {
-        m.cpu.r[0] = 0xBAAE187F
-    } else if n == 14 {
-        bios_swi_bg_affine(mut m)
-    } else if n == 15 {
-        bios_swi_obj_affine(mut m)
-    } else if n == 16 {
-        bios_swi_bitunpack(mut m)
-    } else if n == 17 {
-        bios_swi_lz77(mut m, false)
-    } else if n == 18 {
-        bios_swi_lz77(mut m, true)
-    } else if n == 19 {
-        bios_swi_huff(mut m)
-    } else if n == 20 {
-        bios_swi_rle(mut m, false)
-    } else if n == 21 {
-        bios_swi_rle(mut m, true)
-    } else if n == 22 {
-        bios_swi_diff(mut m, false, false)
-    } else if n == 23 {
-        bios_swi_diff(mut m, false, true)
-    } else if n == 24 {
-        bios_swi_diff(mut m, true, false)
-    } else if n == 25 {
-        let lvl: u16 = if (m.cpu.r[0] & 0xFF) == 0 { 0 } else { 0x200 }
-        let old: u16 = bus_read16(m, 0x04000088)
-        bus_write16(mut m, 0x04000088, (old & 0xFC01) | lvl)
-    } else if n == 37 {
-        // MultiBoot: there is no link partner.
-        m.cpu.r[0] = 1
-    } else if n == 38 {
-        cpu_reset(mut m)
-        m.cpu.wrote_pc = true
-    } else if n == 31 {
-        bios_swi_midikey(mut m)
-    } else {
+    match n {
+        0 => bios_swi_reset(mut m),
+        1 => bios_swi_reg_ram_reset(mut m),
+        2 | 3 | 39 => {
+            m.halted = true
+            m.next_event = 0
+        }
+        4 => bios_swi_intr_wait(mut m, m.cpu.r[0], m.cpu.r[1]),
+        5 => {
+            m.cpu.r[0] = 1
+            m.cpu.r[1] = 1
+            bios_swi_intr_wait(mut m, 1, 1)
+        }
+        6 => bios_swi_div(mut m, m.cpu.r[0], m.cpu.r[1]),
+        7 => bios_swi_div(mut m, m.cpu.r[1], m.cpu.r[0]),
+        8 => { m.cpu.r[0] = bios_isqrt(m.cpu.r[0]) }
+        9 => {
+            let t: i32 = bios_sxt16(m.cpu.r[0]).to_i32()
+            m.cpu.r[0] = (bios_cordic_atan2(16384, t) & 0xFFFF).to_u32()
+        }
+        10 => {
+            let x: i32 = bios_sxt16(m.cpu.r[0]).to_i32()
+            let y: i32 = bios_sxt16(m.cpu.r[1]).to_i32()
+            m.cpu.r[0] = bios_cordic_atan2(x, y).to_u32() & 0xFFFF
+        }
+        11 => bios_swi_cpuset(mut m),
+        12 => bios_swi_cpufastset(mut m),
+        13 => { m.cpu.r[0] = 0xBAAE187F }
+        14 => bios_swi_bg_affine(mut m),
+        15 => bios_swi_obj_affine(mut m),
+        16 => bios_swi_bitunpack(mut m),
+        17 => bios_swi_lz77(mut m, false),
+        18 => bios_swi_lz77(mut m, true),
+        19 => bios_swi_huff(mut m),
+        20 => bios_swi_rle(mut m, false),
+        21 => bios_swi_rle(mut m, true),
+        22 => bios_swi_diff(mut m, false, false),
+        23 => bios_swi_diff(mut m, false, true),
+        24 => bios_swi_diff(mut m, true, false),
+        25 => {
+            let lvl: u16 = if (m.cpu.r[0] & 0xFF) == 0 { 0 } else { 0x200 }
+            let old: u16 = bios_rd16(m, 0x04000088)
+            bus_write16(mut m, 0x04000088, (old & 0xFC01) | lvl)
+        }
+        31 => bios_swi_midikey(mut m),
+        37 => {
+            // MultiBoot: there is no link partner.
+            m.cpu.r[0] = 1
+        }
+        38 => {
+            cpu_reset(mut m)
+            m.cpu.wrote_pc = true
+        }
+        _ => {}
     }
 }
-

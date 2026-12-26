@@ -251,7 +251,7 @@ priv fn hires_t_line_parity(xa: i32, ya: i32, xb: i32, yb: i32) {
         abr: 0, dither: false, depth: 0, clut: 0,
         abe: false, raw: false, flip_x: false, flip_y: false,
     }
-    ras_line(mut soft, ctx, xa, ya, 0xffffff, xb, yb, 0xffffff, false)
+    ras_line(mut soft, ctx, xa, ya, 0xffffff, xb, yb, 0xffffff)
     hires_line(mut hard, ctx, xa, ya, 0xffffff, xb, yb, 0xffffff)
     let s = hires_t_stream(mut hard)
     let drawn = Gpu.new()
@@ -494,4 +494,3 @@ test "ras_tri and ras_rect fast paths cover flat, gouraud, textured, and raw mod
     gpu_gp0(mut g, 1 << 8)
     assert g.vram[gpu_vidx(72, 42)] == 0x03e0
 }
-

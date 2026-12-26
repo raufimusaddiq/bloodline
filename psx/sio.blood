@@ -70,33 +70,29 @@ pub struct Sio {
     priv changed1: u32 = 0
 }
 
+/// The first block of an empty card: "MC", 15 free entries, the list of bad sectors, and the last sector
+/// for trying a write. Byte 127 of each is the others exclusive-ored together.
 priv fn sio_format_mem(mut v: Vec<u8>) {
-    let f: u32 = 0
-    while f < 64 {
+    for f in 0u64..64 {
         let base = f * 128
-        let j: u32 = 0
-        let fill: u8 = if f >= 1 && f <= 35 { 0 } else { 0xFF }
-        while j < 128 {
-            v[(base + j).to_u64()] = fill
-            j += 1
-        }
+        let fill: u8 = if f >= 36 && f <= 62 { 0xFF } else { 0 }
+        for j in 0u64..128 { v[base + j] = fill }
         if f == 0 || f == 63 {
-            v[base.to_u64()] = 0x4D
-            v[(base + 1).to_u64()] = 0x43
-            v[(base + 127).to_u64()] = 0x0E
-        } else if f >= 1 && f <= 15 {
-            v[base.to_u64()] = 0xA0
-            v[(base + 127).to_u64()] = 0xA0
-        } else if f >= 16 && f <= 35 {
-            v[base.to_u64()] = 0xFF
-            v[(base + 1).to_u64()] = 0xFF
-            v[(base + 2).to_u64()] = 0xFF
-            v[(base + 3).to_u64()] = 0xFF
-            v[(base + 127).to_u64()] = 0
-        } else {
-            v[(base + 127).to_u64()] = 0x7F
+            v[base] = 0x4D
+            v[base + 1] = 0x43
+        } else if f <= 15 {
+            v[base] = 0xA0
+        } else if f <= 35 {
+            for j in 0u64..4 { v[base + j] = 0xFF }
         }
-        f += 1
+        // No next block, and no replacement sector.
+        if f >= 1 && f <= 35 {
+            v[base + 8] = 0xFF
+            v[base + 9] = 0xFF
+        }
+        let sum: u8 = 0
+        for j in 0u64..127 { sum = sum ^ v[base + j] }
+        v[base + 127] = sum
     }
 }
 
@@ -212,8 +208,6 @@ pub fn sio_card_save(s: Sio, slot: u32, mut out: [u8]) -> u32 {
 }
 
 pub fn sio_card_changed(s: Sio) -> u32 { s.card_changed }
-
-pub fn sio_card_clear_changed(mut s: Sio) { s.card_changed = 0 }
 
 pub fn sio_format(mut s: Sio, slot: u32) {
     if slot == 0 {
@@ -446,11 +440,6 @@ priv fn sio_pad_byte(mut s: Sio, b: u8) -> (u8, bool) {
     if port == 0 { s.pad0 = pad } else { s.pad1 = pad }
     s.sess_step = idx + 1
     (reply, more)
-}
-
-priv fn sio_card_flags(s: Sio) -> (u8, u8, u8) {
-    let f = if s.sess_port == 0 { s.card0.flag } else { s.card1.flag }
-    (f, s.sess_msb, s.sess_lsb)
 }
 
 priv fn sio_card_get_byte(s: Sio, off: u32) -> u8 {

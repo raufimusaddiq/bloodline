@@ -96,9 +96,6 @@ pub fn exp_css_scale(handle: u64) -> f32 {
     1.0 / s.scale
 }
 
-@export("max_pixels")
-pub fn exp_max_pixels() -> u32 { MAX_PIXELS.to_u32() }
-
 @export("read_pixels")
 pub fn exp_read_pixels(handle: u64, mut out: [u32]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
@@ -184,5 +181,3 @@ pub fn exp_read_sound(handle: u64, mut out: [f32]) -> u32 {
     take_sound(mut s, mut out).to_u32()
 }
 
-@export("max_sound_frames")
-pub fn exp_max_sound_frames() -> u32 { SOUND_MAX_FRAMES.to_u32() }

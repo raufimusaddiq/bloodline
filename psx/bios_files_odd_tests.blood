@@ -17,7 +17,7 @@ test "bios pads slot2 multi block probe" {
         d.push(card_format(mut ours, if slot == 0 { b"bu00:" } else { b"bu10:" }))
         d.card(ours, slot)
     }
-    assert d.gives(0xBF22_501D)
+    assert d.gives(0x2AFC_A921)
     // create 3 block file on slot 2
     pads_t_fcb(mut ours, fcb, 0x10, 0x0003_0200)
     assert card_open(mut ours, fcb, b"bu10:SLOT2F", 0x0003_0200) == 0
@@ -36,7 +36,7 @@ test "bios pads slot2 multi block probe" {
     assert ro == 0x6000
     d.fcb(mut ours, fcb)
     d.mem(mut ours, dst, 0x6000)
-    assert d.gives(0x5814_9BD5)
+    assert d.gives(0x509E_24D9)
     // partial / odd lengths and past end
     let lets: [u32; 6] = [0, 1, 0x7F, 0x80, 0x81, 0xFFFF_FFFF]
     for l in lets {
@@ -68,7 +68,7 @@ test "bios pads slot2 multi block probe" {
     let r1 = card_rename(mut ours, b"bu10:SLOT2F", b"bu10:SLOT2G")
     assert r1 == 0
     d.card(ours, 1)
-    assert d.gives(0x5C1C_B3F1)
+    assert d.gives(0x896A_04BD)
 }
 
 test "bios files leading spaces on card slot2" {
@@ -156,6 +156,15 @@ test "bios files load odd t_size" {
         if m.cpu.pc == home || m.cpu.pc == home + 4 { break }
     }
     assert bios_r32(mut m, 0x10000) == 0
+}
+
+test "bios files boot a program whose size is not whole sectors, and one with a wild blank area" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let uneven = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x7FC, 0x10800, 0x20)
+    let (ok, _, _) = odd_t_boot_one(cnf, uneven.view_of())
+    assert ok
+    let wild = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x7FFF_FFF0)
+    let (_, _, _) = odd_t_boot_one(cnf, wild.view_of())
 }
 
 priv fn odd_t_spin(mut m: Machine, cycles: u64) {

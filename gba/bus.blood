@@ -254,6 +254,7 @@ pub fn bus_write8(mut m: Machine, addr: u32, v: u8) {
         cart_write8(mut m.cart, addr & 0x0EFFFFFF, v)
     } else if m.has_rtc && addr >= 0x080000C4 && addr < 0x080000CA {
         cart_write8(mut m.cart, addr, v)
+        if m.has_rtc && cart_rtc_take_irq(mut m.cart) { bus_raise(mut m, 0x2000) }
     }
 }
 
@@ -272,6 +273,7 @@ pub fn bus_write16(mut m: Machine, addr: u32, v: u16) {
         cart_write16(mut m.cart, addr & 0x0EFFFFFF, v)
     } else if m.has_rtc && a >= 0x080000C4 && a < 0x080000CA {
         cart_write16(mut m.cart, a, v)
+        if m.has_rtc && cart_rtc_take_irq(mut m.cart) { bus_raise(mut m, 0x2000) }
     }
 }
 
@@ -299,6 +301,7 @@ pub fn bus_write32(mut m: Machine, addr: u32, v: u32) {
         cart_write32(mut m.cart, addr & 0x0EFFFFFF, v)
     } else if m.has_rtc && a >= 0x080000C4 && a < 0x080000CA {
         cart_write32(mut m.cart, a, v)
+        if m.has_rtc && cart_rtc_take_irq(mut m.cart) { bus_raise(mut m, 0x2000) }
     }
 }
 

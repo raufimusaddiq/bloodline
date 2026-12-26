@@ -1,4 +1,4 @@
-/// The exports of web/INTERFACE.md, and three more for tests and debugging.
+/// The exports of web/INTERFACE.md, and four more for measuring a core from outside.
 namespace psx
 
 @export("core_create")

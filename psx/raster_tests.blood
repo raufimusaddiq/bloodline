@@ -66,10 +66,10 @@ test "raster flat triangle ignores dither" {
 test "raster line ties follow hardware direction" {
     let g = Gpu.new()
     let ctx = ras_t_ctx()
-    ras_line(mut g, ctx, 174, 16, 0xffffff, 182, 96, 0xffffff, false)
+    ras_line(mut g, ctx, 174, 16, 0xffffff, 182, 96, 0xffffff)
     assert g.vram[21 * 1024 + 174].to_u32() == 0x7fff
     assert g.vram[21 * 1024 + 175].to_u32() == 0
-    ras_line(mut g, ctx, 200, 132, 0xffffff, 204, 133, 0xffffff, false)
+    ras_line(mut g, ctx, 200, 132, 0xffffff, 204, 133, 0xffffff)
     assert g.vram[133 * 1024 + 202].to_u32() == 0x7fff
     assert g.vram[132 * 1024 + 202].to_u32() == 0
 }

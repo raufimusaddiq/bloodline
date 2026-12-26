@@ -425,7 +425,7 @@ priv fn gpu_do_line_params(mut g: Gpu, cmd: u32, gouraud: bool, abe: bool, x0w: 
     let dx: i32 = if bx > ax { bx - ax } else { ax - bx }
     let dy: i32 = if by > ay { by - ay } else { ay - by }
     g.cost += std.num.max(dx, dy).to_u64() + 60
-    ras_line(mut g, lctx, ax, ay, c0, bx, by, c1, gouraud)
+    ras_line(mut g, lctx, ax, ay, c0, bx, by, c1)
 }
 
 @overflow(wrap)
@@ -725,7 +725,7 @@ priv fn gpu_polyline_word(mut g: Gpu, w: u32) -> () {
         let lctx = ctx
         lctx.abe = g.pl_abe
         lctx.dither = (g.texpage & 0x200) != 0
-        ras_line(mut g, lctx, g.pl_prev_x, g.pl_prev_y, g.pl_color, nx, ny, g.pl_color, false)
+        ras_line(mut g, lctx, g.pl_prev_x, g.pl_prev_y, g.pl_color, nx, ny, g.pl_color)
         g.pl_prev_x = nx
         g.pl_prev_y = ny
         g.pl_count += 1
@@ -738,7 +738,7 @@ priv fn gpu_polyline_word(mut g: Gpu, w: u32) -> () {
     let lctx = ctx
     lctx.abe = g.pl_abe
     lctx.dither = (g.texpage & 0x200) != 0
-    ras_line(mut g, lctx, g.pl_prev_x, g.pl_prev_y, g.pl_color, nx, ny, g.pl_tmp_color, true)
+    ras_line(mut g, lctx, g.pl_prev_x, g.pl_prev_y, g.pl_color, nx, ny, g.pl_tmp_color)
     g.pl_prev_x = nx
     g.pl_prev_y = ny
     g.pl_color = g.pl_tmp_color
@@ -1064,8 +1064,6 @@ priv fn gpu_byte_at(g: Gpu, byte_addr: i64) -> u32 {
 }
 
 pub fn gpu_in_vblank(g: Gpu) -> bool { g.vblank }
-
-pub fn gpu_is_pal(g: Gpu) -> bool { (g.dispmode & 8) != 0 }
 
 /// The size of the picture the display is set to.
 @overflow(wrap)

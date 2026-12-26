@@ -1,8 +1,6 @@
 namespace psx
 
 priv const dma_BASE: u32 = 0x1F801080
-priv const dma_DPCR: u32 = 0x1F8010F0
-priv const dma_DICR: u32 = 0x1F8010F4
 priv const dma_CHCR_MASK: u32 = 0x7177_0703
 priv const dma_OTC_CHCR_MASK: u32 = 0x5100_0000
 priv const dma_LL_LIMIT: u32 = 4096
@@ -34,10 +32,6 @@ pub fn Dma.new() -> Dma {
         irq_edge: false
     }
 }
-
-pub fn dma_addr_mask(addr: u32) -> u32 { addr & 0x00FF_FFFC }
-
-pub fn dma_madr_mask(v: u32) -> u32 { v & 0x00FF_FFFF }
 
 @overflow(wrap)
 pub fn dma_step_addr(addr: u32, words: u32, decrement: bool) -> u32 {

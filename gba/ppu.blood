@@ -1,7 +1,5 @@
 namespace gba
 
-pub const PPU_W: u64 = 240
-pub const PPU_H: u64 = 160
 pub const PPU_FRAME_PIXELS: u64 = 38400
 
 /// GBA picture processing unit state: 240x160 RGBA frame (0xAABBGGRR bytes in

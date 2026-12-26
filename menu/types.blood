@@ -124,8 +124,6 @@ pub struct Plan {
     pub n: u64 = 0
 }
 
-pub fn iabs(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
-
 @overflow(wrap)
 pub fn jitter(a: i32, b: i32) -> i32 {
     let v = (a.to_u32() * 0x9E3779B9) ^ (b.to_u32() * 0x7FEB352D)

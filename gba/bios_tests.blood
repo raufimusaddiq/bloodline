@@ -331,3 +331,443 @@ test "bios area reads the same after every call" {
     let b = bus_read32(m2, 0)
     assert a == b
 }
+
+priv fn bios_test_rom(mut m: Machine, offset: u32, data: [u8]) {
+    let rom: Vec<u8> = Vec.filled((offset + data.len().to_u32() + 16).to_u64(), 0)
+    for i in 0..data.len() {
+        rom[offset.to_u64() + i] = data[i]
+    }
+    let ok = cpu_load_rom(mut m, rom)
+    assert ok
+}
+
+test "bios sqrt and div edge cases" {
+    let m = Machine.new()
+    m.cpu.r[0] = 0
+    bios_swi(mut m, 8)
+    assert m.cpu.r[0] == 0
+    m.cpu.r[0] = 1
+    bios_swi(mut m, 8)
+    assert m.cpu.r[0] == 1
+    m.cpu.r[0] = 0xFFFFFFFF
+    bios_swi(mut m, 8)
+    assert m.cpu.r[0] == 0xFFFF
+    m.cpu.r[0] = 0xFFFE0000
+    bios_swi(mut m, 8)
+    assert m.cpu.r[0] == 0xFFFE
+    // Div by zero returns 0
+    m.cpu.r[0] = 42
+    m.cpu.r[1] = 0
+    bios_swi(mut m, 6)
+    assert m.cpu.r[0] == 0 && m.cpu.r[1] == 0 && m.cpu.r[3] == 0
+    // MIN_INT / -1 wraps consistently
+    m.cpu.r[0] = 0x80000000
+    m.cpu.r[1] = 0xFFFFFFFF
+    bios_swi(mut m, 6)
+    assert m.cpu.r[0] == 0x80000000 && m.cpu.r[1] == 0 && m.cpu.r[3] == 0x80000000
+}
+
+test "bios cpuset and cpufastset fast paths and overlap" {
+    let m = Machine.new()
+    bios_test_rom(mut m, 0x100, [
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+    ])
+    // ROM -> VRAM 32-bit copy
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06000000
+    m.cpu.r[2] = 0x04000004
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x06000000) == 0x04030201
+    assert bus_read32(m, 0x0600000C) == 0x18171615
+    // EWRAM -> VRAM uniform-byte 32-bit fill
+    bus_write32(mut m, 0x02000000, 0x5A5A5A5A)
+    m.cpu.r[0] = 0x02000000
+    m.cpu.r[1] = 0x06000100
+    m.cpu.r[2] = 0x05000004
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x06000100) == 0x5A5A5A5A
+    assert bus_read32(m, 0x0600010C) == 0x5A5A5A5A
+    // EWRAM -> VRAM non-uniform 32-bit fill
+    bus_write32(mut m, 0x02000004, 0x12345678)
+    m.cpu.r[0] = 0x02000004
+    m.cpu.r[1] = 0x06000140
+    m.cpu.r[2] = 0x05000003
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x06000140) == 0x12345678
+    assert bus_read32(m, 0x06000148) == 0x12345678
+    // EWRAM -> VRAM uniform & non-uniform 16-bit fill
+    bus_write16(mut m, 0x02000008, 0x3333)
+    m.cpu.r[0] = 0x02000008
+    m.cpu.r[1] = 0x06000180
+    m.cpu.r[2] = 0x01000004
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x06000180) == 0x33333333
+    bus_write16(mut m, 0x0200000A, 0xABCD)
+    m.cpu.r[0] = 0x0200000A
+    m.cpu.r[1] = 0x060001A0
+    m.cpu.r[2] = 0x01000003
+    bios_swi(mut m, 11)
+    assert bus_read16(m, 0x060001A0) == 0xABCD
+    assert bus_read16(m, 0x060001A4) == 0xABCD
+    // Same-region non-overlapping copy
+    bus_write32(mut m, 0x02000200, 0xAABBCCDD)
+    bus_write32(mut m, 0x02000204, 0xEEFF0011)
+    m.cpu.r[0] = 0x02000200
+    m.cpu.r[1] = 0x02000300
+    m.cpu.r[2] = 0x04000002
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x02000300) == 0xAABBCCDD
+    assert bus_read32(m, 0x02000304) == 0xEEFF0011
+    // Same-region overlapping forward copy repeats seed word/halfword
+    bus_write32(mut m, 0x02000400, 0xCAFEBABE)
+    m.cpu.r[0] = 0x02000400
+    m.cpu.r[1] = 0x02000404
+    m.cpu.r[2] = 0x04000003
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x02000404) == 0xCAFEBABE
+    assert bus_read32(m, 0x02000408) == 0xCAFEBABE
+    assert bus_read32(m, 0x0200040C) == 0xCAFEBABE
+    bus_write16(mut m, 0x02000440, 0x4243)
+    m.cpu.r[0] = 0x02000440
+    m.cpu.r[1] = 0x02000442
+    m.cpu.r[2] = 0x00000003
+    bios_swi(mut m, 11)
+    assert bus_read16(m, 0x02000442) == 0x4243
+    assert bus_read16(m, 0x02000444) == 0x4243
+    assert bus_read16(m, 0x02000446) == 0x4243
+    // CpuFastSet rounds count up to a multiple of 8 words
+    bus_write32(mut m, 0x02000500, 0x99887766)
+    m.cpu.r[0] = 0x02000500
+    m.cpu.r[1] = 0x06000200
+    m.cpu.r[2] = 0x01000001
+    bios_swi(mut m, 12)
+    assert bus_read32(m, 0x06000200) == 0x99887766
+    assert bus_read32(m, 0x0600021C) == 0x99887766
+    assert bus_read32(m, 0x06000220) == 0
+    // src < 0x4000 is ignored for both CpuSet and CpuFastSet
+    bus_write32(mut m, 0x02000600, 0xDEADBEEF)
+    m.cpu.r[0] = 0x00001000
+    m.cpu.r[1] = 0x02000600
+    m.cpu.r[2] = 0x05000001
+    bios_swi(mut m, 11)
+    assert bus_read32(m, 0x02000600) == 0xDEADBEEF
+    bios_swi(mut m, 12)
+    assert bus_read32(m, 0x02000600) == 0xDEADBEEF
+}
+
+test "bios lz77 vram fast path covers literals and overlaps" {
+    let m = Machine.new()
+    // Output (18 bytes): 'A','B','C','A','B','C','C','C','C','C','D','E','D','E','D','E','D','E'
+    // Flag byte 0b00011001 = 0x19: lit A, lit B, lit C, match(len=3,dist=3), match(len=4,dist=1), lit D, lit E, match(len=6,dist=2)
+    bios_test_rom(mut m, 0x100, [
+        0x10, 0x12, 0x00, 0x00, // hdr: type 1, size 18
+        0x19,
+        0x41, 0x42, 0x43,       // A, B, C
+        0x00, 0x02,             // dist=3, len=3 -> A, B, C (non-overlapping)
+        0x10, 0x00,             // dist=1, len=4 -> C, C, C, C (RLE match)
+        0x44, 0x45,             // D, E
+        0x30, 0x01,             // dist=2, len=6 -> D, E, D, E, D, E (overlap dist==2)
+        0x00, 0x00, 0x00, 0x00, // padding for sp + 17 <= send
+        0x00, 0x00, 0x00, 0x00,
+    ])
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06000000
+    bios_swi(mut m, 18)
+    let want: [u8; 18] = [
+        0x41, 0x42, 0x43, 0x41, 0x42, 0x43,
+        0x43, 0x43, 0x43, 0x43,
+        0x44, 0x45, 0x44, 0x45, 0x44, 0x45, 0x44, 0x45,
+    ]
+    for i in 0..18u32 { assert bus_read8(m, 0x06000000 + i) == want[i.to_u64()] }
+}
+
+test "bios rle vram fast path and header clamping" {
+    let m = Machine.new()
+    // 4x 'X' (0x81, 0x58), literal 'Y','Z' (0x01, 0x59, 0x5A), then 5x 'W' clamped to 2 remaining -> total 8
+    bios_test_rom(mut m, 0x100, [
+        0x30, 0x08, 0x00, 0x00,
+        0x81, 0x58,
+        0x01, 0x59, 0x5A,
+        0x82, 0x57,
+    ])
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06000000
+    bios_swi(mut m, 21)
+    let want: [u8; 8] = [0x58, 0x58, 0x58, 0x58, 0x59, 0x5A, 0x57, 0x57]
+    for i in 0..8u32 { assert bus_read8(m, 0x06000000 + i) == want[i.to_u64()] }
+    assert bus_read8(m, 0x06000008) == 0
+}
+
+test "bios huffman rom to vram 8-bit multi-level and 4-bit" {
+    let m = Machine.new()
+    // 8-bit 2-level tree (tree_hdr=3 -> tree_bytes=8, bits_at = 0x10C, 4-byte aligned):
+    //   root (rel 1, node 0x40 -> child0 internal at rel 2, child1 leaf at rel 3 = 'C')
+    //   internal (rel 2, node 0xC0 -> child0 leaf at rel 4 = 'A', child1 leaf at rel 5 = 'B')
+    //   bits: 1 (C), 00 (A), 01 (B), 1 (C) -> 0b100011... = 0x8C000000
+    bios_test_rom(mut m, 0x100, [
+        0x28, 0x04, 0x00, 0x00,
+        0x03, 0x40, 0xC0, 0x43, 0x41, 0x42, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x8C,
+    ])
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06000000
+    bios_swi(mut m, 19)
+    assert bus_read32(m, 0x06000000) == 0x43424143
+    // 4-bit root tree with leaves 0xA and 0x5; bits 0101_1010 -> A,5,A,5,5,A,5,A = 0xA5A55A5A
+    bios_test_rom(mut m, 0x200, [
+        0x24, 0x04, 0x00, 0x00, // hdr: 4-bit, size 4 (8 nibbles)
+        0x01, 0xC0, 0x0A, 0x05,
+        0x00, 0x00, 0x00, 0x5A,
+    ])
+    m.cpu.r[0] = 0x08000200
+    m.cpu.r[1] = 0x06000020
+    bios_swi(mut m, 19)
+    assert bus_read32(m, 0x06000020) == 0xA5A55A5A
+}
+
+test "bios bitunpack rom to vram widths and zero flag" {
+    let m = Machine.new()
+    bios_test_rom(mut m, 0x100, [0xB2, 0x00, 0x3C, 0x00])
+    let info: u32 = 0x03000100
+    // sw=1, dw=4, offset=2, zero_flag=false: 0xB2 = 10110010 -> 3,0,3,3,0,0,3,0
+    bus_write16(mut m, info, 1)
+    bus_write8(mut m, info + 2, 1)
+    bus_write8(mut m, info + 3, 4)
+    bus_write32(mut m, info + 4, 2)
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06000000
+    m.cpu.r[2] = info
+    bios_swi(mut m, 16)
+    assert bus_read32(m, 0x06000000) == 0x03003303
+    // sw=2, dw=8, offset=1, zero_flag=true: 0xB2 = 10,11,00,10 -> 3,4,1,3
+    bus_write8(mut m, info + 2, 2)
+    bus_write8(mut m, info + 3, 8)
+    bus_write32(mut m, info + 4, 0x80000001)
+    m.cpu.r[1] = 0x06000010
+    bios_swi(mut m, 16)
+    assert bus_read32(m, 0x06000010) == 0x03010403
+    // sw=4, dw=16, offset=0x10, zero_flag=false: 0xB2 -> 0x001B, 0x0012
+    bus_write8(mut m, info + 2, 4)
+    bus_write8(mut m, info + 3, 16)
+    bus_write32(mut m, info + 4, 0x10)
+    m.cpu.r[1] = 0x06000020
+    bios_swi(mut m, 16)
+    assert bus_read32(m, 0x06000020) == 0x0012001B
+    // sw=8, dw=8, offset=0x01, zero_flag=false: 0xB2 -> 0xB3
+    bus_write8(mut m, info + 2, 8)
+    bus_write8(mut m, info + 3, 8)
+    bus_write32(mut m, info + 4, 1)
+    m.cpu.r[1] = 0x06000030
+    bios_swi(mut m, 16)
+    assert bus_read8(m, 0x06000030) == 0xB3
+}
+
+test "bios diff8 vram and diff16 wrapping deltas" {
+    let m = Machine.new()
+    // diff8: 0xFE, +0x05 (=0x03), +0xFD (=0x00), +0x10 (=0x10)
+    bios_test_rom(mut m, 0x100, [
+        0x81, 0x04, 0x00, 0x00,
+        0xFE, 0x05, 0xFD, 0x10,
+    ])
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06000000
+    bios_swi(mut m, 23)
+    assert bus_read32(m, 0x06000000) == 0x100003FE
+    // diff16 EWRAM -> VRAM: 0xFFFE, +0x0005 (=0x0003), +0x0010 (=0x0013)
+    bus_write32(mut m, 0x02000100, 0x00000682)
+    bus_write16(mut m, 0x02000104, 0xFFFE)
+    bus_write16(mut m, 0x02000106, 0x0005)
+    bus_write16(mut m, 0x02000108, 0x0010)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 0x06000020
+    bios_swi(mut m, 24)
+    assert bus_read16(m, 0x06000020) == 0xFFFE
+    assert bus_read16(m, 0x06000022) == 0x0003
+    assert bus_read16(m, 0x06000024) == 0x0013
+}
+
+test "bios affine transforms at nonzero angles" {
+    let m = Machine.new()
+    let src: u32 = 0x03000100
+    let dst: u32 = 0x03000200
+    // BgAffineSet at 90 deg (angle = 0x4000): sin=256, cos=0 => pa=0, pb=-256, pc=256, pd=0
+    bus_write32(mut m, src, 0x1000)
+    bus_write32(mut m, src + 4, 0x2000)
+    bus_write16(mut m, src + 8, 1)
+    bus_write16(mut m, src + 10, 2)
+    bus_write16(mut m, src + 12, 0x100)
+    bus_write16(mut m, src + 14, 0x100)
+    bus_write16(mut m, src + 16, 0x4000)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst
+    m.cpu.r[2] = 1
+    bios_swi(mut m, 14)
+    assert bus_read16(m, dst) == 0
+    assert bus_read16(m, dst + 2) == 0xFF00
+    assert bus_read16(m, dst + 4) == 0x0100
+    assert bus_read16(m, dst + 6) == 0
+    assert bus_read32(m, dst + 8) == 0x1200
+    assert bus_read32(m, dst + 12) == 0x1F00
+    // ObjAffineSet at 180 deg (0x8000): pa=-0x100, pb=0, pc=0, pd=-0x100
+    bus_write16(mut m, src, 0x100)
+    bus_write16(mut m, src + 2, 0x100)
+    bus_write16(mut m, src + 4, 0x8000)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst + 0x20
+    m.cpu.r[2] = 1
+    m.cpu.r[3] = 2
+    bios_swi(mut m, 15)
+    assert bus_read16(m, dst + 0x20) == 0xFF00
+    assert bus_read16(m, dst + 0x22) == 0
+    assert bus_read16(m, dst + 0x24) == 0
+    assert bus_read16(m, dst + 0x26) == 0xFF00
+    // ObjAffineSet at 45 deg (0x2000): sin=cos=181
+    bus_write16(mut m, src + 4, 0x2000)
+    m.cpu.r[1] = dst + 0x30
+    bios_swi(mut m, 15)
+    assert bus_read16(m, dst + 0x30) == 181
+    assert bus_read16(m, dst + 0x32) == (0 - 181i32).to_u16()
+    assert bus_read16(m, dst + 0x34) == 181
+    assert bus_read16(m, dst + 0x36) == 181
+}
+
+test "bios register ram reset all flags" {
+    let m = Machine.new()
+    m.ewram[0x1234] = 0xAA
+    m.iwram[0x100] = 0xBB
+    m.iwram[0x7F00] = 0xCC
+    m.pal[5] = 0x1234
+    m.vram[10] = 0x77
+    m.oam[3] = 0x5555
+    m.io[0] = 0x0403
+    m.cpu.r[0] = 0xFF
+    bios_swi(mut m, 1)
+    assert m.ewram[0x1234] == 0
+    assert m.iwram[0x100] == 0
+    assert m.iwram[0x7F00] == 0xCC
+    assert m.pal[5] == 0
+    assert m.vram[10] == 0
+    assert m.oam[3] == 0
+    assert bus_read16(m, 0x04000000) == 0x0080
+    assert bus_read16(m, 0x04000088) == 0x0200
+}
+
+test "bios unaligned writes to sram select the addressed byte" {
+    let m = Machine.new()
+    cart_set_type(mut m.cart, CART_SAVE_SRAM)
+    for i in 0..0x40u32 { bus_write8(mut m, 0x0E000000 + i, 0) }
+    // CpuSet 16-bit copy of 0x2211 to 0x0E000001 -> writes 0x22 to byte 1, leaves byte 0 untouched.
+    bus_write16(mut m, 0x02000100, 0x2211)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 0x0E000001
+    m.cpu.r[2] = 1
+    bios_swi(mut m, 11)
+    assert cart_read8(m.cart, 0x0E000001) == 0x22
+    assert cart_read8(m.cart, 0x0E000000) == 0
+    // CpuSet 16-bit fill of 0x4433 to 0x0E000003.
+    bus_write16(mut m, 0x02000104, 0x4433)
+    m.cpu.r[0] = 0x02000104
+    m.cpu.r[1] = 0x0E000003
+    m.cpu.r[2] = 0x01000001
+    bios_swi(mut m, 11)
+    assert cart_read8(m.cart, 0x0E000003) == 0x44
+    assert cart_read8(m.cart, 0x0E000002) == 0
+    // CpuFastSet 32-bit fill of 0x88776655 (count 1 -> 8 words) to 0x0E000005.
+    bus_write32(mut m, 0x02000108, 0x88776655)
+    m.cpu.r[0] = 0x02000108
+    m.cpu.r[1] = 0x0E000005
+    m.cpu.r[2] = 0x01000001
+    bios_swi(mut m, 12)
+    assert cart_read8(m.cart, 0x0E000005) == 0x66
+    assert cart_read8(m.cart, 0x0E000009) == 0x66
+    assert cart_read8(m.cart, 0x0E000004) == 0
+    // BitUnPack (len 2, sw 8, dw 8 -> word 0x0000CDAB) to 0x0E000021.
+    bus_write8(mut m, 0x02000110, 0xAB)
+    bus_write8(mut m, 0x02000111, 0xCD)
+    let info: u32 = 0x03000100
+    bus_write16(mut m, info, 2)
+    bus_write8(mut m, info + 2, 8)
+    bus_write8(mut m, info + 3, 8)
+    bus_write32(mut m, info + 4, 0)
+    m.cpu.r[0] = 0x02000110
+    m.cpu.r[1] = 0x0E000021
+    m.cpu.r[2] = info
+    bios_swi(mut m, 16)
+    assert cart_read8(m.cart, 0x0E000021) == 0xCD
+    assert cart_read8(m.cart, 0x0E000020) == 0
+    // Diff16 (size 2, delta 0x2211) to 0x0E000031.
+    bus_write32(mut m, 0x02000120, 0x00000282)
+    bus_write16(mut m, 0x02000124, 0x2211)
+    m.cpu.r[0] = 0x02000120
+    m.cpu.r[1] = 0x0E000031
+    bios_swi(mut m, 24)
+    assert cart_read8(m.cart, 0x0E000031) == 0x22
+    assert cart_read8(m.cart, 0x0E000030) == 0
+}
+
+test "bios huffman reads live tree when output overwrites it" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x02000100, 0x00001028)
+    bus_write8(mut m, 0x02000104, 0x01)
+    bus_write8(mut m, 0x02000105, 0xC0)
+    bus_write8(mut m, 0x02000106, 0xC0)
+    bus_write8(mut m, 0x02000107, 0x55)
+    bus_write32(mut m, 0x02000108, 0x00B00000)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 0x020000FC
+    bios_swi(mut m, 19)
+    assert bus_read32(m, 0x020000FC) == 0xC0C0C0C0
+    assert bus_read32(m, 0x02000100) == 0xC0C0C0C0
+    assert bus_read32(m, 0x02000104) == 0x5555C055
+    assert bus_read32(m, 0x02000108) == 0x55555555
+}
+
+test "bios lz77 back-reference in upper vram mirror" {
+    let m = Machine.new()
+    bios_test_rom(mut m, 0x100, [
+        0x10, 0x03, 0x00, 0x00,
+        0x80, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    ])
+    m.vram[0x17FFF] = 0x5A
+    m.vram[0x0FFFF] = 0xEE
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06018000
+    bios_swi(mut m, 18)
+    assert bus_read8(m, 0x06018000) == 0x5A
+    assert bus_read8(m, 0x06018001) == 0x5A
+    assert bus_read8(m, 0x06018002) == 0x5A
+}
+
+test "bios affine sine table angle 26" {
+    let m = Machine.new()
+    let src: u32 = 0x03000100
+    let dst: u32 = 0x03000200
+    bus_write16(mut m, src, 0x100)
+    bus_write16(mut m, src + 2, 0x100)
+    bus_write16(mut m, src + 4, 0x1A00)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst
+    m.cpu.r[2] = 1
+    m.cpu.r[3] = 2
+    bios_swi(mut m, 15)
+    assert bus_read16(m, dst) == 206
+    assert bus_read16(m, dst + 2) == (0 - 152i32).to_u16()
+    assert bus_read16(m, dst + 4) == 152
+    assert bus_read16(m, dst + 6) == 206
+}
+
+test "bios midikey2freq matches 12-term polynomial" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x02000104, 13698048)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 168
+    m.cpu.r[2] = 167
+    bios_swi(mut m, 31)
+    assert m.cpu.r[0] == 7112024
+}

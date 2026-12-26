@@ -281,3 +281,20 @@ test "a toc lays out silence and turns big endian audio round" {
     assert why(["g.toc"], [toc.clone()], CONSOLE_PSX) == "Also pick g.bin. Select the .toc and its .bin together."
     let _ = batter("g.toc", toc, 1500, CONSOLE_PSX)
 }
+
+test "a sheet that names one packed image many times reads its index once" {
+    let ecm = std.bytes.of_str("ECM")
+    ecm.push(0)
+    ecm.push(1)
+    for b in image(2051) { ecm.push(b) }
+    for b in b"\xFC\xFF\xFF\xFF\x3F\0\0\0\0" { ecm.push(b) }
+    let sheet = std.bytes.of_str("FILE \"g.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\nFILE \"g.bin\" BINARY\n  TRACK 02 MODE1/2352\n    INDEX 01 00:00:00\n")
+    let u = Unpack.new()
+    let _ = u.add("g.cue", sheet.len())
+    let _ = u.add("g.bin.ecm", ecm.len())
+    provide { Memory([move sheet, move ecm]) } {
+        u.open(CONSOLE_PSX)?
+        assert u.files.len() == 2 && u.ecm.len() == 1
+        assert u.files[1].size == 2352
+    }
+}

@@ -97,7 +97,8 @@ priv fn server_secure(move response: http.Response) -> http.Response {
 priv fn server_etag_matches(header: str, etag: str) -> bool {
     for part in header.split(",") {
         let candidate: str = part.trim()
-        if candidate == "*" || candidate == etag {
+        // A proxy that packs the answer itself marks the tag as weak.
+        if candidate == "*" || candidate == etag || candidate == "W/${etag}" {
             return true
         }
     }
@@ -207,7 +208,7 @@ priv fn server_run(dir: str, port: u16) -> Result<(), str>
     }
     defer signals.close() ?? ()
     provide { StaticSite(move site) } {
-        http.serve_on_signals(listener, signals, http.ServeOptions {}, |_ms: u64| -> http.TickAction {
+        http.serve_on_signals(listener, signals, http.ServeOptions { max_conns: 512, config: http.Config { max_body: 1024 } }, |_ms: u64| -> http.TickAction {
             http.TickAction.Continue
         }) catch {
             std.sys.IoError { .. } => return .Err("server: failed while serving"),
