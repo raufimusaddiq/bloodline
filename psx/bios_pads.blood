@@ -212,14 +212,6 @@ priv fn pads_read_pads(mut m: Machine) {
     }
 }
 
-priv fn pads_b20_unpatched(m: Machine) -> bool {
-    if (m.cpu.sr & 0x0001_0002) != 0 { return false }
-    if m.ram[0xB0 >> 2] != 0x2408_05E4 || m.ram[0xB4 >> 2] != 0x0100_0008 || m.ram[0xB8 >> 2] != 0 { return false }
-    if m.ram[0x5E4 >> 2] != 0x3C08_0000 || m.ram[0x5E8 >> 2] != 0x2508_0874 { return false }
-    let orig = m.bios[BIOS_ROM_TBL_WORD + 192 + 0x20]
-    orig != 0 && m.ram[(BIOS_TABLE_B + 0x20 * 4) >> 2] == orig
-}
-
 @overflow(wrap)
 priv fn pads_process_vblank(mut m: Machine) {
     if pads_r(mut m, pads_PAD_STARTED) != 0 { pads_read_pads(mut m) }
@@ -228,15 +220,11 @@ priv fn pads_process_vblank(mut m: Machine) {
         mach_irq(mut m)
     }
     if pads_r(mut m, pads_CARD_STARTED) != 0 {
-        if pads_b20_unpatched(m) {
-            kernel_undeliver_mask(mut m, pads_EVENT_HW, 0x0004 | 0x8000 | 0x0100 | 0x0200 | 0x2000)
-        } else {
-            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0004)
-            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x8000)
-            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0100)
-            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0200)
-            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x2000)
-        }
+        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0004)
+        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x8000)
+        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0100)
+        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0200)
+        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x2000)
         pads_tick_card(mut m)
     }
 }

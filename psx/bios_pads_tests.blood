@@ -151,6 +151,11 @@ test "bios pads low level card and events" {
     assert pads_t_call_at(mut m, handler, []) == 0
     assert pads_t_call_tbl(mut m, 1, 0x5C, [0]) == 4
     assert pads_t_log_count(mut m, log_u) == 5
+    let vblank_specs: [u32; 5] = [0x0004, 0x8000, 0x0100, 0x0200, 0x2000]
+    for i in 0..5u32 {
+        assert pads_t_log_class(mut m, log_u, i) == 0xF000_0011
+        assert pads_t_log_spec(mut m, log_u, i) == vblank_specs[i.to_u64()]
+    }
     assert (m.irq_status & 1) == 0
     assert pads_t_call_at(mut m, handler, []) == 0
     assert pads_t_call_tbl(mut m, 1, 0x5C, [0]) == 1
@@ -788,4 +793,38 @@ test "bios pads honour the patches games make" {
     m.irq_status = 1
     pads_process_vblank(mut m)
     assert m.irq_status == 1
+}
+
+test "bios pads vblank still calls guest B(20h) five times" {
+    let want: [u32; 5] = [0x0004, 0x8000, 0x0100, 0x0200, 0x2000]
+    // Queue order with the card started and the default B(20h) table entry untouched.
+    let q = bios_test_ours()
+    assert pads_t_call_tbl(mut q, 1, 0x4A, [0]) == 0
+    assert pads_t_call_tbl(mut q, 1, 0x4B, []) == 1
+    pads_w(mut q, pads_EVENT_COUNT, 0)
+    pads_w(mut q, pads_EVENT_HEAD, 0)
+    pads_process_vblank(mut q)
+    assert pads_r(mut q, pads_EVENT_COUNT) == 5
+    for i in 0..5u32 {
+        let at = pads_BASE + pads_EVENT_QUEUE + i * 16
+        assert bios_r32(mut q, at) == 0x20
+        assert bios_r32(mut q, at + 4) == pads_EVENT_HW
+        assert bios_r32(mut q, at + 8) == want[i.to_u64()]
+    }
+    // Dispatch through the VBlank handler invokes the unpatched default B(20h) stub once per event.
+    let m = bios_test_ours()
+    assert pads_t_call_tbl(mut m, 1, 0x4A, [0]) == 0
+    assert pads_t_call_tbl(mut m, 1, 0x4B, []) == 1
+    let handler = bios_r32(mut m, 0x8000_A004)
+    let t0 = m.cycle
+    assert pads_t_call_at(mut m, handler, []) == 0
+    let busy = m.cycle - t0
+    assert pads_r(mut m, pads_EVENT_COUNT) == 0
+    // Without card events the handler takes only its own dispatch time; the five
+    // guest B(20h) calls must cost far more than that.
+    let idle = bios_test_ours()
+    let ih = bios_r32(mut idle, 0x8000_A004)
+    let t1 = idle.cycle
+    assert pads_t_call_at(mut idle, ih, []) == 0
+    assert busy > (idle.cycle - t1) + 500
 }

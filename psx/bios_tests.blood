@@ -181,6 +181,21 @@ test "bios boots to its idle loop and calls reach the tables" {
     assert bios_test_call(mut m, 0, 0xBE, [1]) == 0
 }
 
+test "bios rom table cache refuses to overwrite code" {
+    let b = Asm.new(BIOS_ROM)
+    b.a[0] = 0x1234_5678
+    b.nop()
+    assert bios_rom_cache_tables(mut b)
+    assert b.words[0] == 0
+    assert b.words[BIOS_ROM_TBL_WORD] == 0x1234_5678
+    let a = Asm.new(BIOS_ROM)
+    let i: u64 = 0
+    while i <= BIOS_ROM_TBL_WORD + 5 { a.nop(); i += 1 }
+    a.words[BIOS_ROM_TBL_WORD + 5] = 0xDEAD_BEEF
+    assert !bios_rom_cache_tables(mut a)
+    assert a.words[BIOS_ROM_TBL_WORD] == 0
+    assert a.words[BIOS_ROM_TBL_WORD + 5] == 0xDEAD_BEEF
+}
 
 /// Folds the values a test checks into one number (32-bit FNV-1a), so that a long run can be held to a fixed
 /// result. To see the values behind a check that fails, set `print` on it and run the test again.

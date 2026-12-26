@@ -173,6 +173,49 @@ test "bios files open read cd" {
     assert closed == fd
 }
 
+test "bios files cd reads align destination down" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"DATA.BIN;1")
+    let i: u64 = 0
+    while i < 2048 {
+        image[23 * 2048 + i] = ((i * 7 + 3) & 0xFF).to_u8()
+        i += 1
+    }
+    let m = bios_test_ours()
+    cd_insert(mut m.cd, disc_from_size(image.len(), image.view_of()))
+    let path = 0x8002_0000
+    bios_put_text(mut m, path, b"cdrom:DATA.BIN;1")
+    let fd = files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of())
+    assert fd == 2
+    let base = 0x8005_0000
+    let offs: [u32; 4] = [0, 1, 2, 3]
+    for off in offs {
+        bios_test_fill(mut m, base - 4, 0xAA, 2056)
+        let n = files_ft_call(mut m, 0, 0x02, [fd, base + off, 0x800], image.view_of())
+        // The directory lists 0x100 bytes, but the transfer fills a whole sector.
+        assert n == 0x100
+        assert bios_r8(mut m, base - 1) == 0xAA
+        assert bios_r8(mut m, base) == image[23 * 2048]
+        assert bios_r8(mut m, base + 1) == image[23 * 2048 + 1]
+        assert bios_r8(mut m, base + 2047) == image[23 * 2048 + 2047]
+        assert bios_r8(mut m, base + 2048) == 0xAA
+        assert files_ft_call(mut m, 0, 0x01, [fd, 0, 0], image.view_of()) == 0
+    }
+    // CdReadSector across the 2 MB mirror.
+    let cross = 0x801F_F804
+    bios_test_fill(mut m, cross - 4, 0xAA, 2048 + 8)
+    bios_w32(mut m, 0x8000_0000, 0xAAAA_AAAA)
+    bios_w8(mut m, 0x8000_0004, 0x55)
+    assert files_ft_call(mut m, 0, 0xA5, [1, 23, cross + 1], image.view_of()) == 1
+    assert bios_r8(mut m, cross - 1) == 0xAA
+    assert bios_r8(mut m, cross) == image[23 * 2048]
+    assert bios_r8(mut m, cross + 2043) == image[23 * 2048 + 2043]
+    assert bios_r8(mut m, 0x8000_0000) == image[23 * 2048 + 2044]
+    assert bios_r8(mut m, 0x8000_0003) == image[23 * 2048 + 2047]
+    assert bios_r8(mut m, 0x8000_0004) == 0x55
+}
+
 @overflow(wrap)
 priv fn files_ft_make_exe_ret(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
     let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
@@ -897,6 +940,22 @@ test "bios files cd subdirectory" {
     bios_put_text(mut m, path, b"cdrom:FILE.TXT;1")
     assert files_ft_call(mut m, 0, 0x00, [path, 1], image.view_of()) == 0xFFFF_FFFF
     assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 2
+}
+
+test "a CD interrupt check delivers the pending memory card event before it returns" {
+    let m = bios_test_ours()
+    m.cpu.r[29] = 0x801F_0000
+    m.cpu.r[17] = 0
+    m.irq_status = 0
+    let _ = pads_sync_done(mut m, 0)
+    assert files_trap(mut m, 0x522) is .Done
+    assert m.cpu.r[2] == 0xB0
+    assert m.cpu.r[9] == 7
+    assert m.cpu.r[4] == 0xF000_0011
+    assert m.cpu.r[5] == 4
+    assert card_event_take(mut m) == 0
+    assert files_trap(mut m, 0x522) is .Done
+    assert m.cpu.r[2] == 0 && m.cpu.r[3] == 0
 }
 
 test "bios open yields before asking for the first disc sector" {

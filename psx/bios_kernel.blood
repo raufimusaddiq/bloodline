@@ -556,7 +556,7 @@ priv fn kern_get_free_tcb(mut m: Machine) -> u32 {
     let threads = bios_r32(mut m, 0x110)
     let size = bios_r32(mut m, 0x114)
     let count = size / 0xC0
-    if bios_ram_ok(m, threads, size) && (threads & 3) == 0 {
+    if bios_ram_ok(m, threads, size) && (threads & 3) == 0 && size % 0xC0 == 0 {
         let base = ((threads & 0x1F_FFFF) >> 2).to_u64()
         for i in 0u32..count {
             if m.ram[base + i.to_u64() * 48] == 0x1000 { return i }
@@ -574,7 +574,7 @@ priv fn kern_get_free_evcb(mut m: Machine) -> u32 {
     let events = bios_r32(mut m, 0x120)
     let size = bios_r32(mut m, 0x124)
     let count = size / 0x1C
-    if bios_ram_ok(m, events, size) && (events & 3) == 0 {
+    if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 {
         let base = ((events & 0x1F_FFFF) >> 2).to_u64()
         for i in 0u32..count {
             if m.ram[base + i.to_u64() * 7 + 1] == 0 { return i }
@@ -757,7 +757,7 @@ priv fn kern_deliver_scan(mut m: Machine, off_in: u32, class: u32, spec: u32) ->
     let size = bios_r32(mut m, 0x124)
     let o = off_in
     let cb: u32 = 0
-    if bios_ram_ok(m, events, size) && (events & 3) == 0 && (o & 3) == 0 {
+    if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 && (o % 0x1C) == 0 {
         let base = ((events & 0x1F_FFFF) >> 2).to_u64()
         while o < size {
             let p = base + (o >> 2).to_u64()
@@ -919,7 +919,7 @@ priv fn kern_undeliver_event(mut m: Machine) -> BiosStep {
     let spec = bios_arg(mut m, 1)
     let events = bios_r32(mut m, 0x120)
     let size = bios_r32(mut m, 0x124)
-    if bios_ram_ok(m, events, size) && (events & 3) == 0 {
+    if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 {
         let base = ((events & 0x1F_FFFF) >> 2).to_u64()
         let count = size / 0x1C
         for i in 0u32..count {
@@ -949,7 +949,7 @@ pub fn kernel_undeliver_mask(mut m: Machine, class: u32, spec_mask: u32) {
     let size = bios_r32(mut m, 0x124)
     if events == 0 || size == 0 { return }
     let count = size / 0x1C
-    if bios_ram_ok(m, events, size) && (events & 3) == 0 {
+    if bios_ram_ok(m, events, size) && (events & 3) == 0 && size % 0x1C == 0 {
         let base = ((events & 0x1F_FFFF) >> 2).to_u64()
         for i in 0u32..count {
             let p = base + i.to_u64() * 7
@@ -1112,9 +1112,8 @@ priv fn kern_irq_trap(mut m: Machine) -> BiosStep {
     let off: u32 = 0
     let phase: u32 = 0
     if m.cpu.r[17] == 0 {
-        if (m.irq_status & m.irq_mask & 0x7FF) == 0 {
-            return bios_finish(mut m, 0)
-        }
+        m.cpu.r[17] = 1
+        if (m.irq_status & m.irq_mask & 0x7FF) == 0 { src = 11 }
     } else {
         src = bios_r32(mut m, bios_local(m, 0))
         off = bios_r32(mut m, bios_local(m, 1))
@@ -1137,7 +1136,6 @@ priv fn kern_irq_trap(mut m: Machine) -> BiosStep {
             bios_w32(mut m, bios_local(m, 0), src)
             bios_w32(mut m, bios_local(m, 1), noff)
             bios_w32(mut m, bios_local(m, 2), phase)
-            m.cpu.r[17] = 1
             return bios_call(mut m, cb, 0, 0)
         }
         if bios_r32(mut m, kern_IRQ_ACK + kern_IRQ_ACKIDX[src.to_u64()] * 4) != 0 {
@@ -1147,6 +1145,10 @@ priv fn kern_irq_trap(mut m: Machine) -> BiosStep {
         off = 0
         phase = 0
     }
+    // The finished scan is still visible on the guest's interrupt stack.
+    bios_w32(mut m, bios_local(m, 0), src)
+    bios_w32(mut m, bios_local(m, 1), off)
+    bios_w32(mut m, bios_local(m, 2), phase)
     bios_finish(mut m, 0)
 }
 

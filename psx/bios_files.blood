@@ -459,8 +459,22 @@ priv fn files_copy_sector_data(mut m: Machine, lba: i32, delta: u32, dst: u32, l
     files_copy_sector(mut m, lba, src_off, dst, len)
 }
 
+@overflow(wrap)
 priv fn files_copy_sector_2048(mut m: Machine, lba: i32, dst: u32) -> bool {
-    files_copy_sector_data(mut m, lba, 0, dst, 2048)
+    // The drive writes whole words, even for an unaligned destination.
+    let d = dst & 0xFFFF_FFFC
+    if bios_ram_ok(m, d, 2048) {
+        return files_copy_sector_data(mut m, lba, 0, d, 2048)
+    }
+    let buf: [u8; 2048] = [0u8; 2048]
+    if files_copy_sector_to_stack(m, lba, mut buf, 2048) < 2048 { return false }
+    let w: u32 = 0
+    while w < 512 {
+        let v = files_le32(buf, w.to_u64() * 4)
+        bios_w32(mut m, d + w * 4, v)
+        w += 1
+    }
+    true
 }
 
 priv fn files_copy_sector_to_stack(m: Machine, lba: i32, mut dst: [u8; 2048], max: u32) -> u32 {
@@ -493,63 +507,59 @@ priv fn files_parse_pvd(raw: [u8]) -> (bool, u32, u32, u32, u32) {
     (true, files_le32(raw, off + 132), files_le32(raw, off + 158), files_le32(raw, off + 140), files_le32(raw, off + 80))
 }
 
+// Parse only complete records from the data part of one sector.
 @overflow(wrap)
-priv fn files_ram_w8(mut ram: [u32], addr: u32, b: u32) {
-    let w = ((addr & 0x1F_FFFF) >> 2).to_u64()
-    let sh = (addr & 3) * 8
-    ram[w] = (ram[w] & ~(0xFFu32 << sh)) | ((b & 0xFF) << sh)
-}
-
-@overflow(wrap)
-priv fn files_load_pt_bytes(raw: [u8], off: u64, hash_in: u32, mut ram: [u32]) -> (u32, u32) {
+priv fn files_load_pt(mut m: Machine, raw: [u8; 2048], hash_in: u32) -> u32 {
     let hash = hash_in
     let i: u64 = 0
     while i < 512 {
-        hash = hash ^ files_le32(raw, off + i * 4)
+        hash = hash ^ files_le32(raw, i * 4)
         i += 1
     }
+    bios_w32(mut m, files_F_DISC_HASH, if hash == 0 { 1 } else { hash })
     let p: u64 = 0
     let id: u32 = 1
-    while p < 2048 && id <= 44 {
-        let len = raw[off + p].to_u32()
+    while p < raw.len() && id <= 44 {
+        let len = raw[p].to_u32()
         if len == 0 { break }
+        let step: u64 = if (len & 1) != 0 { len.to_u64() + 9 } else { len.to_u64() + 8 }
+        if p + step > raw.len() { break }
         let e = files_pt_entry(id - 1)
-        let parent = raw[off + p + 6].to_u32() + raw[off + p + 7].to_u32()
-        ram[((e & 0x1F_FFFF) >> 2).to_u64()] = parent
-        ram[(((e + 4) & 0x1F_FFFF) >> 2).to_u64()] = files_le32(raw, off + p + 2)
+        let parent = raw[p + 6].to_u32() + raw[p + 7].to_u32()
+        bios_w32(mut m, e + 0, parent)
+        bios_w32(mut m, e + 4, files_le32(raw, p + 2))
         let nl = if len < 31 { len } else { 31 }
         let j: u32 = 0
         while j < nl {
-            files_ram_w8(mut ram, e + 8 + j, raw[off + p + 8 + j.to_u64()].to_u32())
+            bios_w8(mut m, e + 8 + j, raw[p + 8 + j.to_u64()].to_u32())
             j += 1
         }
-        files_ram_w8(mut ram, e + 8 + nl, 0)
-        let step: u64 = if (len & 1) != 0 { len.to_u64() + 9 } else { len.to_u64() + 8 }
+        bios_w8(mut m, e + 8 + nl, 0)
         p += step
         id += 1
     }
-    (if hash == 0 { 1 } else { hash }, id - 1)
+    id - 1
 }
 
 @overflow(wrap)
-priv fn files_parse_dir_bytes(raw: [u8], off: u64, mut ram: [u32]) -> u32 {
+priv fn files_parse_dir(mut m: Machine, raw: [u8; 2048]) -> u32 {
     let p: u64 = 0
     let count: u32 = 0
-    while p < 2048 && count < 40 {
-        let rec = raw[off + p].to_u64()
-        if rec == 0 { break }
-        if p + rec > 2048 || rec < 33 { break }
+    while p < raw.len() && count < 40 {
+        let rec = raw[p].to_u64()
+        if rec < 33 || p + rec > raw.len() { break }
+        let nl = raw[p + 32].to_u32()
+        if 33 + nl.to_u64() > rec { break }
         let e = files_dir_entry(count)
-        ram[((e & 0x1F_FFFF) >> 2).to_u64()] = files_le32(raw, off + p + 2)
-        ram[(((e + 4) & 0x1F_FFFF) >> 2).to_u64()] = files_le32(raw, off + p + 10)
-        let nl = raw[off + p + 32].to_u32()
+        bios_w32(mut m, e + 0, files_le32(raw, p + 2))
+        bios_w32(mut m, e + 4, files_le32(raw, p + 10))
         let n2 = if nl >= 16 { 15 } else { nl }
         let j: u32 = 0
         while j < n2 {
-            files_ram_w8(mut ram, e + 8 + j, raw[off + p + 33 + j.to_u64()].to_u32())
+            bios_w8(mut m, e + 8 + j, raw[p + 33 + j.to_u64()].to_u32())
             j += 1
         }
-        files_ram_w8(mut ram, e + 8 + n2, 0)
+        bios_w8(mut m, e + 8 + n2, 0)
         p += rec
         count += 1
     }
@@ -608,43 +618,10 @@ priv fn files_cd_load_path(mut m: Machine, state: u32, force: bool) -> BiosStep 
         let lba = (logical.to_u64() + 150).to_i32()
         if !bios_sector(mut m, lba) { return .Again }
         let hash_in = files_st_get(mut m, state, 3)
-        let off = files_sector_off(cd_sector(m.cd, lba))
-        if bios_ram_ok(m, files_F_PT, 44 * 40) {
-            let (hash, pt_count) = files_load_pt_bytes(cd_sector(m.cd, lba), off, hash_in, mut m.ram.items.slice_mut(0, BUS_RAM_WORDS))
-            bios_w32(mut m, files_F_DISC_HASH, hash)
-            bios_w32(mut m, files_F_PT_COUNT, pt_count)
-        } else {
-            let buf: [u8; 2048] = [0u8; 2048]
-            let _ = files_copy_sector_to_stack(m, lba, mut buf, 2048)
-            let hash = hash_in
-            let i: u64 = 0
-            while i < 512 {
-                hash = hash ^ files_le32(buf, i * 4)
-                i += 1
-            }
-            bios_w32(mut m, files_F_DISC_HASH, if hash == 0 { 1 } else { hash })
-            let p: u64 = 0
-            let id: u32 = 1
-            while p < 2048 && id <= 44 {
-                let len = buf[p].to_u32()
-                if len == 0 { break }
-                let e = files_pt_entry(id - 1)
-                let parent = buf[p + 6].to_u32() + buf[p + 7].to_u32()
-                bios_w32(mut m, e + 0, parent)
-                bios_w32(mut m, e + 4, files_le32(buf, p + 2))
-                let nl = if len < 31 { len } else { 31 }
-                let j: u32 = 0
-                while j < nl {
-                    bios_w8(mut m, e + 8 + j, buf[p + 8 + j.to_u64()].to_u32())
-                    j += 1
-                }
-                bios_w8(mut m, e + 8 + nl, 0)
-                let step: u64 = if (len & 1) != 0 { len.to_u64() + 9 } else { len.to_u64() + 8 }
-                p += step
-                id += 1
-            }
-            bios_w32(mut m, files_F_PT_COUNT, id - 1)
-        }
+        let buf: [u8; 2048] = [0u8; 2048]
+        let _ = files_copy_sector_to_stack(m, lba, mut buf, 2048)
+        let pt_count = files_load_pt(mut m, buf, hash_in)
+        bios_w32(mut m, files_F_PT_COUNT, pt_count)
         bios_w32(mut m, files_F_DIR_ID, 0)
         bios_w32(mut m, files_F_DIR_COUNT, 0)
         files_st_set(mut m, state, 0, 0)
@@ -656,36 +633,10 @@ priv fn files_cd_load_path(mut m: Machine, state: u32, force: bool) -> BiosStep 
 }
 
 // Parse a directory sector into the cache.
-@overflow(wrap)
 priv fn files_cd_parse_dir(mut m: Machine, lba: i32, dir_id: u32) {
-    let off = files_sector_off(cd_sector(m.cd, lba))
-    let count: u32 = if bios_ram_ok(m, files_F_DIR, 40 * 24) {
-        files_parse_dir_bytes(cd_sector(m.cd, lba), off, mut m.ram.items.slice_mut(0, BUS_RAM_WORDS))
-    } else {
-        let buf: [u8; 2048] = [0u8; 2048]
-        let _ = files_copy_sector_to_stack(m, lba, mut buf, 2048)
-        let p: u64 = 0
-        let c: u32 = 0
-        while p < 2048 && c < 40 {
-            let rec = buf[p].to_u64()
-            if rec == 0 { break }
-            if p + rec > 2048 || rec < 33 { break }
-            let e = files_dir_entry(c)
-            bios_w32(mut m, e + 0, files_le32(buf, p + 2))
-            bios_w32(mut m, e + 4, files_le32(buf, p + 10))
-            let nl = buf[p + 32].to_u32()
-            let n2 = if nl >= 16 { 15 } else { nl }
-            let j: u32 = 0
-            while j < n2 {
-                bios_w8(mut m, e + 8 + j, buf[p + 33 + j.to_u64()].to_u32())
-                j += 1
-            }
-            bios_w8(mut m, e + 8 + n2, 0)
-            p += rec
-            c += 1
-        }
-        c
-    }
+    let buf: [u8; 2048] = [0u8; 2048]
+    let _ = files_copy_sector_to_stack(m, lba, mut buf, 2048)
+    let count = files_parse_dir(mut m, buf)
     bios_w32(mut m, files_F_DIR_COUNT, count)
     bios_w32(mut m, files_F_DIR_ID, dir_id)
 }
@@ -3062,9 +3013,6 @@ priv fn files_clear_trap_states(mut m: Machine) {
 /// before it returns, as a real transfer does.
 @overflow(wrap)
 pub fn files_trap(mut m: Machine, id: u32) -> BiosStep {
-    if id >= 0x522 && id <= 0x525 {
-        return files_cd_irq(mut m, id - 0x500)
-    }
     if id < 0x500 || id >= 0x5FE {
         let step = files_run(mut m, id)
         if !(step is .Other) { card_events_drop(mut m) }

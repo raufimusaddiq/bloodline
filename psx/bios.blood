@@ -477,15 +477,33 @@ pub fn bios_rom() -> Asm {
     for n in 0u32..192 { a.func(0, n) }
     for n in 0u32..128 { a.func(1, n) }
     for n in 0u32..128 { a.func(2, n) }
+    // lib_rom pads to 0x4000. Check the code boundary before adding that padding.
+    assert a.words.len() <= BIOS_ROM_TBL_WORD
     lib_rom(mut a)
     kernel_rom(mut a)
     files_rom(mut a)
     pads_rom(mut a)
     // Cache the finalized A/B/C tables inside the zero padding before 0xBFC0_4000.
-    for i in 0..192 { a.words[BIOS_ROM_TBL_WORD + i] = a.a[i] }
-    for i in 0..128 { a.words[BIOS_ROM_TBL_WORD + 192 + i] = a.b[i] }
-    for i in 0..128 { a.words[BIOS_ROM_TBL_WORD + 320 + i] = a.c[i] }
+    let cached = bios_rom_cache_tables(mut a)
+    assert cached
     a
+}
+
+/// Caches the A/B/C tables in the ROM's zero padding; false without writing if any word there is used.
+priv fn bios_rom_cache_tables(mut a: Asm) -> bool {
+    let at = BIOS_ROM_TBL_WORD
+    let end = at + 448
+    let have = if a.words.len() < end { a.words.len() } else { end }
+    let i = at
+    while i < have {
+        if a.words[i] != 0 { return false }
+        i += 1
+    }
+    while a.words.len() < end { a.nop() }
+    for j in 0..192 { a.words[at + j] = a.a[j] }
+    for j in 0..128 { a.words[at + 192 + j] = a.b[j] }
+    for j in 0..128 { a.words[at + 320 + j] = a.c[j] }
+    true
 }
 
 priv fn bios_rom_bytes(mut m: Machine, at: u64, data: [u8]) {
