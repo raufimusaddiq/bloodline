@@ -612,7 +612,7 @@ priv fn bios_swi_midikey(mut m: Machine) {
     let fp: i32 = (m.cpu.r[2] & 0xFF).to_i32()
     let freq: u32 = bus_read32(m, wa + 4)
     let e: i32 = ((mk.to_i32() - 180) * 256 + fp)
-    // 2^(e / 3072) using repeated squaring with f64 base
+    // 2^(e / 3072): the whole part by doubling or halving, the rest below.
     let x: f64 = e.to_f64() / 3072.0
     let i: i32 = x.to_i32()
     let frac: f64 = x - i.to_f64()
@@ -629,7 +629,7 @@ priv fn bios_swi_midikey(mut m: Machine) {
             mut_n += 1
         }
     }
-    // 2^frac = exp(frac*ln2) via atanh series: z=frac*ln2, 2^frac = (1+z/2...)? use e^z series
+    // 2^frac = e^z with z = frac * ln 2, summed as a series.
     let z: f64 = frac * 0.6931471805599453
     let mut_term: f64 = 1.0
     let mut_sum: f64 = 1.0

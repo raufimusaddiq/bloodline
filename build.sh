@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ./build.sh        builds dist/ (page, psx.wasm, gba.wasm, unpack.wasm, menu.wasm if menu/ exists, server)
+# ./build.sh        builds dist/ (page, psx.wasm, gba.wasm, unpack.wasm, menu.wasm, server)
 # ./build.sh test   first runs blood test, check and lint in every package
 #
 # A console uses its real core when <console>/surface.blood exists, and the stand-in until then.

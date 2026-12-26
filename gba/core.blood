@@ -3,7 +3,7 @@ namespace gba
 // What the page sees: one loaded cartridge, its save and the sound waiting to be played.
 
 pub const core_AUDIO_CAP: u64 = 96000
-// 2026-01-01 00:00:00 UTC. The page gives no clock, so the cartridge's starts here.
+// 2026-01-01 00:00:00 UTC. The cartridge's clock starts here until the page gives the real time.
 pub const core_RTC_BASE: u64 = 1767225600
 pub const core_FRAME_DONE: u32 = 0
 pub const core_STOPPED: u32 = 2

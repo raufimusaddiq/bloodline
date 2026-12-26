@@ -20,6 +20,7 @@ are included or linked.
 - **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
 - **Two can play.** A second controller is player 2 on PSX.
 - **Saves stay with you.** They are kept in the browser. Export them, or bring PSX memory cards and GBA saves from other emulators.
+- **Your own BIOS, if you like.** Bloodline has its own for PSX. You can load a 512 KB one instead; it stays in your browser.
 - **Share the kill.** A story or post picture with your paused game hung in the hall.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Blood types
@@ -33,12 +34,12 @@ Every console gets its own altar. What each accepts so far:
 | **GBA** | `.gba` `.agb` `.bin` |
 | **Both** | `.zip` `.7z` |
 | **PSX memory cards** | Any plain 128 KB card (`.mcr` `.mcd` `.mc` `.srm`), `.gme` `.vgs` `.mem` `.vmp` |
-| **GBA saves** | `.sav`, 512 bytes to 128 KB |
+| **GBA saves** | `.sav` of 512 bytes, or 8, 32, 64 or 128 KB |
 
 For PSX, `.chd` (version 5) is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
 is first unpacked into the browser's own storage, and removed when the game stops or at the next start.
 
-A game on several discs starts with the first. When it asks for the next one, pause and choose Change disc.
+An `.m3u` is picked together with the discs it lists. A game on several discs starts with the first. When it asks for the next one, pause and choose Change disc.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Anatomy
 
@@ -86,7 +87,7 @@ change that to your own.
 | **Shoulders** | W L1, E R1, Q L2, R R2 | A L, S R |
 | **Start, Select** | Enter, Backspace | Enter, Backspace |
 
-P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
+These are the keys to start with; you can change them. P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
 
 PSX games that know the sticks turn them on by themselves. For the others, the left stick works as the
 arrows, and Analog in the pause menu switches the sticks on. On a touch screen both sticks appear once they are
@@ -97,7 +98,7 @@ on; tap one twice and hold it for L3 or R3.
 The PSX and GBA run free homebrew at full speed, but this is young blood:
 
 - **Only a handful of commercial games have been tried,** and only their opening parts. Others may not start, or may show glitches.
-- **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists every hardware test, passed and failed.
+- **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists the hardware tests, passed and failed.
 - **GBA has no link cable.**
 
 ## <img src=".github/pad.svg" alt="" height="16"> Donors

@@ -1,6 +1,7 @@
 # Core interface
 
-`psx.wasm` and `gba.wasm` export the same functions, apart from the few marked below. The host is
+`psx.wasm` and `gba.wasm` export the same functions, apart from the few marked below and PSX's
+`core_debug_*`, which only tests use. The host is
 `worker.js`. The real cores are `psx/surface.blood` and `gba/surface.blood`; `standin/surface.blood` is a
 fake one for testing the page.
 
@@ -10,7 +11,7 @@ fake one for testing the page.
 - The exports live in `<package>/surface.blood`. `build.sh` uses the stand-in when that file is missing,
   or when `STANDIN` names the console.
 - `package.blood` needs `ffi: Ffi { symbols: ["core_*"] }`.
-- Build, from inside the folder: `blood build psx --release --opt 3 --target wasm32-unknown-unknown --emit cdylib -o psx.wasm`.
+- Build, from inside the folder: `blood build psx --release --opt 3 --target wasm32-unknown-unknown --emit cdylib -o ../dist/psx.wasm`.
 - The module must instantiate with **no imports** (the host passes `{}`).
 - The core runs in a Web Worker, single threaded. No SharedArrayBuffer.
 
@@ -102,9 +103,9 @@ only supplied a disc sector. A tap shorter than
 a frame is still sent as pressed for one frame.
 
 The host runs 0 to 4 frames per screen refresh, steered by how full the sound buffer is, and reads the
-picture only after the last one. A disc game that shows and plays nothing for 20 refreshes is loading, and
-runs as many frames as fit in 24 ms until it does. Convert to RGBA inside `core_picture`, not inside `core_run_frame`,
-so skipped frames cost less.
+picture only after the last one. A PSX game that is black and silent at the start, or for more than 20 refreshes
+later on, is loading: it runs as many frames as fit in 24 ms until it shows or plays something, for at most 3600
+frames. Leave work that only the picture needs to `core_picture`, so skipped frames cost less.
 
 ## Disc
 
@@ -114,8 +115,8 @@ calls `core_disc_supply(lba, bytes)`, then `core_run_frame` again. The LBA is th
 the host only passes it back. A length may cover several sectors. The host allows 256 reads per
 frame attempt.
 
-To change discs in a running game, the host calls `core_disc_swap(1)`, then loads the new disc as usual
-(`core_disc_file`, then kind 4 or 7), then `core_disc_swap(0)`. The console is not reset: its lid opens, and
+To change discs in a running game, the host calls `core_disc_file` for the new files, `core_disc_swap(1)`,
+`core_load` of kind 4 or 7, `core_disc_swap(0)`, and kind 8 if there is a `.sbi`. The console is not reset: its lid opens, and
 closes two seconds later on the new disc. A refused disc leaves the old one in.
 
 ## Picture
@@ -129,7 +130,7 @@ The size may change between frames. The page always shows PSX at 4:3 and GBA at 
 `worker.js` fetches `unpack.wasm` and `unpack.js` only when a picked file needs them. The source is the
 `unpack/` workspace: `formats/` does the reading (and is tested natively), `wasm/` is the module.
 Its one import is `env.host_read(file: u32, at: f64, ptr, length) -> u32`, which copies bytes of a
-picked file. The exports are in `unpack/wasm/surface.blood`; `unpack.js` wraps them:
+picked file or of one copied out of an archive. The exports are in `unpack/wasm/surface.blood`; `unpack.js` wraps them:
 
 - `open(console)` returns `{ kind, files, cue, note }`. `kind` is `cue`, `image` or `exe`, with virtual
   files that are read at any offset (the worker feeds them to the core like picked files), or
@@ -140,12 +141,12 @@ picked file. The exports are in `unpack/wasm/surface.blood`; `unpack.js` wraps t
   likely disc files and checks them in `settle`, so a solid folder is normally decoded once.
 - `card(bytes)` returns the 128 KB PSX card inside an emulator's save file, or null.
 
-Worker messages besides `boot`: `{t:"probe", console, files}` answers `probed` (and, for GBA, the
+The worker messages for opening and changing games, besides `boot` (the rest are at the end of `worker.js`): `{t:"probe", console, files}` answers `probed` (and, for GBA, the
 file from the archive) and `{t:"card", data}` answers `card`; either may answer `failed`. A running
 game sends `progress` while it unpacks. `{t:"swap"}`, with the same disc fields as `boot`, answers
 `swapped`. `{t:"analog"}` presses the pads' Analog button. The worker sends `pads` when the game switches
 the sticks on or off, or wants a controller to shake. The page names a folder `unpack-…` in OPFS for each game
-(`scratch` in `boot`), holds a Web Lock of that name, and removes folders that no lock holds.
+from an archive (`scratch` in `boot`), holds a Web Lock of that name, and removes folders that no lock holds.
 
 ## Sound
 
@@ -161,8 +162,8 @@ The host takes after every video frame. Cap what waits at about one second.
 
 `core_save_size(card)` is 0 when there is no such card. `core_save_read` copies it all and returns the
 length. `core_save_changed(card)` is a counter that moves whenever the game writes the card. Loading a
-card with `core_load` need not move it. The host writes to IndexedDB only when it moves (at most four
-times a second), on pause, and on leaving the page.
+card with `core_load` may or may not move it. The host writes to IndexedDB only when it moves (at most four
+times a second for each card), on pause, and on leaving the page.
 
 ## Buttons
 
@@ -187,8 +188,8 @@ times a second), on pause, and on leaving the page.
 | 14 | Cross | |
 | 15 | Square | |
 
-`core_sticks` values are 0..255 with 128 at rest, x then y, right stick then left. Touch and keyboard
-leave them at 128. The PSX pads are DualShocks, which start without their sticks: `core_analog` is 1 once the
+`core_sticks` values are 0..255 with 128 at rest, x then y, right stick then left. Keys and
+touch buttons leave them at 128; the touch sticks move those of pad 0. The PSX pads are DualShocks, which start without their sticks: `core_analog` is 1 once the
 game has switched them on, or the player has with `core_analog_press`, which a game can lock. Until then, and
 always on GBA, the host turns the left stick into arrow presses.
 

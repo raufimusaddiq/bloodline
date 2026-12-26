@@ -431,7 +431,7 @@ async function checkDisc(files) {
     if (f.size > 8 * MIB || f.size < 2048 || (await f.slice(0, 8).text()) !== "PS-X EXE") throw new Error(f.name + " is not a PSX program.");
     return { media: "exe", files: [f], label: f.name, saveKeys: psxKeys };
   }
-  if (!["bin", "iso", "img"].includes(e)) throw new Error(f.name + " is not a PSX file. Use .cue with .bin, .chd, .pbp, .zip, .7z, .bin, .iso, .img or .exe.");
+  if (!["bin", "iso", "img"].includes(e)) throw new Error(f.name + " is not a PSX file. Use .chd, .pbp, .cue with .bin, .bin, .iso, .img, .ccd, .mds, .toc, .ecm, .m3u, .exe, .zip or .7z.");
   if (f.size < 2048) throw new Error(f.name + " is too small to be a disc.");
   if (f.size > 900 * MIB) throw new Error(f.name + " is too big for a PSX disc.");
   return { media: "image", files: [f], label: f.name, saveKeys: psxKeys };
@@ -1194,7 +1194,8 @@ async function freshen(failed) {
 setInterval(freshen, 60000);
 window.addEventListener("online", freshen);
 window.addEventListener("pageshow", e => { if (e.persisted) freshen(); });
-// A file window that closes without a choice says so, except in older browsers: there the next tap does.
+// No update may reload the page under an open file window. Older browsers don't say when it closes without a
+// choice: there the next tap ends the wait.
 for (const id of ["file", "savefile", "biosfile"]) {
   $(id).addEventListener("click", () => { picking = true; });
   for (const type of ["change", "cancel"]) $(id).addEventListener(type, () => { picking = false; });

@@ -1,36 +1,36 @@
 # PSX core: what was checked
 
 Emulator: this package, built to Wasm, with its own BIOS (`bios*.blood`). A BIOS the user loads (kind 3)
-replaces it. Our BIOS was written with OpenBIOS as a guide (MIT, `OPENBIOS-LICENSE`); its program is used nowhere, not even in the tests.
+replaces it. Ours was written with OpenBIOS as a guide (MIT, `OPENBIOS-LICENSE`), whose program is used nowhere,
+not even in the tests.
 
 ## 1. How the BIOS works
 `bios.blood` builds a ROM of short MIPS stubs. Each ends in a trap, an instruction no real program has, and
 `cpu.blood` answers it by running Blood code, only from our own ROM. The code is in `bios_lib` (strings,
 memory, printing), `bios_kernel` (events, threads, interrupts), `bios_files` (discs and files) and `bios_pads`
-(controllers and memory cards). Everything it remembers is in the console's own memory, at the addresses Sony's
+(controllers and memory cards). Everything a game can look at is in the console's own memory, at the addresses Sony's
 BIOS uses, because games look there. `intro.blood` draws the start screen.
 
 Different on purpose: discs and memory cards are read directly, not through the drive and the card port, so
 loading is quicker; a disc error is logged and the game goes on, where Sony's stops; the ways to replace a
-broken card sector or to use a multitap are missing. A disc command that a program starts by itself (A(78h) to
-A(81h)) ends later with its events, as on the console.
+broken card sector or to use a multitap are missing. The disc commands a program can start and wait for, A(78h),
+A(7Ch), A(7Eh) and A(81h), end later with their events, as on the console.
 
-The GBA has no ROM at all. `../gba/bios.blood` answers the BIOS calls. Its sound calls do nothing, and Stop
-works like Halt.
+The GBA has no ROM at all. `../gba/bios.blood` answers the BIOS calls. Of its sound calls only SoundBias and
+MidiKey2Freq do anything, which is enough for games that bring their own sound code. Stop works like Halt.
 
 ## 2. BIOS compared
-The tests (`bios*_tests.blood`) hold fixed results, as values and digests, that were first checked by making
-the same calls on OpenBIOS. Run on both, 71 of 72 small homebrew programs ended on the same picture (the last
-one is a moving scene), the 240p Test Suite's menus, patterns and reset matched, and the ps1-tests below gave
-the same results. Three commercial games were played on ours, saved to a memory card and loaded again; two of
-those saves were loaded on OpenBIOS too.
+The tests (`bios*_tests.blood`) hold fixed results, as values and digests. They were first checked by making the
+same calls on OpenBIOS, and so were 72 small homebrew programs: 71 ended on the same picture, and the last one is
+a moving scene. Commercial games were played on ours, saved to a memory card and loaded again.
 
 ## 3. ps1-tests (18 pass, 20 fail, 10 not judged)
 A pass means every reference TTY line appears in order and/or the picture is pixel-identical at 15 bits
 (whole VRAM, or the 320x240 screen where the reference has leftovers elsewhere). cdrom tests ran with a
 made-up disc. Lines with measured times count only when every digit is the same: in gpu/bandwidth and
-dma/chopping most of ours are within 1 to 5% of the console's. gpu/lines draws one line in a colour the program never sets. disc-swap waits for someone to open the lid; with a disc changed while it runs, it goes through
-to "Disc detected".
+dma/chopping most of ours are within 1 to 5% of the console's. gpu/lines draws one line in a
+colour the program never sets. disc-swap waits for someone to open the lid; with a disc changed while it runs, it
+goes through to "Disc detected".
 
 | Test | Result | Detail |
 | --- | --- | --- |
@@ -86,90 +86,47 @@ to "Disc detected".
 Notes: MDEC frame pictures from the DMA variants are within 1 of 31 (15-bit, 100% of channels) and within
 3 of 255 (24-bit, 99.6%) of hardware: IDCT rounding. The CPU-read 15-bit variant lacks its last 16-pixel
 column: it waits for more output after the final word. The movie tests stop on another animation frame.
-DMA costs the CPU almost no time, and chopping is ignored, which fails the chopping, chaining and bandwidth
-timing tests.
 
 ## 4. lemon-psx CPU, GTE and GPU programs
 The reference pictures use a brighter colour curve and fewer lines, so each was compared through a fitted
-per-channel curve. All CPU and GTE screens are 100% and read PASS. GPU polygon pictures differ at edges and
-dither pixels (the hardware-captured ps1-tests triangle matches exactly).
+per-channel curve. 38 of 57 match on every pixel, among them all CPU and GTE screens, which read PASS. The others
+differ at edges and dither pixels, while the ps1-tests triangle, captured on a console, matches exactly:
 
-    CPUTest/CPU/ADD/CPUADD                                           320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/ADDI/CPUADDI                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/ADDIU/CPUADDIU                                       320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/ADDU/CPUADDU                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/AND/CPUAND                                           320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/ANDI/CPUANDI                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/DIV/CPUDIV                                           320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/DIVU/CPUDIVU                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/LOADSTORE/LB/CPULB                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/LOADSTORE/LH/CPULH                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/LOADSTORE/LW/CPULW                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/LOADSTORE/SB/CPUSB                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/LOADSTORE/SH/CPUSH                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/LOADSTORE/SW/CPUSW                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/MULT/CPUMULT                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/MULTU/CPUMULTU                                       320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/NOR/CPUNOR                                           320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/OR/CPUOR                                             320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/ORI/CPUORI                                           320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SHIFT/SLL/CPUSLL                                     320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SHIFT/SLLV/CPUSLLV                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SHIFT/SRA/CPUSRA                                     320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SHIFT/SRAV/CPUSRAV                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SHIFT/SRL/CPUSRL                                     320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SHIFT/SRLV/CPUSRLV                                   320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SUB/CPUSUB                                           320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/SUBU/CPUSUBU                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/XOR/CPUXOR                                           320x240->320x224 at 0,0 100.00%
-    CPUTest/CPU/XORI/CPUXORI                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/GTE/AVSZ/GTEAVSZ                                         320x240->320x224 at 0,0 100.00%
-    CPUTest/GTE/NCLIP/GTENCLIP                                       320x240->320x224 at 0,0 100.00%
-    Demo/printgpu/PRINTGPU                                           336x272->320x264 at 8,4 42.22%
-    GPU/16BPP/MemoryTransfer/MemoryTransfer16BPP                     320x240->320x224 at 0,0 100.00%
-    GPU/16BPP/RenderLine/RenderLine16BPP                             320x240->320x224 at 0,0 98.64%
-    GPU/16BPP/RenderPolygon/RenderPolygon16BPP                       320x240->320x224 at 0,0 93.88% (curve not rising)
-    GPU/16BPP/RenderPolygonClip/RenderPolygonClip16BPP               320x240->320x224 at 0,0 96.69% (curve not rising)
-    GPU/16BPP/RenderPolygonDither/RenderPolygonDither16BPP           320x240->320x224 at 0,0 94.93%
-    GPU/16BPP/RenderRectangle/RenderRectangle16BPP                   320x240->320x224 at 0,0 100.00%
-    GPU/16BPP/RenderRectangleClip/RenderRectangleClip16BPP           320x240->320x224 at 0,0 99.68%
-    GPU/16BPP/RenderTexturePolygon/15BPP/RenderTexturePolygon15BPP   320x240->320x224 at 0,0 95.35% (curve not rising)
-    GPU/16BPP/RenderTexturePolygon/CLUT4BPP/RenderTexturePolygonCLUT4BPP 320x240->320x224 at 0,0 95.35% (curve not rising)
-    GPU/16BPP/RenderTexturePolygon/CLUT8BPP/RenderTexturePolygonCLUT8BPP 320x240->320x224 at 0,0 95.35% (curve not rising)
-    GPU/16BPP/RenderTexturePolygon/MASK15BPP/RenderTexturePolygonMASK15BPP 320x240->320x224 at 0,0 97.99%
-    GPU/16BPP/RenderTexturePolygonClip/15BPP/RenderTexturePolygonClip15BPP 320x240->320x224 at 0,0 97.48% (curve not rising)
-    GPU/16BPP/RenderTexturePolygonClip/CLUT4BPP/RenderTexturePolygonClipCLUT4BPP 320x240->320x224 at 0,0 97.48% (curve not rising)
-    GPU/16BPP/RenderTexturePolygonClip/CLUT8BPP/RenderTexturePolygonClipCLUT8BPP 320x240->320x224 at 0,0 97.48% (curve not rising)
-    GPU/16BPP/RenderTexturePolygonClip/MASK15BPP/RenderTexturePolygonClipMASK15BPP 320x240->320x224 at 0,0 97.59% (curve not rising)
-    GPU/16BPP/RenderTexturePolygonDither/RenderTexturePolygon15BPPDither 320x240->320x224 at 0,0 73.84%
-    GPU/16BPP/RenderTextureRectangle/15BPP/RenderTextureRectangle15BPP 320x240->320x224 at 0,0 98.33%
-    GPU/16BPP/RenderTextureRectangle/CLUT4BPP/RenderTextureRectangleCLUT4BPP 320x240->320x224 at 0,0 98.33%
-    GPU/16BPP/RenderTextureRectangle/CLUT8BPP/RenderTextureRectangleCLUT8BPP 320x240->320x224 at 0,0 98.33%
-    GPU/16BPP/RenderTextureRectangle/MASK15BPP/RenderTextureRectangleMASK15BPP 320x240->320x224 at 0,0 99.01%
-    GPU/16BPP/RenderTextureWindowRectangle/15BPP/RenderTextureWindowRectangle15BPP 320x240->320x224 at 0,0 100.00%
-    GPU/16BPP/RenderTextureWindowRectangle/CLUT4BPP/RenderTextureWindowRectangleCLUT4BPP 320x240->320x224 at 0,0 100.00%
-    GPU/16BPP/RenderTextureWindowRectangle/CLUT8BPP/RenderTextureWindowRectangleCLUT8BPP 320x240->320x224 at 0,0 100.00%
-    GPU/16BPP/RenderTextureWindowRectangle/MASK15BPP/RenderTextureWindowRectangleMASK15BPP 320x240->320x224 at 0,0 100.00%
-    GPU/24BPP/MemoryTransfer/MemoryTransfer24BPP                     320x240->320x224 at 0,0 100.00%
+| Program | Equal pixels |
+| --- | --- |
+| Demo/printgpu | 42.22% |
+| GPU/16BPP/RenderLine | 98.64% |
+| GPU/16BPP/RenderPolygon | 93.88% |
+| GPU/16BPP/RenderPolygonClip | 96.69% |
+| GPU/16BPP/RenderPolygonDither | 94.93% |
+| GPU/16BPP/RenderRectangleClip | 99.68% |
+| GPU/16BPP/RenderTexturePolygon/15BPP | 95.35% |
+| GPU/16BPP/RenderTexturePolygon/CLUT4BPP | 95.35% |
+| GPU/16BPP/RenderTexturePolygon/CLUT8BPP | 95.35% |
+| GPU/16BPP/RenderTexturePolygon/MASK15BPP | 97.99% |
+| GPU/16BPP/RenderTexturePolygonClip/15BPP | 97.48% |
+| GPU/16BPP/RenderTexturePolygonClip/CLUT4BPP | 97.48% |
+| GPU/16BPP/RenderTexturePolygonClip/CLUT8BPP | 97.48% |
+| GPU/16BPP/RenderTexturePolygonClip/MASK15BPP | 97.59% |
+| GPU/16BPP/RenderTexturePolygonDither | 73.84% |
+| GPU/16BPP/RenderTextureRectangle/15BPP | 98.33% |
+| GPU/16BPP/RenderTextureRectangle/CLUT4BPP | 98.33% |
+| GPU/16BPP/RenderTextureRectangle/CLUT8BPP | 98.33% |
+| GPU/16BPP/RenderTextureRectangle/MASK15BPP | 99.01% |
 
-## 4. Homebrew
-Tetrade (disc image): boots, menus, reaches a game, takes input, plays sound.
-240p Test Suite (disc image): boots to its menu. Individual test screens not exercised.
+## 5. Speed
+Frames per second in Node on a shared server that was busy with other work, so only a rough guide (a console makes
+about 60): Tetrade 206 to 218, 240p Test Suite menu 156 to 173, lemon Cube 317 to 335, gpu/benchmark 170 to 185,
+gpu/bandwidth 179 to 356, spu/stereo 269 to 314, mdec/movie 241 to 295.
 
-## 5. The real page (headless Chromium, ~/game/build.sh with STANDIN=gba)
-Tetrade (1440x900 and 390x844), 240p suite, lemon Cube (844x390): 59.2 to 59.4 fps, no new audio
-underruns, pause holds, reset restarts.
+## 6. Robustness
+About 2,900 fuzz cases (random I/O writes, random code, broken programs, BIOS, cards, cue sheets) found one
+fault, a time overflow in cue sheets, now fixed. The random BIOS calls and disc commands are part of `blood test`.
 
-## Speed in node on the server (frames per second; NTSC needs 59.94)
-Tetrade 188-200, 240p menu 212-214, Cube 353-363, gpu/benchmark 199-201,
-gpu/bandwidth 296-321, spu/stereo 299-322, mdec/movie 927-959. The 4x goal (240) is missed for several.
-Not measured on a phone.
-
-## Robustness
-About 2,900 fuzz cases (random I/O writes, random code, broken programs, BIOS, cards, cue sheets): one
-trap found (cue time overflow), fixed, none since. blood test 100/100, blood check ok.
-
-## Not checked or missing
-No commercial game tried. Memory cards not exercised by any game. No-allocation-while-running not measured
-on the joined core. Digital pad only. XA resampling is linear. No i-cache or DMA timing. No CLUT cache.
-Interlace field weaving not done.
+## 7. Missing or not checked
+- Instruction cache timing: programs can read and clear the cache, but code always runs at one speed.
+- Drive timing is approximate, and so are the test lines above that fail on time.
+- Interlaced pictures are shown whole, without the console's switching between odd and even lines.
+- XA sound is resampled in straight lines, not with the console's filter.
+- Multitaps, and moving a broken memory card sector.
+- Commercial games past their opening parts, and real discs of a game on several discs.

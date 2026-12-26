@@ -1,6 +1,6 @@
 namespace menu
 
-/// A distance field font handed in by the page; see the file format beside the fonts.
+/// A distance field font handed in by the page. `load` reads its header.
 pub struct Font {
     pub data: Vec<u8>
     pub ok: bool = false

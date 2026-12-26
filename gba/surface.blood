@@ -1,4 +1,4 @@
-/// The exports of web/INTERFACE.md. A real core copies this file and swaps the calls inside.
+/// The exports of web/INTERFACE.md.
 namespace gba
 
 @export("core_create")

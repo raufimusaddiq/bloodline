@@ -70,7 +70,6 @@ body.dragging #setup,body.dragging #home{outline:1px dashed var(--accent);outlin
 @media (max-width:640px),(max-height:500px){#credit svg{height:11px}}
 #credit:hover svg,#credit:focus-visible svg{filter:brightness(1.2)}
 #credit:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-#credit::after{content:"";position:absolute;inset:-9px 0}
 #credit{position:relative;align-self:center;flex:none;margin:4px 0}
 #credit::after{content:"";position:absolute;inset:-9px 0}
 

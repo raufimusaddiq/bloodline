@@ -1,5 +1,5 @@
-# The server needs a C library as new as the machine that built it. This stage has one, and stops the
-# build if it is still too old.
+# The server needs a C library as new as the machine that built it. This stage copies
+# Ubuntu's, and ldd stops the build if that one is too old.
 FROM ubuntu:26.04 AS libs
 COPY dist/server /app/server
 RUN ldd /app/server && mkdir -p /libs/lib64 /libs/lib/x86_64-linux-gnu \

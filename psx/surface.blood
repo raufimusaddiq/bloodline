@@ -1,4 +1,4 @@
-/// The exports of web/INTERFACE.md, and two more for tests.
+/// The exports of web/INTERFACE.md, and three more for tests and debugging.
 namespace psx
 
 @export("core_create")
