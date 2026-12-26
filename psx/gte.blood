@@ -69,12 +69,6 @@ priv fn gte_s16(x: u32) -> i32 {
 }
 
 @inline
-@overflow(wrap)
-priv fn gte_s8(x: u32) -> i32 {
-    (x.to_i32() << 24) >> 24
-}
-
-@inline
 priv fn gte_lo16(x: u32) -> i32 {
     gte_s16(x)
 }
@@ -298,11 +292,6 @@ priv fn gte_ir(g: Gte, i: u32) -> i32 {
 }
 
 @inline
-priv fn gte_mac(g: Gte, i: u32) -> i32 {
-    g.d[(25 + i).to_u64()].to_i32()
-}
-
-@inline
 @overflow(wrap)
 priv fn gte_matrix(g: Gte, kind: u32) -> GteMat {
     if kind == 3 {
@@ -433,12 +422,6 @@ priv fn gte_cmd_mvmva(mut g: Gte, sf: bool, lm: bool, mx: u32, vx: u32, tx: u32)
     }
     let tv = if tx == 3 { GteVec3 { x: 0, y: 0, z: 0 } } else { gte_trans(g, tx) }
     gte_mvmva_rows(mut g, m, v, tv, sf, lm)
-}
-
-@inline
-@overflow(wrap)
-priv fn gte_clz16(x: u32) -> u32 {
-    std.u32.leading_zeros(x) - 16
 }
 
 @inline(always)

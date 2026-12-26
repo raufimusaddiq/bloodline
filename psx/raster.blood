@@ -455,7 +455,7 @@ priv fn ras_quad(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert,
 }
 
 @overflow(wrap)
-priv fn ras_line(mut g: Gpu, ctx: RasCtx, xa: i32, ya: i32, ca: u32, xb: i32, yb: i32, cb: u32, gouraud: bool) -> () {
+priv fn ras_line(mut g: Gpu, ctx: RasCtx, xa: i32, ya: i32, ca: u32, xb: i32, yb: i32, cb: u32) -> () {
     if ras_too_big(xa, ya, xb, yb) { return }
     if g.hr.on {
         hires_line(mut g, ctx, xa, ya, ca, xb, yb, cb)

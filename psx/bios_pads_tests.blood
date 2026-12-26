@@ -360,13 +360,13 @@ test "bios pads card calls leave the expected card" {
     d.card(ours, 0)
 
     pads_t_fcb(mut ours, fcb, 0, 0x0001_0200)
-    assert d.gives(0x0FA3_91D4)
+    assert d.gives(0xE522_CF27)
     let co = card_open(mut ours, fcb, b"bu00:FILE1", 0x0001_0200)
     assert co == 0
     d.fcb(mut ours, fcb)
     d.card(ours, 0)
 
-    assert d.gives(0x7CD7_2444)
+    assert d.gives(0xBFAE_B843)
     pads_t_fill(mut ours, src, 0x2000, 1)
     bios_w32(mut ours, fcb, 2)
     let wo = card_write(mut ours, fcb, src, 0x2000)
@@ -375,7 +375,7 @@ test "bios pads card calls leave the expected card" {
     d.card(ours, 0)
 
     pads_t_fcb(mut ours, fcb, 0, 1)
-    assert d.gives(0x7F88_4F2C)
+    assert d.gives(0x3C83_884F)
     let ro = card_open(mut ours, fcb, b"bu00:FILE1", 1)
     assert ro == 0
     d.fcb(mut ours, fcb)
@@ -391,7 +391,7 @@ test "bios pads card calls leave the expected card" {
 
     pads_t_fcb(mut ours, fcb, 0, 0)
     bios_test_fill(mut ours, ent, 0, 0x28)
-    assert d.gives(0xBD9B_C9BE)
+    assert d.gives(0xEF8D_C30D)
     let eo = card_first(mut ours, fcb, b"bu00:*", ent)
     assert (eo != 0)
     assert eo != 0
@@ -471,7 +471,7 @@ test "bios pads card calls leave the expected card" {
     let o1 = card_open(mut ours, fcb, b"bu00:FILE3", 1)
     assert o1 == 1
     assert bios_r32(mut ours, fcb + 0x18) == 2
-    assert d.gives(0x8AA1_8183)
+    assert d.gives(0x963E_9C8B)
 }
 
 @overflow(wrap)

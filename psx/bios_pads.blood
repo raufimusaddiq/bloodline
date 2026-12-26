@@ -79,10 +79,6 @@ priv const pads_NO_CLIP: u32 = 0x23D8
 priv fn pads_r(mut m: Machine, off: u32) -> u32 { bios_r32(mut m, pads_BASE + off) }
 @overflow(wrap)
 priv fn pads_w(mut m: Machine, off: u32, v: u32) { bios_w32(mut m, pads_BASE + off, v) }
-@overflow(wrap)
-priv fn pads_r8(mut m: Machine, off: u32) -> u32 { bios_r8(mut m, pads_BASE + off) }
-@overflow(wrap)
-priv fn pads_w8(mut m: Machine, off: u32, v: u32) { bios_w8(mut m, pads_BASE + off, v) }
 
 @overflow(wrap)
 priv fn pads_arr(off: u32, idx: u32) -> u32 { off + idx * 4 }

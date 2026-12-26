@@ -161,9 +161,19 @@ test "a message returns to where it came from" {
     let s = State.new()
     resize(mut s, 390.0, 844.0, 1.0)
     show(mut s, PS1)
-    let words: [u8] = b"That file is not a PS1 game."
+    key(mut s, K_DOWN)
+    let chosen = s.focus
+    assert chosen > 0
+    let words: [u8] = b"That file is not a PSX game."
     set_text(mut s, 0, words)
     show(mut s, MESSAGE)
+    key(mut s, K_BACK)
+    assert s.at == PS1 && s.focus == chosen
+    // A message over the saves leaves the way out of them alone.
+    show(mut s, SAVES)
+    show(mut s, MESSAGE)
+    key(mut s, K_BACK)
+    assert s.at == SAVES
     key(mut s, K_BACK)
     assert s.at == PS1
 }

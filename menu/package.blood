@@ -1,6 +1,6 @@
 Package {
     name: "menu"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["create", "resize", "safe_area", "show", "flags", "text", "font", "pointer", "key", "focus", "tick", "width", "height", "css_scale", "max_pixels", "read_pixels", "item_count", "item", "item_label", "activate", "take_action", "screen", "read_sound", "max_sound_frames", "card"] }
+    ffi: Ffi { symbols: ["create", "resize", "safe_area", "show", "flags", "text", "font", "pointer", "key", "focus", "tick", "width", "height", "css_scale", "read_pixels", "item_count", "item", "item_label", "activate", "take_action", "screen", "read_sound", "card"] }
     toolchain: "0.0.23"
 }

@@ -23,7 +23,7 @@ let inFlight = 0;
 let gl = null, glCanvas = null, room = null, dim = false, peek = 0;
 // Milliseconds since the last report: the console, handing its work to the GPU, showing; and ticks spent waiting.
 const spent = { run: 0, gpu: 0, show: 0, waits: 0 };
-const stats = { frames: 0, drawn: 0, dropped: 0, sectors: 0, at: 0 };
+const stats = { frames: 0, at: 0 };
 const reader = new FileReaderSync();
 
 const bytes = (ptr, n) => new Uint8Array(x.memory.buffer, ptr, n);
@@ -328,7 +328,6 @@ function supplyDisc() {
   }
   if (waiting) { waiting = false; postMessage({ t: "wait", text: "" }); }
   if (!give(data, (p, n) => x.core_disc_supply(h, lba, p, n))) throw new Error(lastError() || "The disc file is shorter than the .cue says.");
-  stats.sectors++;
   return true;
 }
 
@@ -418,6 +417,8 @@ function sharpen(scale, lost) {
       gl = self.makeGl(glCanvas, x, h, { scale, onlost: () => { try { sharpen(1, true); } catch (e) { fail(e); } } });
     } catch (e) { x.core_gpu_mode(h, 0); }
     if (gl && gl.scale < 2) { gl.stop(); gl = null; }
+    // It may be lost without having said so yet.
+    if (!gl) glCanvas = null;
   }
   dim = false; peek = 0;
   postMessage({ t: "sharp", scale: gl ? gl.scale : 1, asked: scale, lost: !!lost });
@@ -425,7 +426,7 @@ function sharpen(scale, lost) {
 }
 
 function present() {
-  if (inFlight > 1) { stats.dropped++; return; }
+  if (inFlight > 1) return;
   if (gl) {
     const at = performance.now();
     gl.run(true, room);
@@ -433,7 +434,7 @@ function present() {
     if (gl.lost) return sharpen(1, true);
     const image = glCanvas.transferToImageBitmap();
     spent.show += performance.now() - at;
-    inFlight++; stats.drawn++;
+    inFlight++;
     postMessage({ t: "frame", w: image.width, h: image.height, image }, [image]);
     return;
   }
@@ -443,7 +444,7 @@ function present() {
   let buf = spare.pop();
   if (!buf || buf.byteLength !== w * hgt * 4) buf = new ArrayBuffer(w * hgt * 4);
   new Uint8Array(buf).set(bytes(pxPtr, w * hgt * 4));
-  inFlight++; stats.drawn++;
+  inFlight++;
   postMessage({ t: "frame", w, h: hgt, buf }, [buf]);
 }
 
@@ -488,7 +489,6 @@ function tick(m) {
   spent.run += performance.now() - began;
   if (ran) {
     present();
-    if (ran > 1) stats.dropped += ran - 1;
     if (!disc || loud || !black()) dark = hurried = 0;
     else if (++dark > DARK) hurry(now, heard);
     if (gl) gl.mark();
@@ -496,7 +496,7 @@ function tick(m) {
   saves(now, false);
   if (now - stats.at > 250) {
     stats.at = now;
-    postMessage({ t: "stats", at: now, rate: x.core_frame_rate(h), frames: stats.frames, drawn: stats.drawn, dropped: stats.dropped, sectors: stats.sectors,
+    postMessage({ t: "stats", at: now, rate: x.core_frame_rate(h), frames: stats.frames,
       fill: heard ? fill : -1, underruns: report ? report.underruns : 0, rate,
       loading: hurried > 0 || waiting || !!copying, spent: { ...spent, late: gl ? gl.late : 0 } });
     spent.run = spent.gpu = spent.show = spent.waits = 0;

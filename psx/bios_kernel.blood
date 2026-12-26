@@ -733,10 +733,6 @@ pub fn kernel_init(mut m: Machine, events: u32, threads: u32) {
     let _ = kern_setup(mut m, events, threads)
 }
 
-pub fn kernel_alloc(mut m: Machine, size: u32) -> u32 {
-    kern_heap_malloc(mut m, size)
-}
-
 pub fn kernel_set_stack(mut m: Machine, v: u32) {
     bios_w32(mut m, kern_CONFIG + 8, v)
 }

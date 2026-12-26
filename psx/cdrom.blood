@@ -408,17 +408,6 @@ priv fn cd_flush_pending(mut c: Cdrom) {
 }
 
 @overflow(wrap)
-priv fn cd_copy_ring_to(mut dst: [u8], c: Cdrom, slot: u64) {
-    let base = slot * cd_SECTOR.to_u64()
-    let n = if dst.len() < cd_SECTOR.to_u64() { dst.len() } else { cd_SECTOR.to_u64() }
-    let i: u64 = 0
-    while i < n {
-        dst[i] = c.ring_data[base + i]
-        i += 1
-    }
-}
-
-@overflow(wrap)
 priv fn cd_need_lba(c: Cdrom) -> i32 {
     if !c.has_disc { return -1 }
     let start: i32 = -1
@@ -589,7 +578,6 @@ priv fn cd_reset_state(mut c: Cdrom) {
         r += 1
     }
 }
-
 
 priv fn cd_clamp16(v: i32) -> i32 {
     if v > 32767 { 32767 } else if v < -32768 { -32768 } else { v }
@@ -836,7 +824,6 @@ pub fn cd_audio(mut c: Cdrom) -> u32 {
     ((ol & 0xffff).to_u32()) | (((orr & 0xffff).to_u32()) << 16)
 }
 
-
 @overflow(wrap)
 priv fn cd_start_data_request(mut c: Cdrom) {
     let sz: u32 = if (c.mode & 0x20) != 0 { 2340 } else { 2048 }
@@ -999,7 +986,6 @@ pub fn cd_dma_word(mut c: Cdrom) -> u32 {
     let b3 = cd_read8(mut c, 2).to_u32()
     b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
-
 
 @overflow(wrap)
 priv fn cd_seek_cycles(c: Cdrom, target: i32) -> i64 {
@@ -1308,7 +1294,6 @@ pub fn cd_tick(mut c: Cdrom, cycles: i32) -> bool {
     cd_irq_line(c)
 }
 
-
 @overflow(wrap)
 priv fn cd_exec_command(mut c: Cdrom) {
     let cmd = c.cmd
@@ -1459,7 +1444,11 @@ priv fn cd_exec_command(mut c: Cdrom) {
             c.status |= 0x42
             c.op_kind = 3
             c.op_arg = start
-            c.op_at = at + cd_seek_cycles(c, start)
+            // At 2x the first sector in ps1-tests cdrom/timing takes about four sector
+            // periods after the ACK. Allow three for the seek and one for the read.
+            let seek = cd_seek_cycles(c, start)
+            if (c.mode & 0x80) != 0 { seek = std.num.max(seek, 3 * cd_CYC_SECTOR_2) }
+            c.op_at = at + seek
             c.cur_lba = start
             cd_q_push1(mut c, 3, at, cd_stat(c))
         } else {
@@ -1977,7 +1966,6 @@ priv fn cd_exec_command(mut c: Cdrom) {
     let es = cd_stat(c) | 1
     cd_q_push2(mut c, 5, at, es, 0x40)
 }
-
 
 /// Cycles until the drive next has something to do, at least 1.
 pub fn cd_until(c: Cdrom) -> i64 {

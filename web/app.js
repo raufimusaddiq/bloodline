@@ -36,6 +36,18 @@ const dbReady = new Promise(done => {
     req.onerror = () => done();
   } catch (e) { done(); }
 });
+// One tab at a time keeps a save: every PSX game shares the same two cards, and the last writer would win.
+async function holdSaves(s) {
+  if (!navigator.locks) return true;
+  const held = await Promise.all(s.game.saveKeys.map(key => new Promise(done => {
+    navigator.locks.request("save:" + key, { ifAvailable: true }, lock => {
+      done(!!lock);
+      return lock && new Promise(free => s.locks.push(free));
+    }).catch(() => done(true));
+  })));
+  return held.every(Boolean);
+}
+const freeSaves = s => { for (const free of s.locks.splice(0)) free(); };
 function dbDo(mode, run) {
   return dbReady.then(() => new Promise((ok, no) => {
     if (!db) return no(new Error("no storage"));
@@ -87,6 +99,8 @@ function sync() {
   else if (message) name = "message";
   else if (saving) name = "saves";
   else name = s ? "pause" : document.body.dataset.screen === "home" ? "home" : kind;
+  // The menu lies over the game's own buttons.
+  $("bar").inert = $("pads").inert = !!name;
   ui.show(name, {
     game: picked ? picked.label : "",
     message,
@@ -242,6 +256,7 @@ function waitForKey(name, button, el) {
   waiting = { name, button, el };
   el.classList.add("wait");
   el.textContent = "Press a key";
+  el.setAttribute("aria-label", titleOf(button) + ": press a key");
 }
 window.addEventListener("keydown", e => {
   if (!waiting) return;
@@ -249,7 +264,7 @@ window.addEventListener("keydown", e => {
   if (e.repeat) return;
   if (e.code === "Escape") return stopWaiting();
   // These belong to the browser or the system.
-  if (!e.code || e.ctrlKey && !/^Control/.test(e.code) || e.metaKey || /^(Meta|OS|F\d|CapsLock|ContextMenu|Unidentified)/.test(e.code)) return;
+  if (!e.code || e.ctrlKey || e.altKey || e.metaKey || /^(Control|Alt|Meta|OS|F\d|CapsLock|ContextMenu|Unidentified)/.test(e.code)) return;
   const { name, button, el } = waiting;
   bind(name, button, e.code);
   swallow = e.code;
@@ -311,11 +326,8 @@ function openHelp() {
 
 /* ---------- opening files ---------- */
 // Consoles this build cannot play yet.
-const notYet = () => document.body.dataset.soon.split(" ").includes(kind);
-const sayNotYet = () => say(CONSOLES[kind].name + " is not ready yet. It is still being built.", $("msg"));
 
 async function choose(list) {
-  if (notYet()) return sayNotYet();
   const files = Array.from(list);
   if (!files.length) return;
   if (session) return changeDisc(files);
@@ -499,7 +511,7 @@ async function exportSave(card, quiet) {
 
 async function importSave(file) {
   say("");
-  const card = importing, key = saveKeys()[card];
+  const card = importing, key = saveKeys()[card], here = { game: { saveKeys: [key] }, locks: [] };
   const sizes = kind === "psx" ? [131072] : [512, 8192, 32768, 65536, 131072];
   const wrong = kind === "psx" ? "A memory card file is exactly 128 KB." : file.name + " is not a GBA save.";
   // Some emulators put a header before the card: DexDrive .gme, VGS, PSP .vmp.
@@ -511,6 +523,7 @@ async function importSave(file) {
     catch (e) { return say(e.message); }
     if (!data) return say(wrong);
   }
+  if (session ? !session.keeps : !await holdSaves(here)) return say("Another tab is using these saves. Close its game first.");
   if (session) {
     const s = session;
     await flush(s);
@@ -521,6 +534,7 @@ async function importSave(file) {
     s.dirty.delete(card);
   }
   try { await put(key, data); } catch (e) { return say("This browser would not keep the save."); }
+  finally { freeSaves(here); }
   say(saveLabel(card) + " imported." + (session ? " The game restarted." : ""));
 }
 
@@ -649,7 +663,7 @@ async function play() {
   if (!picked || session) return;
   unlockAudio();
   const game = picked;
-  const s = session = { kind, game, worker: null, ready: false, paused: false, dirty: new Map(), flushes: new Map(), stats: null, raf: 0, pending: 0, sharp: 1, analog: [false, false], rumble: [0, 0], shaken: 0 };
+  const s = session = { kind, game, worker: null, ready: false, paused: false, dirty: new Map(), keeps: true, locks: [], flushes: new Map(), raf: 0, pending: 0, sharp: 1, analog: [false, false], rumble: [0, 0], shaken: 0 };
   say("", $("menu-msg"));
   $("loading").hidden = false;
   $("loading").textContent = "Loading";
@@ -667,13 +681,16 @@ async function play() {
   screen.focus({ preventScroll: true });
 
   const bios = kind === "psx" ? await get("bios") : null;
+  s.keeps = await holdSaves(s);
+  if (session !== s) return freeSaves(s);
   const saves = [];
   for (const key of game.saveKeys) saves.push((await get(key)) || null);
   const channel = new MessageChannel();
   const sounded = await connectAudio(channel.port1);
   if (session !== s) return;
   if (!sounded) toast("Sound is not available here.");
-  if (!db) toast("Saves will not be kept in this browser.");
+  // Said once the game runs: the messages of an unpacking disc would wipe it away.
+  s.warn = !db ? "Saves will not be kept in this browser." : !s.keeps ? "Another tab is using these saves. What you save here will not be kept." : "";
   try { s.worker = new Worker(new URL("worker.js", base)); }
   catch (e) { return fatal("Could not start the emulator."); }
   s.worker.onmessage = e => fromWorker(s, e.data);
@@ -700,7 +717,7 @@ function fromWorker(s, m) {
   } else if (m.t === "ready") {
     s.ready = true;
     $("loading").hidden = true;
-    const note = [s.game.note, m.note].filter(Boolean).join(" ");
+    const note = [s.game.note, m.note, s.warn].filter(Boolean).join(" ");
     if (note) toast(note);
     else if (s.progressed) toast("");
     if (s.paused || document.hidden) s.worker.postMessage({ t: "pause" });
@@ -709,7 +726,7 @@ function fromWorker(s, m) {
     s.raf = requestAnimationFrame(loop);
   } else if (m.t === "save") {
     const key = s.game.saveKeys[m.card];
-    if (!key) return;
+    if (!key || !s.keeps) return;
     s.dirty.set(m.card, m.data);
     put(key, m.data).catch(() => toast("The save could not be kept."));
   } else if (m.t === "flushed") {
@@ -739,7 +756,6 @@ function fromWorker(s, m) {
     $("loading").textContent = m.text;
     toast(m.text);
   } else if (m.t === "stats") {
-    s.stats = m;
     showSpeed(m);
     watchSound();
   } else if (m.t === "fatal") {
@@ -768,6 +784,7 @@ async function stop() {
   session = null;
   stayAwake(false);
   if (s.worker) s.worker.terminate();
+  freeSaves(s);
   dropScratch(s);
   if (node) node.port.postMessage({});
   if ($("menu").open) $("menu").close();
@@ -817,7 +834,7 @@ function pause() {
 }
 function resume() {
   const s = session;
-  if (!s) return;
+  if (!s || !s.ready) return;
   unlockAudio();
   s.paused = false;
   saving = false; message = "";
@@ -825,7 +842,7 @@ function resume() {
   stayAwake(true);
   if ($("menu").open) $("menu").close();
   sync();
-  if (s.ready) s.worker.postMessage({ t: "resume" });
+  s.worker.postMessage({ t: "resume" });
   $("screen").focus({ preventScroll: true });
 }
 
@@ -1355,7 +1372,6 @@ window.addEventListener("keydown", () => { if (!keyed) { keyed = true; sync(); }
 for (const b of all(".choice")) b.addEventListener("click", () => openConsole(b.dataset.console));
 $("back").addEventListener("click", goHome);
 $("open").addEventListener("click", () => {
-  if (notYet()) return sayNotYet();
   $("file").value = ""; $("file").click(); });
 $("file").addEventListener("change", e => whileOpening(choose(e.target.files)));
 $("savefile").addEventListener("change", e => { if (e.target.files[0]) whileOpening(importSave(e.target.files[0])); });
@@ -1439,8 +1455,6 @@ window.addEventListener("touchstart", e => {
 }, { passive: true });
 
 sweepScratch();
-// For tests: how the running game is doing.
-window.gameStats = () => session && session.stats;
 if (updated && updated.to === version && updated.screen !== "home" && CONSOLES[updated.kind]) openConsole(updated.kind);
 else show("home");
 if (updated && updated.to === version) toast("Bloodline was updated." + (updated.failed ? " Open your game again." : ""));

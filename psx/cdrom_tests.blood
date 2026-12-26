@@ -349,6 +349,32 @@ test "cd read sectors dma getlocl and sequential reads" {
     assert w2 == expect2
 }
 
+test "cd double speed takes longer to get the first sector than to stream the next" {
+    // ps1-tests cdrom/timing: Setloc 00:02:16, ReadN, then time INT3 to INT1.
+    let c = Cdrom.new()
+    cd_insert(mut c, move cd_t_disc_data(128))
+    cd_t_cmd1(mut c, 0x0e, 0x80)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    assert !cd_tick(mut c, 1000000)
+    cd_t_cmd3(mut c, 0x02, 0x00, 0x02, 0x16)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x06)
+    assert cd_t_go(mut c, 3, 200000, false)
+    cd_t_clear(mut c)
+    let ack = c.now
+    cd_t_service_data(mut c)
+    assert cd_t_go(mut c, 1, 1025000, false)
+    let first = c.now
+    assert first - ack >= 553000
+    assert c.latest_lba == 166
+    cd_t_clear(mut c)
+    assert cd_t_go(mut c, 1, 227000, false)
+    assert c.now - first >= 225000
+    assert c.latest_lba == 167
+}
+
 test "cd late sector keeps waiting and resumes when supplied" {
     let c = Cdrom.new()
     cd_insert(mut c, move cd_t_disc_data(64))

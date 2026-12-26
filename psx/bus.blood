@@ -7,7 +7,6 @@ pub const BUS_BIOS_WORDS: u64 = 131_072
 pub const BUS_IO_WORDS: u64 = 1024
 pub const BUS_TTY_CAP: u64 = 65_536
 
-pub const BUS_FAULT_NONE: u32 = 0
 pub const BUS_FAULT_ADEL: u32 = 4
 pub const BUS_FAULT_ADES: u32 = 5
 pub const BUS_FAULT_IBE: u32 = 6

@@ -194,8 +194,6 @@ pub fn cart_reset(mut c: Cart) {
 
 pub fn cart_changed(c: Cart) -> u64 { c.changed }
 
-pub fn cart_clear_changed(mut c: Cart) { c.changed = 0 }
-
 pub fn cart_save(c: Cart) -> [u8] {
     c.data.view_of()[0..c.save_len.to_u64()]
 }
@@ -270,6 +268,8 @@ priv fn cart_flash_write(mut c: Cart, off_in: u32, val: u8) {
     }
     if c.f_state == 0 {
         if off == 0x5555 && val == 0xAA { c.f_state = 1 }
+        // One lone F0 leaves the chip's name too, on the makes that games were built for.
+        else if val == 0xF0 { c.f_id = false }
     } else if c.f_state == 1 {
         if off == 0x2AAA && val == 0x55 { c.f_state = 2 }
         else if off == 0x5555 && val == 0xAA { c.f_state = 1 }

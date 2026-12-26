@@ -101,13 +101,11 @@ self.makeGl = function (canvas, x, h, opts) {
   gl.disable(gl.DITHER);
   gl.activeTexture(gl.TEXTURE5);
 
-  const stats = { uploads: 0, copies: 0, batches: 0, targets: 0, resolves: 0, bytes: 0, shows: 0 };
   let bound = false, lost = false, gone = false, off = false;
-  // Changing the target is what costs on a tiled GPU, so it is only done when needed, and counted.
+  // Changing the target is what costs on a tiled GPU, so it is only done when needed.
   function draw(f, w, hgt) {
     if (bound === f) return;
     bound = f;
-    stats.targets++;
     gl.bindFramebuffer(gl.FRAMEBUFFER, f);
     gl.viewport(0, 0, w, hgt);
   }
@@ -115,8 +113,6 @@ self.makeGl = function (canvas, x, h, opts) {
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, left, y, w, hgt, gl.RED_INTEGER, gl.UNSIGNED_SHORT, pixels);
     gl.activeTexture(gl.TEXTURE5);
-    stats.bytes += w * hgt * 2;
-    stats.uploads++;
   }
 
   function batch(words, at, kind, count) {
@@ -125,8 +121,6 @@ self.makeGl = function (canvas, x, h, opts) {
     gl.bindVertexArray(prims.array);
     gl.bindBuffer(gl.ARRAY_BUFFER, prims.data);
     gl.bufferData(gl.ARRAY_BUFFER, words, gl.STREAM_DRAW, at, count * WORDS);
-    stats.bytes += count * WORDS * 4;
-    stats.batches++;
     // Source + destination * source alpha covers opaque, average, add and add a quarter at once.
     gl.enable(gl.BLEND);
     if (!kind) {
@@ -169,8 +163,6 @@ self.makeGl = function (canvas, x, h, opts) {
         gl.bindBuffer(gl.ARRAY_BUFFER, rects.data);
         gl.bufferData(gl.ARRAY_BUFFER, words, gl.STREAM_DRAW, i, count * 4);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
-        stats.resolves++;
-        stats.bytes += count * 16;
         i += count * 4;
       } else if (op === 4) {
         const row = words[i], count = words[i + 1], rows = words[i + 2];
@@ -182,7 +174,6 @@ self.makeGl = function (canvas, x, h, opts) {
         i += 5;
         draw(paletteTarget, 256, 1024);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, nativeTarget);
-        stats.copies++;
         gl.blitFramebuffer(sx, sy, sx + count, sy + 1, dx, row, dx + count, row + 1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       } else if (op === 6) {
         const [dx, dy, w, hgt, flags] = words.subarray(i, i + 5);
@@ -199,7 +190,6 @@ self.makeGl = function (canvas, x, h, opts) {
         gl.uniform4i(areaAt, dx, dy, ch, flags);
         gl.uniform2f(sizeAt, w * scale / cw, hgt * scale / ch);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
-        stats.shows++;
       } else throw new Error("Unknown command from the core: " + op);
     }
   }
@@ -275,7 +265,6 @@ self.makeGl = function (canvas, x, h, opts) {
 
   return {
     scale,
-    stats,
     // The console has its display off, as of the last picture shown.
     get off() { return off; },
     get lost() { return lost || gl.isContextLost(); },

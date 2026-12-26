@@ -1,15 +1,13 @@
 # Core interface
 
 `psx.wasm` and `gba.wasm` export the same functions, apart from the few marked below and PSX's
-`core_debug_*`, which only tests use. The host is
-`worker.js`. The real cores are `psx/surface.blood` and `gba/surface.blood`; `standin/surface.blood` is a
-fake one for testing the page.
+`core_debug_*`, which the page never calls: they are for measuring a core from outside. The host is
+`worker.js`. The cores are `psx/surface.blood` and `gba/surface.blood`.
 
 ## Building a core
 
 - Package name and namespace: `psx` or `gba`, in the folder of that name.
-- The exports live in `<package>/surface.blood`. `build.sh` uses the stand-in when that file is missing,
-  or when `STANDIN` names the console.
+- The exports live in `<package>/surface.blood`.
 - `package.blood` needs `ffi: Ffi { symbols: ["core_*"] }`.
 - Build, from inside the folder: `blood build psx --release --opt 3 --target wasm32-unknown-unknown --emit cdylib -o ../dist/psx.wasm`.
 - The module must instantiate with **no imports** (the host passes `{}`).
@@ -69,8 +67,11 @@ core_gpu_want(handle: u64, what: u32)
 core_gpu_wanted(handle: u64, mut out: [u32]) -> u32
 core_gpu_supply(handle: u64, data: [u16]) -> u32
 
-// PSX tests only
+// PSX only, for measuring
 core_debug_gpu(handle: u64, port: u32, words: [u32])
+core_debug_tty(handle: u64, mut out: [u8]) -> u32
+core_debug_vram(handle: u64, mut out: [u8]) -> u32
+core_debug_cpu(handle: u64, mut out: [u8]) -> u32
 ```
 
 ## Order of calls
@@ -163,7 +164,7 @@ cannot hold the larger target.
 | `core_run_frame` returned 3 | `gl.read()`, then `core_run_frame` again. False means the GPU is lost. |
 | A picture is to be seen | `gl.run(true)` in place of `core_picture`. The canvas becomes the picture's size times the scale, or smaller with `gl.run(true, [w, h])`, the dots there is room for. |
 | A tick that ran frames is over | `gl.mark()`. While `gl.behind()`, run no more frames: the GPU is a few ticks late. |
-| `core_picture` is needed (share pictures) | `gl.picture()` first. The result is at the console's own size. |
+| `core_picture` is needed (to look for a black screen) | `gl.picture()` first. The result is at the console's own size. |
 | The player goes back to Original | `gl.stop()`: VRAM comes back and the software rasteriser takes over |
 | Another scale | `gl.stop()`, then `makeGl` again |
 | `onlost`, `gl.lost` after a run, or `gl.read()` false | `gl.stop()`. Only uploads are left in VRAM; the game draws the rest again. |

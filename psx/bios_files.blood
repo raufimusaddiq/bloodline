@@ -897,7 +897,7 @@ priv fn files_tty_action(mut m: Machine, fcb: u32, action: u32) -> u32 {
 }
 
 @overflow(wrap)
-priv fn files_tty_ioctl(mut m: Machine, fcb: u32, cmd: u32, arg: u32) -> u32 {
+priv fn files_tty_ioctl(mut m: Machine, fcb: u32, cmd: u32) -> u32 {
     if cmd == 0x6602 || cmd == 0x7401 || cmd == 0x7402 {
         return 0
     }
@@ -2238,13 +2238,13 @@ priv fn files_load_run(mut m: Machine, path: u32, header: u32, load_body: u32, s
         let fsz = files_st_get(mut m, state, 7)
         files_st_set(mut m, state, 8, ta)
         files_st_set(mut m, state, 9, ts)
-        if ts == 0 || ts.to_i32() < 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
+        if ts.to_i32() <= 0 || fsz <= 2048 {
             files_st_set(mut m, state, 1, 1)
             files_st_set(mut m, state, 0, 0)
             return .Done
         }
         files_st_set(mut m, state, 10, 0)
-        files_st_set(mut m, state, 11, ts >> 11)
+        files_st_set(mut m, state, 11, (ts + 0x7FF) >> 11)
         files_st_set(mut m, state, 2, 5)
     }
     if files_st_get(mut m, state, 2) == 5 {
@@ -2577,10 +2577,10 @@ BOOTSTRAP LOADER
         let ts = bios_r32(mut m, files_F_BOOT_HDR + 0x0C)
         let fsz = bios_r32(mut m, files_F_BOOT + files_B_BOOT_SIZE)
         bios_w32(mut m, files_F_BOOT + files_B_BODY_I, 0)
-        if ts == 0 || ts.to_i32() < 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
+        if ts.to_i32() <= 0 || fsz <= 2048 {
             bios_w32(mut m, files_F_BOOT + files_B_BODY_COUNT, 0)
         } else {
-            bios_w32(mut m, files_F_BOOT + files_B_BODY_COUNT, ts >> 11)
+            bios_w32(mut m, files_F_BOOT + files_B_BODY_COUNT, (ts + 0x7FF) >> 11)
         }
         bios_w32(mut m, files_F_BOOT + files_B_PHASE, 7)
     }
@@ -2604,7 +2604,8 @@ BOOTSTRAP LOADER
         let bs = bios_r32(mut m, files_F_BOOT_HDR + 0x1C)
         if bs != 0 {
             let ba = bios_r32(mut m, files_F_BOOT_HDR + 0x18)
-            let t0 = bs
+            // More than the memory holds comes from a damaged file.
+            let t0 = if bs.to_i32() > 0x20_0000 { 0x20_0000u32 } else { bs }
             let t1 = ba
             while true {
                 t0 = t0 + 0xFFFF_FFFC
@@ -3359,7 +3360,7 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
                 let kind = files_kind(mut m, dcb)
                 if m.cpu.r[17] == 0 {
                     if kind == 1 {
-                        let r = files_tty_ioctl(mut m, fcb, cmd, arg)
+                        let r = files_tty_ioctl(mut m, fcb, cmd)
                         if r.to_i32() < 0 {
                             files_set_psxerrno(mut m, bios_r32(mut m, fcb + 0x18))
                             return bios_finish(mut m, 0)
@@ -3628,7 +3629,7 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
             0x05A | 0x05B | 0x061 => bios_ret(mut m, 0),
             0x05C => bios_ret(mut m, files_tty_open(mut m, bios_arg(mut m, 0))),
             0x05D => bios_ret(mut m, files_tty_action(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))),
-            0x05E => bios_ret(mut m, files_tty_ioctl(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))),
+            0x05E => bios_ret(mut m, files_tty_ioctl(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1))),
             0x05F => files_dev_open_cd_plain(mut m),
             0x060 => files_dev_read_cd_plain(mut m),
             0x062 => files_dev_first_cd_plain(mut m),
@@ -4111,7 +4112,6 @@ priv fn files_cd_api_trap(mut m: Machine, slot: u32) -> BiosStep {
     }
     .Other
 }
-
 
 // LoadExec state lives in this driver frame's locals:
 // local 0 stackbase, 1 stackoffset, 2 savedStart, 3 savedSize, 4 phase.

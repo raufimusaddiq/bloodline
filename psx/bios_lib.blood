@@ -147,7 +147,7 @@ priv fn lib_cmp_str(mut m: Machine, s1: u32, s2: u32, max: i32) -> u32 {
 }
 
 @overflow(wrap)
-pub fn lib_todigit(mut m: Machine, c: u32) -> u32 {
+pub fn lib_todigit(c: u32) -> u32 {
     let x = c & 0xFF
     if x >= 48 && x <= 57 { return x - 48 }
     if x >= 97 && x <= 122 { return x - 97 + 10 }
@@ -676,7 +676,7 @@ pub fn lib_atob(mut m: Machine, src: u32, dst: u32) -> u32 {
 // ---- user heap (same block layout and quirks as the retail kernel) ----
 
 @overflow(wrap)
-priv fn lib_next_block(m: Machine, block: u32, header: u32) -> u32 {
+priv fn lib_next_block(block: u32, header: u32) -> u32 {
     let next = block + 4 + (header & 0xFFFF_FFFC)
     let address = next & 0x1FFF_FFFF
     let in_memory = address < lib_RAM_WINDOW || (address >= 0x1F80_0000 && address < 0x1F80_0400)
@@ -726,7 +726,7 @@ pub fn lib_malloc(mut m: Machine, size_in: u32) -> u32 {
                 if mut_block != mut_top { return 0 }
                 let hsize = bios_r32(mut m, lib_H_SIZE)
                 if hsize > mut_added { mut_added = hsize }
-                let nl = lib_next_block(m, mut_top, mut_added)
+                let nl = lib_next_block(mut_top, mut_added)
                 if nl == 0 { return 0 }
                 mut_limit = nl
                 bios_w32(mut m, lib_H_LIMIT, nl)
@@ -757,7 +757,7 @@ pub fn lib_malloc(mut m: Machine, size_in: u32) -> u32 {
             bios_w32(mut m, lib_H_ROVER, mut_block)
             return mut_block + 4
         }
-        let next = lib_next_block(m, mut_block, header)
+        let next = lib_next_block(mut_block, header)
         if next == 0 { return 0 }
         if (header & 1) != 0 {
             let nh = bios_r32(mut m, next)
@@ -794,7 +794,7 @@ pub fn lib_realloc(mut m: Machine, ptr: u32, size: u32) -> u32 {
     let block = ptr - 4
     let was_free = bios_r32(mut m, block) & 1
     let mut_have = bios_r32(mut m, block) & 0xFFFF_FFFE
-    let mut_next = lib_next_block(m, block, mut_have)
+    let mut_next = lib_next_block(block, mut_have)
     while mut_next != 0 && mut_have < rounded {
         let header = bios_r32(mut m, mut_next)
         if header == lib_END_OF_BLOCKS {
@@ -802,7 +802,7 @@ pub fn lib_realloc(mut m: Machine, ptr: u32, size: u32) -> u32 {
             let limit = bios_r32(mut m, lib_H_LIMIT)
             let diff = (limit - mut_next).to_i32() >> 2
             let room = (diff - 3).to_u32()
-            let end = lib_next_block(m, mut_next - 4, added)
+            let end = lib_next_block(mut_next - 4, added)
             if room >= added && end != 0 {
                 bios_w32(mut m, mut_next, added | 1)
                 bios_w32(mut m, end, lib_END_OF_BLOCKS)
@@ -812,7 +812,7 @@ pub fn lib_realloc(mut m: Machine, ptr: u32, size: u32) -> u32 {
         }
         if (header & 1) == 0 { break }
         mut_have = mut_have + (header & 0xFFFF_FFFE)
-        mut_next = lib_next_block(m, mut_next, header)
+        mut_next = lib_next_block(mut_next, header)
     }
     bios_w32(mut m, block, mut_have | was_free)
     if mut_have >= rounded {
@@ -1565,7 +1565,6 @@ pub fn lib_flushcache(mut m: Machine) {
     bios_cost(mut m, 1000)
 }
 
-
 // ---- printf ----
 
 priv const lib_X_RADIX: u32 = 0
@@ -2073,7 +2072,7 @@ pub fn lib_trap(mut m: Machine, id: u32) -> BiosStep {
             _ => .Other,
         },
         0 => match id {
-            0x00A => { bios_ret(mut m, lib_todigit(mut m, bios_arg(mut m, 0))); .Done }
+            0x00A => { bios_ret(mut m, lib_todigit(bios_arg(mut m, 0))); .Done }
             // atof/strtod have no COP1 here; the interface is kept and they return 0.
             0x00B | 0x032 => { bios_ret(mut m, 0); .Done }
             0x00C => { bios_ret(mut m, lib_strtoul(mut m, bios_arg(mut m, 0), bios_arg(mut m, 1), bios_arg(mut m, 2))); .Done }

@@ -1,5 +1,4 @@
-// Everything the page knows about menu.wasm is in this file: the shared menu spec, and in DRAFTS the
-// few spellings that differ.
+// Everything the page knows about menu.wasm is in this file: the menu's numbers and calls.
 // An unknown or broken menu.wasm leaves the page's plain HTML screens in use.
 (() => {
 "use strict";
@@ -10,11 +9,6 @@ const SLOTS = { message: 0, game: 1 };
 const KEYS = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Escape: 6 };
 const ACTIONS = [null, "psx", "gba", "open", "biosLoad", "biosRemove", "saves", "back", "resume", "reset", "sound",
   "fullscreen", "home", "export", "import", "ok", "analog", "disc", "picture"];
-// The action numbers are shared; a few export spellings still differ between the drafts.
-const DRAFTS = [
-  { has: "css_scale", scale: "css_scale", width: "width", height: "height", sound: "read_sound", Item: Int32Array },
-  { has: "picture_scale", scale: "picture_scale", width: "picture_width", height: "picture_height", sound: "take_sound", Item: Float32Array },
-];
 // font(slot, bytes), once at start: slot 0 is the one font the menu uses.
 const FONTS = ["text.sdf"];
 const SOUND_FRAMES = 48000;
@@ -24,7 +18,7 @@ const cv = document.getElementById("mui-cv");
 const items = document.getElementById("mui-items");
 const probe = document.getElementById("safe");
 
-let x = null, d = null, h = 0n, act = null, sound = null;
+let x = null, h = 0n, act = null, sound = null;
 let smallPtr = 0, pxPtr = 0, pxRoom = 0, auPtr = 0;
 let raf = 0, last = 0, size = "";
 
@@ -46,8 +40,6 @@ async function start(handlers) {
     if (!res.ok) return false;
     const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     x = instance.exports;
-    d = DRAFTS.find(k => x[k.has]);
-    if (!d) throw new Error("unknown menu build");
     if (x.__wasm_call_ctors) x.__wasm_call_ctors();
     h = x.create();
     smallPtr = x.blood_alloc(512, 16) >>> 0;
@@ -116,7 +108,7 @@ function show(name, state) {
 }
 
 function draw() {
-  const w = x[d.width](h) >>> 0, hgt = x[d.height](h) >>> 0;
+  const w = x.width(h) >>> 0, hgt = x.height(h) >>> 0;
   if (!w || !hgt || w * hgt > 8e6) return;
   if (w * hgt > pxRoom) {
     if (pxPtr) x.blood_free(pxPtr, pxRoom * 4);
@@ -126,7 +118,7 @@ function draw() {
   if ((x.read_pixels(h, pxPtr, pxRoom) >>> 0) !== w * hgt) return;
   if (cv.width !== w || cv.height !== hgt) { cv.width = w; cv.height = hgt; }
   // Whole art pixels may overhang the viewport by less than one of them.
-  const scale = x[d.scale](h);
+  const scale = x.css_scale(h);
   cv.style.width = w * scale + "px"; cv.style.height = hgt * scale + "px";
   cv.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(x.memory.buffer, pxPtr, w * hgt * 4), w, hgt), 0, 0);
 }
@@ -148,7 +140,7 @@ function overlay() {
   for (let i = 0; i < n; i++) {
     const b = items.children[i];
     if (!x.item(h, i, smallPtr, 7)) continue;
-    const [ix, iy, iw, ih, action, focused, enabled] = new d.Item(x.memory.buffer, smallPtr, 7);
+    const [ix, iy, iw, ih, action, focused, enabled] = new Int32Array(x.memory.buffer, smallPtr, 7);
     const len = x.item_label(h, i, smallPtr, 512) >>> 0;
     const label = new TextDecoder().decode(bytes(smallPtr, len).slice());
     if (b.getAttribute("aria-label") !== label) b.setAttribute("aria-label", label);
@@ -177,7 +169,7 @@ function activate(i) {
 }
 
 function play() {
-  const n = Math.min(SOUND_FRAMES, x[d.sound](h, auPtr, SOUND_FRAMES * 2) >>> 0);
+  const n = Math.min(SOUND_FRAMES, x.read_sound(h, auPtr, SOUND_FRAMES * 2) >>> 0);
   if (n) sound(new Float32Array(x.memory.buffer, auPtr, n * 2).slice(), n);
 }
 

@@ -194,4 +194,3 @@ html:not(.touch) #stage{margin:0 56px}
 }
 @media (orientation:portrait) and (max-width:360px){.dpad{width:144px;height:144px;grid-template:repeat(3,48px)/repeat(3,48px)}.sq{width:58px}}
 @media (orientation:portrait) and (max-width:340px){#bar{gap:6px}#bar .btn{font-size:13px;letter-spacing:0;white-space:nowrap}html.touch #pads{zoom:.9}html.sticks .sys .pill{font-size:12px;letter-spacing:0}}
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
