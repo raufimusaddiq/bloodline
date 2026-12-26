@@ -270,6 +270,34 @@ test "gpu vram copy overlap direction and mask" {
     assert g.vram[11].to_u32() == 0x8011
 }
 
+test "gpu overlapping copies keep source pixels across the horizontal VRAM seam" {
+    let g = Gpu.new()
+    for sx in [1023u32, 0] {
+        let dx = 1023 - sx
+        for mask in 0u32..4 {
+            gpu_t_mask(mut g, false, false)
+            gpu_t_put(mut g, dx, 0, 0)
+            gpu_t_put(mut g, dx + 2, 0, 0)
+            gpu_t_put(mut g, sx, 0, 0x0011)
+            gpu_t_put(mut g, sx + 1, 0, 0x8022)
+            gpu_t_put(mut g, sx + 2, 0, 0x0033)
+            let setb = (mask & 1) != 0
+            let checkb = (mask & 2) != 0
+            gpu_t_mask(mut g, setb, checkb)
+            gpu_gp0(mut g, 0x80000000)
+            gpu_gp0(mut g, sx)
+            gpu_gp0(mut g, dx)
+            gpu_gp0(mut g, 3 | (1 << 16))
+            let bit: u32 = if setb { 0x8000 } else { 0 }
+            let left: u32 = if checkb && dx == 0 { 0x8022 } else { 0x11 | bit }
+            let right: u32 = if checkb && sx == 0 { 0x8022 } else { 0x33 | bit }
+            assert gpu_t_get(mut g, dx, 0) == left
+            assert gpu_t_get(mut g, dx + 1, 0) == 0x8022
+            assert gpu_t_get(mut g, dx + 2, 0) == right
+        }
+    }
+}
+
 test "gpu vram to cpu read and status bits" {
     let g = Gpu.new()
     gpu_t_put(mut g, 10, 10, 0x1234)

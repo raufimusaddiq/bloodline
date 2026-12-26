@@ -530,34 +530,25 @@ priv fn gpu_do_copy(mut g: Gpu) -> () {
         }
         return
     }
-    let rev_x: bool = dx > sx
-    let row: i32 = 0
-    while row < hei {
-        let y: i32 = row
-        if rev_x {
-            let col: i32 = wid - 1
-            while col >= 0 {
-                let sv = g.vram[gpu_vidx(sx + col, sy + y)].to_u32()
-                let didx = gpu_vidx(dx + col, dy + y)
-                let old = g.vram[didx].to_u32()
-                if !(g.mask_check && (old & 0x8000) != 0) {
-                    g.vram[didx] = ((if g.mask_set { sv | 0x8000 } else { sv }) & 0xffff).to_u16()
-                }
-                col -= 1
-            }
-        } else {
-            let col: i32 = 0
-            while col < wid {
-                let sv = g.vram[gpu_vidx(sx + col, sy + y)].to_u32()
-                let didx = gpu_vidx(dx + col, dy + y)
-                let old = g.vram[didx].to_u32()
-                if !(g.mask_check && (old & 0x8000) != 0) {
-                    g.vram[didx] = ((if g.mask_set { sv | 0x8000 } else { sv }) & 0xffff).to_u16()
-                }
-                col += 1
+    gpu_copy_rows(mut g, sx, sy, dx, dy, wid, hei)
+}
+
+// A row may wrap through column zero and overlap in either direction. Snapshot
+// one row, so a vertical overlap still sees the preceding writes.
+@inline(never)
+priv fn gpu_copy_rows(mut g: Gpu, sx: i32, sy: i32, dx: i32, dy: i32, wid: i32, hei: i32) {
+    let source: [u16; 1024] = [0u16; 1024]
+    let mask: u16 = if g.mask_set { 0x8000 } else { 0 }
+    for row in 0..hei {
+        for col in 0..wid {
+            source[col.to_u64()] = g.vram[gpu_vidx(sx + col, sy + row)]
+        }
+        for col in 0..wid {
+            let dst = gpu_vidx(dx + col, dy + row)
+            if !g.mask_check || (g.vram[dst] & 0x8000) == 0 {
+                g.vram[dst] = source[col.to_u64()] | mask
             }
         }
-        row += 1
     }
 }
 
