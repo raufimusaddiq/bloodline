@@ -722,7 +722,7 @@ pub fn sio_read(mut s: Sio, addr: u32, size: u32) -> u32 {
         let v = sio_sr(s)
         if size == 1 { v & 0xFF } else if size == 2 { v & 0xFFFF } else { v }
     } else if r == 8 {
-        if size == 1 { s.mr.to_u32() & 0xFF } else if size == 2 { s.mr.to_u32() } else { s.mr.to_u32() | (s.cr.to_u32() << 16) }
+        if size == 1 { s.mr.to_u32() & 0xFF } else { s.mr.to_u32() }
     } else if r == 0x0A {
         if size == 1 { (s.cr >> 8).to_u32() & 0xFF } else { s.cr.to_u32() }
     } else if r == 0x0E {
@@ -744,14 +744,10 @@ pub fn sio_write(mut s: Sio, addr: u32, size: u32, v: u32) {
         s.tx_latched = (s.cr & 1) != 0
         sio_pump(mut s)
     } else if r == 8 {
-        if size == 2 { s.mr = (v & 0xFFFF).to_u16() }
-        else if size == 1 { s.mr = (v & 0xFF).to_u16() }
-        else {
-            s.mr = (v & 0xFFFF).to_u16()
-            sio_cr_write(mut s, (v >> 16) & 0xFFFF)
-        }
+        s.mr = ((v & 0xFFFF) & 0x013F).to_u16()
+        if size == 4 { sio_cr_write(mut s, (v >> 16) & 0xFFFF) }
     } else if r == 0x0A {
-        let cv = if size == 1 { ((s.cr >> 8) & 0xFF) | ((v & 0xFF).to_u16() << 8) } else { (v & 0xFFFF).to_u16() }
+        let cv = (v & 0xFFFF).to_u16()
         sio_cr_write(mut s, cv.to_u32())
     } else if r == 0x0C {
         if size == 2 { s.br = (v & 0xFFFF).to_u16() } else { s.br = ((v >> 16) & 0xFFFF).to_u16() }
@@ -766,7 +762,7 @@ priv fn sio_cr_write(mut s: Sio, v: u32) {
     if (v & 0x40) != 0 {
         s.mr = 0
         s.br = 0
-        s.cr = (v & 0x3FFF).to_u16() & ~0x40
+        s.cr = 0
         s.rx_count = 0
         s.tx_active = false
         s.tx_pending = false

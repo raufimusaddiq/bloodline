@@ -16,9 +16,36 @@ priv fn xfer_due(mut m: Machine, ch: u32, words: u32) {
     m.next_event = 0
 }
 
+/// Adds what the GPU was just given to its work, and returns when that will be done.
+@overflow(wrap)
+pub fn mach_gpu_work(mut m: Machine) -> u64 {
+    let c = gpu_cost_take(mut m.gpu)
+    if c != 0 {
+        if m.gpu_until < m.cycle { m.gpu_until = m.cycle }
+        m.gpu_until += c
+    }
+    m.gpu_until
+}
+
+/// The length of a channel 2 block transfer in cycles, as measured on hardware.
+@overflow(wrap)
+priv fn xfer_gpu_cycles(chcr: u32, bcr: u32, words: u32, from_ram: bool) -> u64 {
+    let w = words.to_u64()
+    if dma_chcr_sync(chcr) == 1 {
+        w + w / 16 + dma_slice_blocks(bcr).to_u64() * 10 + 100 + if from_ram { 0 } else { w / 2 }
+    } else if dma_chcr_chopping(chcr) {
+        let n = dma_chopping_words(chcr).to_u64()
+        ((w + n - 1) / n) * (n * 17 / 16 + dma_chopping_cycles(chcr).to_u64() + 6)
+    } else {
+        w + w / 16
+    }
+}
+
+/// Sends a list to the GPU. A list that runs in a circle has no end and returns 0.
 @overflow(wrap)
 priv fn xfer_list(mut m: Machine, start: u32) -> u32 {
     let addr = start
+    let prev: u32 = 0
     let nodes: u32 = 0
     let words: u32 = 0
     while nodes < LIST_NODES && words < LIST_WORDS {
@@ -32,7 +59,10 @@ priv fn xfer_list(mut m: Machine, start: u32) -> u32 {
         words += n + 1
         nodes += 1
         if (header & 0x80_0000) != 0 { break }
-        addr = header & 0x1F_FFFC
+        let next = header & 0x1F_FFFC
+        if dma_ll_is_loop(addr, next, start & 0x1F_FFFC, prev) { return 0 }
+        prev = addr
+        addr = next
     }
     words
 }
@@ -55,9 +85,16 @@ pub fn mach_dma_start(mut m: Machine, ch: u32) {
     if ch == 2 {
         mach_gpu(mut m)
         if sync == 2 {
-            let n = xfer_list(mut m, madr)
+            let n = xfer_list(mut m, madr & 0x1F_FFFC)
+            let until = mach_gpu_work(mut m)
+            if n == 0 {
+                m.dma_due[2] = m.cycle + (1u64 << 50)
+                return
+            }
             dma_ch_set(mut m.dma, ch, 0x00FF_FFFF, bcr)
             xfer_due(mut m, ch, n)
+            // The list is read only as fast as the GPU draws it.
+            if m.dma_due[2] < until { m.dma_due[2] = until }
             return
         }
         if from_ram {
@@ -71,6 +108,12 @@ pub fn mach_dma_start(mut m: Machine, ch: u32) {
                 addr += step
             }
         }
+        if sync == 1 { dma_ch_set(mut m.dma, ch, addr & 0x00FF_FFFF, bcr & 0xFFFF) }
+        let start = m.cycle
+        let until = mach_gpu_work(mut m)
+        m.dma_due[2] = (if until > start { until } else { start }) + xfer_gpu_cycles(chcr, bcr, words, from_ram)
+        m.next_event = 0
+        return
     } else if ch == 0 {
         m.mdec_in_addr = madr
         m.mdec_in_left = words

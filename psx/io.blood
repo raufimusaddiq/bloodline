@@ -23,18 +23,38 @@ pub fn mach_io_read(mut m: Machine, addr: u32, size: u32) -> u32 {
         return v
     }
     if off >= 0x050 && off < 0x060 {
-        return if (off & 0xC) == 4 { 5 >> sh } else { io_word(m, addr) >> sh }
+        if off == 0x054 { return 5 >> sh }
+        if off == 0x058 {
+            let mr = io_word(m, 0x1F80_1058) & 0xFF
+            if size == 1 { return (mr >> sh) & 0xFF }
+            if size == 2 { return mr }
+            return mr
+        }
+        if off == 0x05A { return 0 }
+        if off == 0x05C {
+            let reg = io_word(m, 0x1F80_105C)
+            let v = if reg == 0 { 0xC0C0 } else { reg & 0xFFFF }
+            if size == 1 { return (v >> sh) & 0xFF }
+            if size == 2 { return v }
+            return v
+        }
+        if off == 0x05E { return io_word(m, 0x1F80_105C) >> 16 }
+        return 0
     }
     if off >= 0x070 && off < 0x078 {
         let v = if off < 0x074 { m.irq_status } else { m.irq_mask }
-        return v >> sh
+        let lo = v >> sh
+        if size == 4 { return lo | (m.io_hi.to_u32() << 16) }
+        return lo
     }
     if off >= 0x080 && off < 0x100 {
         return dma_read(m.dma, addr)
     }
     if off >= 0x100 && off < 0x130 {
         mach_timers(mut m)
-        return tim_read(mut m.timers, addr & 0xFFFF_FFFC) >> sh
+        let lo = tim_read(mut m.timers, addr & 0xFFFF_FFFC) >> sh
+        if size == 4 { return lo | (m.io_hi.to_u32() << 16) }
+        return lo
     }
     if off >= 0x800 && off < 0x804 {
         mach_cd(mut m)
@@ -51,12 +71,20 @@ pub fn mach_io_read(mut m: Machine, addr: u32, size: u32) -> u32 {
     }
     if off >= 0x810 && off < 0x818 {
         mach_gpu(mut m)
+        m.gpu.drawing = m.gpu_until > m.cycle
         let v = if off < 0x814 { gpu_read(mut m.gpu) } else { gpu_stat(m.gpu) }
         return v >> sh
     }
     if off >= 0x820 && off < 0x828 {
-        let v = if off < 0x824 { mdec_read(mut m.mdec) } else { mdec_stat(m.mdec) }
-        if off < 0x824 { mach_mdec_pump(mut m) }
+        let v = if off < 0x824 {
+            let r = mdec_read(mut m.mdec)
+            mach_mdec_pump(mut m)
+            if !mdec_can_out(m.mdec) { m.mdec_empty_until = m.cycle + 2048 }
+            r
+        } else {
+            let st = mdec_stat(m.mdec)
+            if m.mdec_empty_until > m.cycle { (st & ~(1u32 << 31)) | (1u32 << 27) } else { m.mdec_empty_until = 0; st }
+        }
         return v >> sh
     }
     io_word(m, addr) >> sh
@@ -82,6 +110,24 @@ pub fn mach_io_write(mut m: Machine, addr: u32, val: u32, size: u32) {
     if off >= 0x040 && off < 0x050 {
         mach_sio(mut m)
         sio_write(mut m.sio, addr, size, val)
+        m.next_event = 0
+        return
+    }
+    if off >= 0x050 && off < 0x060 {
+        if off == 0x058 {
+            let i = ((addr & 0xFFC) >> 2).to_u64()
+            m.io[i] = (m.io[i] & 0xFFFF_0000) | (val & 0xFF)
+        } else if off == 0x05A {
+            let i = ((addr & 0xFFC) >> 2).to_u64()
+            m.io[i] = m.io[i] & 0x0000_FFFF
+        } else if off == 0x05E {
+            let i = ((addr & 0xFFC) >> 2).to_u64()
+            m.io[i] = (m.io[i] & 0xFFFF) | ((val & 0xFFFF) << 16)
+        } else if off >= 0x050 && off < 0x054 {
+            let i = ((addr & 0xFFC) >> 2).to_u64()
+            let mask = if size == 4 { 0xFFFF_FFFF } else if size == 2 { 0xFFFF } else { 0xFF }
+            m.io[i] = (m.io[i] & ~mask) | (val & mask)
+        }
         m.next_event = 0
         return
     }
@@ -119,7 +165,8 @@ pub fn mach_io_write(mut m: Machine, addr: u32, val: u32, size: u32) {
     if off >= 0x800 && off < 0x804 {
         mach_cd(mut m)
         let port = off & 3
-        cd_write8(mut m.cd, port, (val & 0xFF).to_u8())
+        let byte = if size == 1 { val & 0xFF } else { (val >> 8) & 0xFF }
+        cd_write8(mut m.cd, port, byte.to_u8())
         if port == 3 && (val & 7) != 0 { m.cd_line = false }
         mach_cd(mut m)
         m.next_event = 0
@@ -129,8 +176,11 @@ pub fn mach_io_write(mut m: Machine, addr: u32, val: u32, size: u32) {
         mach_gpu(mut m)
         if off < 0x814 {
             gpu_gp0(mut m.gpu, val)
+            let _ = mach_gpu_work(mut m)
         } else {
             gpu_gp1(mut m.gpu, val)
+            // A reset drops what is still to be drawn.
+            if (val >> 24) <= 1 { m.gpu_until = 0 }
         }
         m.next_event = 0
         return

@@ -81,20 +81,70 @@ priv fn bus_in_bios(p: u32) -> bool {
     p >= 0x1FC0_0000 && p < 0x1FC8_0000
 }
 
-// Extra CPU cycles for a load, from the access times hardware shows.
-pub fn bus_load_wait(addr: u32, size: u32) -> u64 {
+// Extra CPU cycles for a load, from the DEVx Delay/Size and COM_DELAY registers.
+// Measured access times on hardware (cpu/access-time) are first + (n-1)*seq,
+// where n is the number of bus transfers (bytes on an 8-bit bus, halfwords on 16-bit).
+@inline
+priv fn bus_mem_reg(m: Machine, off: u32) -> u32 {
+    m.io[(off >> 2).to_u64()]
+}
+
+priv fn bus_dev_total(m: Machine, off: u32, size: u32) -> u64 {
+    let reg = bus_mem_reg(m, off)
+    let com = bus_mem_reg(m, 0x020)
+    let r: u64 = ((reg >> 4) & 0xF).to_u64()
+    let c0: u64 = (com & 0xF).to_u64()
+    let c2: u64 = ((com >> 8) & 0xF).to_u64()
+    let c3: u64 = ((com >> 12) & 0xF).to_u64()
+    let flags = (reg >> 8) & 0xF
+    let rec: u64 = if (flags & 1) != 0 { c0 } else { 0 }
+    let flo: u64 = if (flags & 4) != 0 { c2 } else { 0 }
+    let first = (if flo < 6 { flo + 1 } else { flo }) + r + 2
+    if (flags & 8) != 0 {
+        let mn = c3 + 7
+        if first < mn { first = mn }
+    }
+    if first < 6 { first = 6 }
+    // DEV4 (SPU) measures one cycle slower on the first transfer.
+    if off == 0x014 { first += 1 }
+    let seq = r + 2 + rec + flo
+    let width16 = (reg & 0x1000) != 0
+    let n: u64 = if width16 {
+        if size > 2 { 2 } else { 1 }
+    } else { size.to_u64() }
+    first + (n - 1) * seq
+}
+
+pub fn bus_load_wait(m: Machine, addr: u32, size: u32) -> u64 {
+    if (addr & 0xFFFF_0000) == 0xFFFE_0000 { return if size == 1 { 0 } else { 1 } }
     let p = addr & 0x1FFF_FFFF
     if p < 0x0080_0000 { return 4 }
-    let w: u64 = if size == 4 { 2 } else if size == 2 { 1 } else { 0 }
-    if p >= 0x1FC0_0000 { return if w == 2 { 23 } else if w == 1 { 12 } else { 6 } }
+    if p >= 0x1FC0_0000 && p < 0x1FC8_0000 { return bus_dev_total(m, 0x010, size) - 1 }
     if p >= 0x1F80_0000 && p < 0x1F80_0400 { return 0 }
-    if p >= 0x1F80_1C00 && p < 0x1F80_2000 { return if w == 2 { 37 } else { 16 } }
-    if p >= 0x1F80_1800 && p < 0x1F80_1804 { return if w == 2 { 24 } else if w == 1 { 12 } else { 6 } }
-    if p < 0x1F80_0000 { return if w == 2 { 24 } else if w == 1 { 12 } else { 6 } }
+    if p >= 0x1FA0_0000 && p < 0x1FC0_0000 { return bus_dev_total(m, 0x00C, size) - 1 }
+    if p >= 0x1F80_2000 && p < 0x1F80_4000 { return bus_dev_total(m, 0x01C, size) - 1 }
+    if p >= 0x1F80_1C00 && p < 0x1F80_2000 { return bus_dev_total(m, 0x014, size) - 1 }
+    if p >= 0x1F80_1800 && p < 0x1F80_1804 { return bus_dev_total(m, 0x018, size) - 1 }
+    if p >= 0x1F00_0000 && p < 0x1F80_0000 { return bus_dev_total(m, 0x008, size) - 1 }
+    // Timers: by the hardware's delay test there is no wait, by its access test two cycles. A program sees the first.
+    if p >= 0x1F80_1100 && p < 0x1F80_1130 { return 0 }
     2
 }
 
 // Hardware registers. Addresses passed here are physical (0x1F80xxxx).
+priv fn bus_dev1_read(m: Machine, width: u32) -> u32 {
+    let lo = (m.dev1_val & 0xFF).to_u32()
+    if width == 8 { return lo }
+    let hi: u32 = if m.dev1_width == 2 { 0x7F } else { 0xFF }
+    if width == 16 { return lo | (hi << 8) }
+    m.dev1_val.to_u32() | (lo << 16) | 0xFF00_0000
+}
+
+priv fn bus_dev1_write(mut m: Machine, val: u32, size: u32) {
+    m.dev1_val = if size == 4 { ((val >> 16) & 0xFFFF).to_u16() } else { (val & 0xFFFF).to_u16() }
+    m.dev1_width = size
+}
+
 pub fn bus_io_read8(mut m: Machine, addr: u32) -> u32 {
     mach_io_read(mut m, addr, 1) & 0xFF
 }
@@ -108,14 +158,17 @@ pub fn bus_io_read32(mut m: Machine, addr: u32) -> u32 {
 }
 
 pub fn bus_io_write8(mut m: Machine, addr: u32, val: u32) {
+    m.io_hi = ((val >> 16) & 0xFFFF).to_u16()
     mach_io_write(mut m, addr, val, 1)
 }
 
 pub fn bus_io_write16(mut m: Machine, addr: u32, val: u32) {
+    m.io_hi = ((val >> 16) & 0xFFFF).to_u16()
     mach_io_write(mut m, addr, val, 2)
 }
 
 pub fn bus_io_write32(mut m: Machine, addr: u32, val: u32) {
+    m.io_hi = ((val >> 16) & 0xFFFF).to_u16()
     mach_io_write(mut m, addr, val, 4)
 }
 
@@ -188,6 +241,7 @@ pub fn bus_read8(mut m: Machine, addr: u32) -> u32 {
         let w = m.scratchpad[idx]
         return (w >> ((addr & 3) * 8)) & 0xFF
     }
+    if bus_in_dev1(p) { return bus_dev1_read(m, 8) }
     if bus_in_dev8(p) { return 0xFF }
     if p >= 0x1F00_0000 && p < 0x1F80_0000 { return 0xFF }
     if bus_in_io(p) { return bus_io_read8(mut m, p) }
@@ -226,6 +280,7 @@ pub fn bus_read16(mut m: Machine, addr: u32) -> u32 {
         let w = m.scratchpad[idx]
         return (w >> ((addr & 2) * 8)) & 0xFFFF
     }
+    if bus_in_dev1(p) { return bus_dev1_read(m, 16) }
     if bus_in_dev8(p) { return 0xFFFF }
     if p >= 0x1F00_0000 && p < 0x1F80_0000 { return 0xFFFF }
     if bus_in_io(p) { return bus_io_read16(mut m, p) }
@@ -262,13 +317,13 @@ pub fn bus_read32(mut m: Machine, addr: u32) -> u32 {
     if p >= 0x1F80_0000 && p < 0x1F80_0400 && !bus_is_kseg1(addr) {
         return m.scratchpad[((p - 0x1F80_0000) >> 2).to_u64()]
     }
+    if bus_in_dev1(p) { return bus_dev1_read(m, 32) }
     if bus_in_dev8(p) { return 0xFFFF_FFFF }
     if p >= 0x1F00_0000 && p < 0x1F80_0000 { return 0xFFFF_FFFF }
     if bus_in_io(p) { return bus_io_read32(mut m, p) }
     if bus_in_bios(p) {
         return m.bios[((p - 0x1FC0_0000) >> 2).to_u64()]
     }
-    if bus_in_dev1(p) { return 0 }
     bus_fault_name(mut m, BUS_FAULT_DBE, addr)
     0
 }
@@ -311,8 +366,9 @@ pub fn bus_write8(mut m: Machine, addr: u32, val: u32) {
         bus_io_write8(mut m, p, val)
         return
     }
+    if bus_in_dev1(p) { bus_dev1_write(mut m, val, 1); return }
     if bus_in_bios(p) || (p >= 0x1F00_0000 && p < 0x1F80_0000) { return }
-    if bus_in_dev1(p) || bus_in_dev8(p) { return }
+    if bus_in_dev8(p) { return }
     bus_fault_name(mut m, BUS_FAULT_DBE, addr)
 }
 
@@ -353,8 +409,9 @@ pub fn bus_write16(mut m: Machine, addr: u32, val: u32) {
         bus_io_write16(mut m, p, val)
         return
     }
+    if bus_in_dev1(p) { bus_dev1_write(mut m, val, 2); return }
     if bus_in_bios(p) || (p >= 0x1F00_0000 && p < 0x1F80_0000) { return }
-    if bus_in_dev1(p) || bus_in_dev8(p) { return }
+    if bus_in_dev8(p) { return }
     bus_fault_name(mut m, BUS_FAULT_DBE, addr)
 }
 
@@ -385,8 +442,9 @@ pub fn bus_write32(mut m: Machine, addr: u32, val: u32) {
         bus_io_write32(mut m, p, val)
         return
     }
+    if bus_in_dev1(p) { bus_dev1_write(mut m, val, 4); return }
     if bus_in_bios(p) || (p >= 0x1F00_0000 && p < 0x1F80_0000) { return }
-    if bus_in_dev1(p) || bus_in_dev8(p) { return }
+    if bus_in_dev8(p) { return }
     bus_fault_name(mut m, BUS_FAULT_DBE, addr)
 }
 

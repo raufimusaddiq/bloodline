@@ -10,6 +10,9 @@ pub struct Gpu {
     pub texpage: u32,
     pub allow_tex_off: bool,
     pub texwin: u32,
+    pub clut_cache: [u16; 256],
+    pub clut_key: u32,
+    pub clut_valid: u32,
     pub draw_x1: i32,
     pub draw_y1: i32,
     pub draw_x2: i32,
@@ -67,6 +70,10 @@ pub struct Gpu {
     pub odd_field: bool,
     pub dot_units: i64,
     pub vblank: bool,
+    /// CPU cycles that the commands since the last look take to draw.
+    pub cost: u64,
+    /// Still drawing: the status says that no command is taken.
+    pub drawing: bool,
 }
 
 @overflow(wrap)
@@ -149,6 +156,9 @@ pub fn Gpu.new() -> Gpu {
         texpage: 0,
         allow_tex_off: false,
         texwin: 0,
+        clut_cache: [0; 256],
+        clut_key: 0,
+        clut_valid: 0,
         draw_x1: 0,
         draw_y1: 0,
         draw_x2: 0,
@@ -200,6 +210,8 @@ pub fn Gpu.new() -> Gpu {
         odd_field: false,
         dot_units: 0,
         vblank: false,
+        cost: 0,
+        drawing: false,
     }
 }
 
@@ -235,6 +247,56 @@ priv fn gpu_tex_ctx(g: Gpu, cmd: u32, page: u32, clut: u32, is_rect: bool) -> Ra
         flip_x: is_rect && (e1 & 0x1000) != 0,
         flip_y: is_rect && (e1 & 0x2000) != 0,
     }
+}
+
+@overflow(wrap)
+priv fn gpu_clut_ready(mut g: Gpu, ctx: RasCtx) -> () {
+    if ctx.depth > 1 { return }
+    let need: u32 = if ctx.depth == 0 { 16 } else { 256 }
+    let key: u32 = ctx.clut & 0x7fff
+    if g.clut_valid >= need && g.clut_key == key { return }
+    let cx: i32 = (((ctx.clut & 63) * 16).to_i32())
+    let cy: i32 = (((ctx.clut >> 6) & 511).to_i32())
+    let i: u32 = 0
+    while i < need {
+        g.clut_cache[i.to_u64()] = g.vram[gpu_vidx(cx + i.to_i32(), cy)]
+        i += 1
+    }
+    g.clut_key = key
+    g.clut_valid = need
+}
+
+@overflow(wrap)
+priv fn gpu_clip_box(g: Gpu, x0: i32, y0: i32, x1: i32, y1: i32) -> i64 {
+    let cx1: i32 = if g.draw_x1 < 0 { 0 } else if g.draw_x1 > 1023 { 1023 } else { g.draw_x1 }
+    let cy1: i32 = if g.draw_y1 < 0 { 0 } else if g.draw_y1 > 511 { 511 } else { g.draw_y1 }
+    let cx2: i32 = if g.draw_x2 < 0 { 0 } else if g.draw_x2 > 1023 { 1023 } else { g.draw_x2 }
+    let cy2: i32 = if g.draw_y2 < 0 { 0 } else if g.draw_y2 > 511 { 511 } else { g.draw_y2 }
+    let xa = if x0 < cx1 { cx1 } else { x0 }
+    let ya = if y0 < cy1 { cy1 } else { y0 }
+    let xb = if x1 > cx2 { cx2 } else { x1 }
+    let yb = if y1 > cy2 { cy2 } else { y1 }
+    if xb < xa || yb < ya { return 0 }
+    (xb - xa + 1).to_i64() * (yb - ya + 1).to_i64()
+}
+
+/// What a shape costs the GPU, in CPU cycles: so much a pixel, measured on hardware.
+@inline
+priv fn gpu_area_cost(area: i64, textured: bool, abe: bool, depth: i32) -> u64 {
+    if area <= 0 { return 0 }
+    let k: u64 = 527
+    if textured {
+        k += if depth == 0 { 529 } else if depth == 1 { 1058 } else { 2259 }
+    } else if abe {
+        k += 272
+    }
+    area.to_u64() * k / 1000
+}
+
+/// Setting up a triangle: Sony gives 360,000 small flat ones a second, half as many with colours or textures.
+@inline
+priv fn gpu_tri_setup(gouraud: bool, textured: bool) -> u64 {
+    if gouraud || textured { 120 } else { 60 }
 }
 
 @overflow(wrap)
@@ -313,6 +375,7 @@ priv fn gpu_do_polygon(mut g: Gpu, cmd: u32) -> () {
         let off: u32 = if g.allow_tex_off { 0x800 } else { 0 }
         g.texpage = (g.texpage & ~(0x1ff | off)) | (page_attr & (0x1ff | off))
     }
+    if textured { gpu_clut_ready(mut g, ctx) }
     if quad {
         let w3 = coords[3]
         let vd = RasVert {
@@ -322,8 +385,20 @@ priv fn gpu_do_polygon(mut g: Gpu, cmd: u32) -> () {
             u: u3.to_i32(),
             v: v3.to_i32(),
         }
+        let xlo = std.num.min(va.x, std.num.min(vb.x, std.num.min(vc.x, vd.x)))
+        let xhi = std.num.max(va.x, std.num.max(vb.x, std.num.max(vc.x, vd.x)))
+        let ylo = std.num.min(va.y, std.num.min(vb.y, std.num.min(vc.y, vd.y)))
+        let yhi = std.num.max(va.y, std.num.max(vb.y, std.num.max(vc.y, vd.y)))
+        let area = gpu_clip_box(g, xlo, ylo, xhi, yhi)
+        g.cost += gpu_area_cost(area, textured, ctx.abe, ctx.depth) + 2 * gpu_tri_setup(gouraud, textured)
         ras_quad(mut g, ctx, va, vb, vc, vd, gouraud, textured)
     } else {
+        let xlo = std.num.min(va.x, std.num.min(vb.x, vc.x))
+        let xhi = std.num.max(va.x, std.num.max(vb.x, vc.x))
+        let ylo = std.num.min(va.y, std.num.min(vb.y, vc.y))
+        let yhi = std.num.max(va.y, std.num.max(vb.y, vc.y))
+        let area = gpu_clip_box(g, xlo, ylo, xhi, yhi) / 2
+        g.cost += gpu_area_cost(area, textured, ctx.abe, ctx.depth) + gpu_tri_setup(gouraud, textured)
         ras_tri(mut g, ctx, va, vb, vc, gouraud, textured)
     }
 }
@@ -338,6 +413,9 @@ priv fn gpu_do_line_params(mut g: Gpu, cmd: u32, gouraud: bool, abe: bool, x0w: 
     let lctx = ctx
     lctx.abe = abe
     lctx.dither = (g.texpage & 0x200) != 0
+    let dx: i32 = if bx > ax { bx - ax } else { ax - bx }
+    let dy: i32 = if by > ay { by - ay } else { ay - by }
+    g.cost += std.num.max(dx, dy).to_u64() + 60
     ras_line(mut g, lctx, ax, ay, c0, bx, by, c1, gouraud)
 }
 
@@ -376,6 +454,9 @@ priv fn gpu_do_rect(mut g: Gpu, cmd: u32) -> () {
     let x = gpu_sx11(pos) + g.off_x
     let y = gpu_sx11(pos >> 16) + g.off_y
     let ctx = gpu_tex_ctx(g, cmd, 0, clut, true)
+    if textured { gpu_clut_ready(mut g, ctx) }
+    let area = gpu_clip_box(g, x, y, x + w - 1, y + h - 1)
+    g.cost += gpu_area_cost(area, textured, ctx.abe, ctx.depth) + 40
     ras_rect(mut g, ctx, x, y, w, h, g.cmd & 0xffffff, u0, v0, textured)
 }
 
@@ -394,6 +475,7 @@ priv fn gpu_do_fill(mut g: Gpu) -> () {
     let gg = ((cmd >> 8) & 255).to_i32()
     let b = ((cmd >> 16) & 255).to_i32()
     let c: u16 = ((r >> 3) | ((gg >> 3) << 5) | ((b >> 3) << 10)).to_u16()
+    g.cost += ((wid >> 4) * hei).to_u64() * 1295 / 1000 + 46
     let row: i32 = 0
     while row < hei {
         let y = (fy + row) & 511
@@ -419,6 +501,7 @@ priv fn gpu_do_copy(mut g: Gpu) -> () {
     let wid: i32 = (((sz & 0x3ff).to_i32() - 1) & 0x3ff) + 1
     let hei: i32 = ((((sz >> 16) & 0x1ff).to_i32() - 1) & 0x1ff) + 1
     let rev_x: bool = (dx & 1023) > (sx & 1023)
+    g.cost += (wid * hei).to_u64() * 1338 / 1000
     let row: i32 = 0
     while row < hei {
         let y: i32 = row
@@ -517,7 +600,9 @@ priv fn gpu_execute(mut g: Gpu) -> () {
     let cmd = (g.cmd >> 24) & 0xff
     let op = cmd >> 5
     if op == 0 {
-        if cmd == 0x02 {
+        if cmd == 0x01 {
+            g.clut_valid = 0
+        } else if cmd == 0x02 {
             gpu_do_fill(mut g)
         } else if cmd == 0x1f {
             g.irq = true
@@ -686,6 +771,12 @@ priv fn gpu_xfer_word(mut g: Gpu, w: u32) -> () {
     }
 }
 
+pub fn gpu_cost_take(mut g: Gpu) -> u64 {
+    let c = g.cost
+    g.cost = 0
+    c
+}
+
 pub fn gpu_gp0(mut g: Gpu, w: u32) -> () {
     if g.xfer_active {
         gpu_xfer_word(mut g, w)
@@ -783,9 +874,14 @@ pub fn gpu_gp1(mut g: Gpu, w: u32) -> () {
         g.off_y = 0
         g.mask_set = false
         g.mask_check = false
+        g.clut_valid = 0
     } else if cmd == 0x01 {
         g.active = false
         g.pl_active = false
+        // A transfer cut short is over too.
+        g.xfer_active = false
+        g.read_left = 0
+        g.clut_valid = 0
         g.buf.clear()
     } else if cmd == 0x02 {
         g.irq = false
@@ -850,11 +946,11 @@ pub fn gpu_stat(g: Gpu) -> u32 {
         if rffl { 1 } else { 0 }
     } else { 1 }
     if dreq != 0 { s = s | (1 << 25) }
-    let busy = g.active || g.xfer_active || g.pl_active;
+    let busy = g.active || g.xfer_active || g.pl_active || g.drawing;
     if ! busy && ! rffl { s = s | (1 << 26) }
     if rffl { s = s | (1 << 27) }
     // Ready for a DMA block: also true while pixel data is being taken.
-    if !g.active && !g.pl_active { s = s | (1 << 28) }
+    if !g.active && !g.pl_active && !g.drawing { s = s | (1 << 28) }
     s = s | (g.dma_dir << 29)
     // ODE bit31
     if ! g.vblank {
@@ -890,6 +986,12 @@ pub fn gpu_tick(mut g: Gpu, cycles: i32) -> u32 {
                 g.dotclock += n.to_u64()
             }
             if g.line_pos >= llen {
+                // The dot clock discards the fractional video clocks left at
+                // the end of each scanline; only PAL 320 (425.75) rounds up.
+                if (g.dispmode & 8) != 0 && gpu_mode_cycles_per_pix(g) == 8 {
+                    g.dotclock += 1
+                }
+                g.dot_units = 0
                 g.line_pos = 0
                 g.scan_line += 1
                 g.hblanks += 1
@@ -943,6 +1045,15 @@ pub fn gpu_next(g: Gpu) -> i32 {
 pub fn gpu_hblanks(g: Gpu) -> u64 { g.hblanks }
 
 pub fn gpu_dotclock(g: Gpu) -> u64 { g.dotclock }
+
+/// Level of the Hblank signal the timers see: outside the horizontal display range.
+@inline
+pub fn gpu_in_hblank(g: Gpu) -> bool {
+    let a = g.disp_x1.to_i64() * CLOCK_DEN
+    let b = g.disp_x2.to_i64() * CLOCK_DEN
+    if b <= a { return true }
+    g.line_pos < a || g.line_pos >= b
+}
 
 // ---------------------------------------------------------------- display out
 

@@ -323,7 +323,9 @@ priv fn cpu_op_swr(mut m: Machine, rt: u32, addr: u32) -> bool {
 @overflow(wrap)
 priv fn cpu_do_load(mut m: Machine, op: u32, rs: u32, rt: u32, imm: u32) -> bool {
     let addr = cpu_addr(m, rs, imm)
-    m.cycle += bus_load_wait(addr, if op == 0x20 || op == 0x24 { 1 } else if op == 0x21 || op == 0x25 { 2 } else { 4 })
+    // LWL/LWR each bring in one halfword of the unaligned word.
+    let lsz: u32 = if op == 0x20 || op == 0x24 { 1 } else if op == 0x21 || op == 0x25 || op == 0x22 || op == 0x26 { 2 } else { 4 }
+    m.cycle += bus_load_wait(m, addr, lsz)
     if op == 0x20 || op == 0x24 {
         let v = bus_read8(mut m, addr)
         if m.bus_error != 0 {
@@ -761,7 +763,7 @@ priv fn cpu_cop_mem(mut m: Machine, op: u32, rs: u32, rt: u32, imm: u32) -> bool
         let v = if cop == 2 { gte_read(m.gte, rt) } else { m.cpu.r[rt] }
         bus_write32(mut m, addr, v)
     } else {
-        m.cycle += bus_load_wait(addr, 4)
+        m.cycle += bus_load_wait(m, addr, 4)
         let v = bus_read32(mut m, addr)
         if m.bus_error == 0 && cop == 2 { gte_write(mut m.gte, rt, v) }
     }

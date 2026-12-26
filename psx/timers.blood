@@ -217,36 +217,37 @@ priv fn tim_sync_reset(mut tc: tim_Counter) {
 }
 
 @overflow(wrap)
-priv fn tim_gate(mut tc: tim_Counter, idx: u32, clocks: u32, hblanks: u32, vblank: bool, enter_vblank: bool) -> u32 {
+priv fn tim_gate(mut tc: tim_Counter, idx: u32, clocks: u32, hblank: bool, vblank: bool) -> u32 {
+    let enter_hb = hblank && !tc.last_hblank
+    tc.last_hblank = hblank
+    let enter_vb = vblank && !tc.last_vblank
+    tc.last_vblank = vblank
     if (tc.mode & tim_MODE_SYNC) == 0 { return clocks }
     let sm = ((tc.mode >> 1) & 3).to_u32()
     if idx == 0 {
-        let hb = hblanks > 0
-        let enter_hb = hb && !tc.last_hblank
-        tc.last_hblank = hb
         if sm == 0 {
-            if hb { return 0 }
+            if hblank { return 0 }
         } else if sm == 1 {
             if enter_hb { tim_sync_reset(mut tc) }
         } else if sm == 2 {
-            if !hb { return 0 }
             if enter_hb { tim_sync_reset(mut tc) }
+            if !hblank { return 0 }
         } else {
             if !tc.run {
-                if hb { tc.run = true } else { return 0 }
+                if enter_hb { tc.run = true } else { return 0 }
             }
         }
     } else if idx == 1 {
         if sm == 0 {
             if vblank { return 0 }
         } else if sm == 1 {
-            if enter_vblank { tim_sync_reset(mut tc) }
+            if enter_vb { tim_sync_reset(mut tc) }
         } else if sm == 2 {
-            if enter_vblank { tim_sync_reset(mut tc) }
+            if enter_vb { tim_sync_reset(mut tc) }
             if !vblank { return 0 }
         } else {
             if !tc.run {
-                if vblank { tc.run = true } else { return 0 }
+                if enter_vb { tc.run = true } else { return 0 }
             }
         }
     } else {
@@ -255,7 +256,7 @@ priv fn tim_gate(mut tc: tim_Counter, idx: u32, clocks: u32, hblanks: u32, vblan
     clocks
 }
 
-pub fn tim_tick(mut t: Timers, cycles: i32, dots: i32, hblanks: i32, vblank: bool) -> u32 {
+pub fn tim_tick(mut t: Timers, cycles: i32, dots: i32, hblanks: i32, hblank: bool, vblank: bool) -> u32 {
     let cyc: u32 = if cycles > 0 { cycles.to_u32() } else { 0 }
     let dts: u32 = if dots > 0 { dots.to_u32() } else { 0 }
     let hbl: u32 = if hblanks > 0 { hblanks.to_u32() } else { 0 }
@@ -264,10 +265,11 @@ pub fn tim_tick(mut t: Timers, cycles: i32, dots: i32, hblanks: i32, vblank: boo
     while idx < 3 {
         let i = idx.to_u64()
         let tc = t.c[i]
-        let enter_vb = vblank && !tc.last_vblank
         let raw = tim_clock_for(idx, tc.mode, cyc, dts, hbl)
-        let gated = tim_gate(mut tc, idx, raw, hbl, vblank, enter_vb)
-        tc.last_vblank = vblank
+        let gated = tim_gate(mut tc, idx, raw, hblank, vblank)
+        // The reset hold is measured in CPU cycles, not in Hblank ticks:
+        // it must not swallow a whole scanline on Timer1.
+        if idx == 1 && (tc.mode & tim_MODE_EXTC) != 0 { tc.hold = 0 }
         let ticks: u32 = if idx == 2 && (tc.mode & tim_MODE_PSCL) != 0 {
             let total = tc.psc.to_u32() + gated
             tc.psc = (total & 7).to_u8()
@@ -342,6 +344,10 @@ priv fn tim_steps_to_irq(tc: tim_Counter, idx: u32) -> i32 {
     if cycles == 0 { return 1 }
     if cycles > 0x7FFF_FFFE { return tim_MAX_NEXT }
     cycles.to_i32()
+}
+
+pub fn tim_hblank_used(t: Timers) -> bool {
+    (t.c[0].mode & tim_MODE_SYNC) != 0
 }
 
 pub fn tim_next(t: Timers) -> i32 {

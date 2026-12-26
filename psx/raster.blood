@@ -166,11 +166,11 @@ priv fn ras_texel(g: Gpu, ti: RasTex, u_in: i32, v_in: i32) -> u32 {
     if ti.depth == 0 {
         let word = g.vram[ras_vram_idx(ti.page_x + (uu >> 2), ti.page_y + vv)].to_i32()
         let idx = (word >> ((uu & 3) * 4)) & 15
-        g.vram[ras_vram_idx(ti.clut_x + idx, ti.clut_y)].to_u32()
+        g.clut_cache[idx.to_u64()].to_u32()
     } else if ti.depth == 1 {
         let word = g.vram[ras_vram_idx(ti.page_x + (uu >> 1), ti.page_y + vv)].to_i32()
         let idx = (word >> ((uu & 1) * 8)) & 255
-        g.vram[ras_vram_idx(ti.clut_x + idx, ti.clut_y)].to_u32()
+        g.clut_cache[idx.to_u64()].to_u32()
     } else {
         g.vram[ras_vram_idx(ti.page_x + uu, ti.page_y + vv)].to_u32()
     }

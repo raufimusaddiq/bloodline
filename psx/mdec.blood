@@ -344,7 +344,7 @@ priv fn mdec_pump(mut d: Mdec) {
     if !d.busy || d.cmd_kind != 1 { return }
     let guard: u32 = 0
     while d.in_len > 0 && guard < 256 {
-        if d.out_len > 960 { break }
+        if d.out_len >= 96 { break }
         let h = d.in_q[d.in_head.to_u64()]
         d.in_head = (d.in_head + 1) & 63
         d.in_len -= 1

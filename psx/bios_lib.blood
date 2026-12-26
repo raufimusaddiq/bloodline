@@ -1659,6 +1659,25 @@ priv fn lib_printf(mut m: Machine) -> BiosStep {
             }
         }
         if mut_width > 90 { mut_width = 90 }
+        // Flags may also follow the width (e.g. "%2-d"); Sony's printf allows it.
+        let more_after_width = true
+        while more_after_width {
+            let reset = false
+            if mut_c == 45 { flag_lj = true; reset = true }
+            else if mut_c == 43 { flag_plus = true; reset = true }
+            else if mut_c == 32 { flag_blank = true; reset = true }
+            else if mut_c == 35 { flag_alt = true; reset = true }
+            else if mut_c == 48 { flag_zero = true; reset = true }
+            else if mut_c == 61 { flag_center = true; reset = true }
+            if reset {
+                p += 1
+                mut_c = bios_r8(mut m, p)
+                if mut_c == 0 { more_after_width = false }
+            } else {
+                more_after_width = false
+            }
+        }
+        if flag_center { flag_lj = false }
         let mut_precision = -1i32
         if mut_c == 46 {
             mut_precision = 0
@@ -1802,7 +1821,7 @@ priv fn lib_printf(mut m: Machine) -> BiosStep {
                 pos -= 1
                 buf[pos.to_u64()] = prefix
             }
-            if flag_alt && info.pre0 != 0 {
+            if flag_alt && info.pre0 != 0 && mut_longvalue != 0 {
                 let first: u8 = if pos < 100 { buf[pos.to_u64()] } else { 0 }
                 if first != info.pre0 {
                     pos -= 1

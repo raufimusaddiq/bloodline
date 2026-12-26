@@ -953,25 +953,29 @@ test "cd another disc goes in while a program runs" {
     // The lid is reported without being asked, and stays open for a while.
     assert cd_t_go(mut c, 5, 1_000_000, false)
     cd_t_result(mut c, 2, mut r)
-    assert r[0] == 0x11
+    assert r[0] == 0x01
     assert r[1] == 0x08
     cd_t_clear(mut c)
-    for _ in 0..2 {
-        cd_t_cmd0(mut c, 0x01)
-        assert cd_t_go(mut c, 3, 1_000_000, false)
-        cd_t_result(mut c, 1, mut r)
-        assert r[0] == 0x10
-        cd_t_clear(mut c)
-    }
-    for _ in 0..80 { cd_tick(mut c, 1_000_000) }
-    assert cd_loaded(c)
     cd_t_cmd0(mut c, 0x01)
     assert cd_t_go(mut c, 3, 1_000_000, false)
     cd_t_result(mut c, 1, mut r)
     assert r[0] == 0x12
     cd_t_clear(mut c)
+    cd_tick(mut c, 34_000_000)
     cd_t_cmd0(mut c, 0x01)
     assert cd_t_go(mut c, 3, 1_000_000, false)
     cd_t_result(mut c, 1, mut r)
-    assert r[0] == 0x02
+    assert r[0] == 0x10
+    cd_t_clear(mut c)
+    for _ in 0..80 { cd_tick(mut c, 1_000_000) }
+    assert cd_loaded(c)
+    cd_t_cmd0(mut c, 0x01)
+    assert cd_t_go(mut c, 3, 1_000_000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x10
+    cd_t_clear(mut c)
+    cd_t_cmd0(mut c, 0x01)
+    assert cd_t_go(mut c, 3, 1_000_000, false)
+    cd_t_result(mut c, 1, mut r)
+    assert r[0] == 0x00
 }
