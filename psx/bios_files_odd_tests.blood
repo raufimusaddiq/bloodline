@@ -220,3 +220,123 @@ test "bios pads auto read fills the buffers" {
     assert d.gives(0x3EA1_AB6B)
 }
 
+priv fn odd_t_raw_sector(image: [u8], sector: u64, mode2: bool) -> Vec<u8> {
+    let raw = Vec.filled(2352, 0u8)
+    let off: u64 = if mode2 { 24 } else { 16 }
+    if mode2 { raw[15] = 2 }
+    let i: u64 = 0
+    while i < 2048 {
+        raw[off + i] = image[sector * 2048 + i]
+        i += 1
+    }
+    raw
+}
+
+priv fn odd_t_dir_rec_raw(mut raw: Vec<u8>, off: u64, at: u64, rec: u64, nl: u32, name: u8) {
+    raw[off + at] = rec.to_u8()
+    bios_test_le32(mut raw, off + at + 2, (at / 4).to_u32() + 1)
+    bios_test_le32(mut raw, off + at + 10, 0x800)
+    raw[off + at + 32] = nl.to_u8()
+    if nl > 0 { raw[off + at + 33] = name }
+}
+
+test "bios files malformed path tables stay in bounds" {
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
+    let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
+    let image = files_ft_make_iso(cnf, exe.view_of(), b"")
+    let pvd = odd_t_raw_sector(image.view_of(), 16, true)
+    let pt = Vec.filled(2352, 0u8)
+    pt[15] = 2
+    let p: u64 = 0
+    let k: u32 = 0
+    while k < 8 {
+        pt[24 + p] = 255
+        if k < 7 {
+            bios_test_le32(mut pt, 24 + p + 2, 19)
+            pt[24 + p + 6] = 1
+            pt[24 + p + 8] = (65 + k).to_u8()
+        }
+        p += 264
+        k += 1
+    }
+    let modes: [u32; 3] = [0, 0x0001_0000, 2]
+    for mode in modes {
+        let m = bios_test_ours()
+        cd_insert(mut m.cd, disc_from_size(image.len(), image.view_of()))
+        cd_supply(mut m.cd, 166, pvd.view_of())
+        cd_supply(mut m.cd, 168, pt.view_of())
+        m.cpu.sr = mode
+        let state: u32 = 0x3000
+        bios_w32(mut m, files_F_PT + 7 * 40, 0xA5A5_A5A5)
+        let _ = files_cd_load_path(mut m, state, true)
+        assert bios_r32(mut m, files_F_PT_COUNT) == 7
+        assert bios_r32(mut m, files_F_PT + 7 * 40) == 0xA5A5_A5A5
+        assert bios_r32(mut m, files_F_PT) == 1
+        assert bios_r32(mut m, files_F_PT + 4) == 19
+        assert bios_r8(mut m, files_F_PT + 8) == 65
+        assert bios_r8(mut m, files_F_PT + 6 * 40 + 8) == 71
+    }
+}
+
+test "bios files malformed directories stay in bounds" {
+    let cases: [u8; 2] = [35, 34]
+    let modes: [u32; 3] = [0, 0x0001_0000, 2]
+    for mode in modes {
+        for bad in cases {
+            let raw = Vec.filled(2352, 0u8)
+            raw[15] = 2
+            let p: u64 = 0
+            let k: u32 = 0
+            while k < 7 {
+                odd_t_dir_rec_raw(mut raw, 24, p, 255, 1, (65 + k).to_u8())
+                p += 255
+                k += 1
+            }
+            odd_t_dir_rec_raw(mut raw, 24, p, 229, 1, 72)
+            let nl: u32 = if bad == 34 { 255 } else { 1 }
+            odd_t_dir_rec_raw(mut raw, 24, 2014, bad.to_u64(), nl, 90)
+            let m = bios_test_ours()
+            cd_supply(mut m.cd, 150, raw.view_of())
+            m.cpu.sr = mode
+            bios_w32(mut m, files_F_DIR + 8 * 24, 0xA5A5_A5A5)
+            files_cd_parse_dir(mut m, 150, 5)
+            assert bios_r32(mut m, files_F_DIR_COUNT) == 8
+            assert bios_r32(mut m, files_F_DIR_ID) == 5
+            assert bios_r32(mut m, files_F_DIR + 8 * 24) == 0xA5A5_A5A5
+            assert bios_r8(mut m, files_F_DIR + 8) == 65
+            assert bios_r8(mut m, files_F_DIR + 7 * 24 + 8) == 72
+        }
+    }
+    // Short and bad-length records at the start are skipped.
+    let short = Vec.filled(2352, 0u8)
+    short[15] = 2
+    odd_t_dir_rec_raw(mut short, 24, 0, 32, 1, 65)
+    let m1 = bios_test_ours()
+    cd_supply(mut m1.cd, 150, short.view_of())
+    files_cd_parse_dir(mut m1, 150, 5)
+    assert bios_r32(mut m1, files_F_DIR_COUNT) == 0
+    let long = Vec.filled(2352, 0u8)
+    long[15] = 2
+    odd_t_dir_rec_raw(mut long, 24, 0, 34, 255, 65)
+    let m2 = bios_test_ours()
+    cd_supply(mut m2.cd, 150, long.view_of())
+    files_cd_parse_dir(mut m2, 150, 5)
+    assert bios_r32(mut m2, files_F_DIR_COUNT) == 0
+    // A complete final record ending at byte 2048 is kept.
+    let last = Vec.filled(2352, 0u8)
+    last[15] = 2
+    let p: u64 = 0
+    let k: u32 = 0
+    while k < 10 {
+        odd_t_dir_rec_raw(mut last, 24, p, 194, 1, (65 + k).to_u8())
+        p += 194
+        k += 1
+    }
+    odd_t_dir_rec_raw(mut last, 24, p, 108, 1, 88)
+    let m3 = bios_test_ours()
+    cd_supply(mut m3.cd, 150, last.view_of())
+    files_cd_parse_dir(mut m3, 150, 5)
+    assert bios_r32(mut m3, files_F_DIR_COUNT) == 11
+    assert bios_r8(mut m3, files_F_DIR + 10 * 24 + 8) == 88
+}
+
