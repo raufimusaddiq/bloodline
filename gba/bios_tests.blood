@@ -652,3 +652,122 @@ test "bios register ram reset all flags" {
     assert bus_read16(m, 0x04000000) == 0x0080
     assert bus_read16(m, 0x04000088) == 0x0200
 }
+
+test "bios unaligned writes to sram select the addressed byte" {
+    let m = Machine.new()
+    cart_set_type(mut m.cart, CART_SAVE_SRAM)
+    for i in 0..0x40u32 { bus_write8(mut m, 0x0E000000 + i, 0) }
+    // CpuSet 16-bit copy of 0x2211 to 0x0E000001 -> writes 0x22 to byte 1, leaves byte 0 untouched.
+    bus_write16(mut m, 0x02000100, 0x2211)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 0x0E000001
+    m.cpu.r[2] = 1
+    bios_swi(mut m, 11)
+    assert cart_read8(m.cart, 0x0E000001) == 0x22
+    assert cart_read8(m.cart, 0x0E000000) == 0
+    // CpuSet 16-bit fill of 0x4433 to 0x0E000003.
+    bus_write16(mut m, 0x02000104, 0x4433)
+    m.cpu.r[0] = 0x02000104
+    m.cpu.r[1] = 0x0E000003
+    m.cpu.r[2] = 0x01000001
+    bios_swi(mut m, 11)
+    assert cart_read8(m.cart, 0x0E000003) == 0x44
+    assert cart_read8(m.cart, 0x0E000002) == 0
+    // CpuFastSet 32-bit fill of 0x88776655 (count 1 -> 8 words) to 0x0E000005.
+    bus_write32(mut m, 0x02000108, 0x88776655)
+    m.cpu.r[0] = 0x02000108
+    m.cpu.r[1] = 0x0E000005
+    m.cpu.r[2] = 0x01000001
+    bios_swi(mut m, 12)
+    assert cart_read8(m.cart, 0x0E000005) == 0x66
+    assert cart_read8(m.cart, 0x0E000009) == 0x66
+    assert cart_read8(m.cart, 0x0E000004) == 0
+    // BitUnPack (len 2, sw 8, dw 8 -> word 0x0000CDAB) to 0x0E000021.
+    bus_write8(mut m, 0x02000110, 0xAB)
+    bus_write8(mut m, 0x02000111, 0xCD)
+    let info: u32 = 0x03000100
+    bus_write16(mut m, info, 2)
+    bus_write8(mut m, info + 2, 8)
+    bus_write8(mut m, info + 3, 8)
+    bus_write32(mut m, info + 4, 0)
+    m.cpu.r[0] = 0x02000110
+    m.cpu.r[1] = 0x0E000021
+    m.cpu.r[2] = info
+    bios_swi(mut m, 16)
+    assert cart_read8(m.cart, 0x0E000021) == 0xCD
+    assert cart_read8(m.cart, 0x0E000020) == 0
+    // Diff16 (size 2, delta 0x2211) to 0x0E000031.
+    bus_write32(mut m, 0x02000120, 0x00000282)
+    bus_write16(mut m, 0x02000124, 0x2211)
+    m.cpu.r[0] = 0x02000120
+    m.cpu.r[1] = 0x0E000031
+    bios_swi(mut m, 24)
+    assert cart_read8(m.cart, 0x0E000031) == 0x22
+    assert cart_read8(m.cart, 0x0E000030) == 0
+}
+
+test "bios huffman reads live tree when output overwrites it" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x02000100, 0x00001028)
+    bus_write8(mut m, 0x02000104, 0x01)
+    bus_write8(mut m, 0x02000105, 0xC0)
+    bus_write8(mut m, 0x02000106, 0xC0)
+    bus_write8(mut m, 0x02000107, 0x55)
+    bus_write32(mut m, 0x02000108, 0x00B00000)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 0x020000FC
+    bios_swi(mut m, 19)
+    assert bus_read32(m, 0x020000FC) == 0xC0C0C0C0
+    assert bus_read32(m, 0x02000100) == 0xC0C0C0C0
+    assert bus_read32(m, 0x02000104) == 0x5555C055
+    assert bus_read32(m, 0x02000108) == 0x55555555
+}
+
+test "bios lz77 back-reference in upper vram mirror" {
+    let m = Machine.new()
+    bios_test_rom(mut m, 0x100, [
+        0x10, 0x03, 0x00, 0x00,
+        0x80, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    ])
+    m.vram[0x17FFF] = 0x5A
+    m.vram[0x0FFFF] = 0xEE
+    m.cpu.r[0] = 0x08000100
+    m.cpu.r[1] = 0x06018000
+    bios_swi(mut m, 18)
+    assert bus_read8(m, 0x06018000) == 0x5A
+    assert bus_read8(m, 0x06018001) == 0x5A
+    assert bus_read8(m, 0x06018002) == 0x5A
+}
+
+test "bios affine sine table angle 26" {
+    let m = Machine.new()
+    let src: u32 = 0x03000100
+    let dst: u32 = 0x03000200
+    bus_write16(mut m, src, 0x100)
+    bus_write16(mut m, src + 2, 0x100)
+    bus_write16(mut m, src + 4, 0x1A00)
+    m.cpu.r[0] = src
+    m.cpu.r[1] = dst
+    m.cpu.r[2] = 1
+    m.cpu.r[3] = 2
+    bios_swi(mut m, 15)
+    assert bus_read16(m, dst) == 206
+    assert bus_read16(m, dst + 2) == (0 - 152i32).to_u16()
+    assert bus_read16(m, dst + 4) == 152
+    assert bus_read16(m, dst + 6) == 206
+}
+
+test "bios midikey2freq matches 12-term polynomial" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x02000104, 13698048)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 168
+    m.cpu.r[2] = 167
+    bios_swi(mut m, 31)
+    assert m.cpu.r[0] == 7112024
+}

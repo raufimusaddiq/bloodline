@@ -366,27 +366,27 @@ priv fn bios_copy_same(mut buf: [u8], soff: u64, doff: u64, bytes: u64, word: bo
 @overflow(wrap)
 priv fn bios_fill_or_copy(mut m: Machine, src0: u32, dst0: u32, count: u32, fill: bool, word: bool) {
     let align: u32 = if word { 0xFFFFFFFC } else { 0xFFFFFFFE }
-    let src: u32 = src0 & align
-    let dst: u32 = dst0 & align
+    let src_aligned: u32 = src0 & align
+    let dst_aligned: u32 = dst0 & align
     let bytes: u32 = count * (if word { 4 } else { 2 })
-    let (dreg, doff) = bios_dst_region(m, dst, bytes, true)
+    let (dreg, doff) = bios_dst_region(m, dst_aligned, bytes, true)
     if fill {
         if word {
-            let fixed: u32 = bios_rd32(m, src)
+            let fixed: u32 = bios_rd32(m, src0)
             if dreg == 2 { bios_slice_fill_u32(mut m.ewram.items.slice_mut(0, 0x40000), doff, count.to_u64(), fixed); return }
             if dreg == 3 { bios_slice_fill_u32(mut m.iwram.items.slice_mut(0, 0x8000), doff, count.to_u64(), fixed); return }
             if dreg == 6 { bios_slice_fill_u32(mut m.vram.items.slice_mut(0, 0x18000), doff, count.to_u64(), fixed); return }
-            for i in 0..count { bus_write32(mut m, dst + i * 4, fixed) }
+            for i in 0..count { bus_write32(mut m, dst0 + i * 4, fixed) }
         } else {
-            let fixed: u16 = bios_rd16(m, src)
+            let fixed: u16 = bios_rd16(m, src0)
             if dreg == 2 { bios_slice_fill_u16(mut m.ewram.items.slice_mut(0, 0x40000), doff, count.to_u64(), fixed); return }
             if dreg == 3 { bios_slice_fill_u16(mut m.iwram.items.slice_mut(0, 0x8000), doff, count.to_u64(), fixed); return }
             if dreg == 6 { bios_slice_fill_u16(mut m.vram.items.slice_mut(0, 0x18000), doff, count.to_u64(), fixed); return }
-            for i in 0..count { bus_write16(mut m, dst + i * 2, fixed) }
+            for i in 0..count { bus_write16(mut m, dst0 + i * 2, fixed) }
         }
         return
     }
-    let (sreg, soff) = bios_src_region(m, src, bytes)
+    let (sreg, soff) = bios_src_region(m, src_aligned, bytes)
     let blen: u64 = bytes.to_u64()
     if sreg != 0 && dreg != 0 {
         if sreg == dreg {
@@ -411,9 +411,9 @@ priv fn bios_fill_or_copy(mut m: Machine, src0: u32, dst0: u32, count: u32, fill
         }
     }
     if word {
-        for i in 0..count { bus_write32(mut m, dst + i * 4, bios_rd32(m, src + i * 4)) }
+        for i in 0..count { bus_write32(mut m, dst0 + i * 4, bios_rd32(m, src0 + i * 4)) }
     } else {
-        for i in 0..count { bus_write16(mut m, dst + i * 2, bios_rd16(m, src + i * 2)) }
+        for i in 0..count { bus_write16(mut m, dst0 + i * 2, bios_rd16(m, src0 + i * 2)) }
     }
 }
 
@@ -582,7 +582,7 @@ priv fn bios_swi_bitunpack(mut m: Machine) {
     let src_mask: u32 = (1u32 << sw) - 1
     let out_mask: u32 = if dw == 32 { 0xFFFFFFFF } else { (1u32 << dw) - 1 }
     let sp: u32 = src
-    let dp: u32 = dst_aligned
+    let dp: u32 = dst
     let in_buf: u32 = 0
     let in_bits: u32 = 0
     let word: u32 = 0
@@ -676,7 +676,11 @@ priv fn bios_swi_lz77(mut m: Machine, vram: bool) {
     let flags: u32 = 0
     let mask: u32 = 0
     let (sreg, soff, send) = bios_src_open(m, s)
-    let (dreg, doff) = bios_dst_region(m, d, rem, vram)
+    let (dreg, doff) = if (d >> 24) == 6 && (d & 0x1FFFF) >= 0x18000 {
+        (0u32, 0u64)
+    } else {
+        bios_dst_region(m, d, rem, vram)
+    }
     if sreg != 0 && dreg != 0 && sreg != dreg {
         let r0: u64 = rem.to_u64()
         let res: (u64, u64, u64, u32, u32) = match sreg * 8 + dreg {
@@ -876,27 +880,26 @@ priv fn bios_swi_huff(mut m: Machine) {
     let out_bits: u32 = 0
     // A broken tree could walk for ever; no real one needs more bits than this.
     let budget: u64 = size.to_u64() * 32
+    let tree_base: u32 = src + 5
+    let node_at: u32 = tree_base
     if (src & 1) == 0 {
-        let tree: [u8; 512] = [0; 512]
-        let (treg, toff) = bios_src_region(m, src + 4, tree_bytes)
-        let tblen: u64 = tree_bytes.to_u64()
-        if treg == 1 {
-            let _ = std.slice.copy_bytes(mut tree[0..tblen], m.rom.view_of()[toff..toff + tblen])
-        } else if treg == 2 {
-            let _ = std.slice.copy_bytes(mut tree[0..tblen], m.ewram.view_of()[toff..toff + tblen])
-        } else if treg == 3 {
-            let _ = std.slice.copy_bytes(mut tree[0..tblen], m.iwram.view_of()[toff..toff + tblen])
-        } else if treg == 6 {
-            let _ = std.slice.copy_bytes(mut tree[0..tblen], m.vram.view_of()[toff..toff + tblen])
-        } else {
-            for i in 0..tree_bytes { tree[i.to_u64()] = bios_rd8(m, src + 4 + i) }
-        }
-        let node_rel: u32 = 1
         let dst_aligned: u32 = dst & 0xFFFFFFFC
         let out_span: u32 = (size + 3) & 0xFFFFFFFC
+        let (treg, toff) = bios_src_region(m, src + 4, tree_bytes)
         let (sreg, soff, send) = bios_src_open(m, bits_at & 0xFFFFFFFC)
         let (dreg, doff) = bios_dst_region(m, dst_aligned, out_span, true)
-        if sreg != 0 && dreg != 0 && sreg != dreg {
+        if treg != 0 && sreg != 0 && dreg != 0 && treg != dreg && sreg != dreg {
+            let tree: [u8; 512] = [0; 512]
+            let tblen: u64 = tree_bytes.to_u64()
+            if treg == 1 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.rom.view_of()[toff..toff + tblen])
+            } else if treg == 2 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.ewram.view_of()[toff..toff + tblen])
+            } else if treg == 3 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.iwram.view_of()[toff..toff + tblen])
+            } else if treg == 6 {
+                let _ = std.slice.copy_bytes(mut tree[0..tblen], m.vram.view_of()[toff..toff + tblen])
+            }
             let res: (u32, u64, u32, u32, u32, u32, u32, u64) = match sreg * 8 + dreg {
                 10 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.rom.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, size),
                 11 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.rom.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, size),
@@ -907,43 +910,18 @@ priv fn bios_swi_huff(mut m: Machine) {
                 30 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.iwram.view_of(), soff, send, mut m.vram.items.slice_mut(0, 0x18000), doff, size),
                 50 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.vram.view_of(), soff, send, mut m.ewram.items.slice_mut(0, 0x40000), doff, size),
                 51 => bios_huff_slice(tree, tree_bytes, width, sym_mask, m.vram.view_of(), soff, send, mut m.iwram.items.slice_mut(0, 0x8000), doff, size),
-                _ => (0, 0, node_rel, word, bits_left, out, out_bits, budget),
+                _ => (0, 0, 1, word, bits_left, out, out_bits, budget),
             }
-            done = res.0; bits_at += res.1.to_u32(); node_rel = res.2; word = res.3
-            bits_left = res.4; out = res.5; out_bits = res.6; budget = res.7
+            done = res.0
+            bits_at += res.1.to_u32()
+            node_at = src + 4 + res.2
+            word = res.3
+            bits_left = res.4
+            out = res.5
+            out_bits = res.6
+            budget = res.7
         }
-        while done < size && budget > 0 {
-            budget -= 1
-            if bits_left == 0 {
-                word = bios_rd32(m, bits_at)
-                bits_at += 4
-                bits_left = 32
-            }
-            let bit: u32 = word >> 31
-            word = word << 1
-            bits_left -= 1
-            let node: u32 = if node_rel < tree_bytes { tree[node_rel.to_u64()].to_u32() } else { bios_rd8(m, src + 4 + node_rel).to_u32() }
-            let leaf: bool = if bit == 0 { (node & 0x80) != 0 } else { (node & 0x40) != 0 }
-            let child_rel: u32 = (node_rel & 0xFFFFFFFE) + ((node & 0x3F) * 2) + 2 + bit
-            if !leaf {
-                node_rel = child_rel
-            } else {
-                let sym: u32 = if child_rel < tree_bytes { tree[child_rel.to_u64()].to_u32() } else { bios_rd8(m, src + 4 + child_rel).to_u32() }
-                out |= (sym & sym_mask) << out_bits
-                out_bits += width
-                node_rel = 1
-                if out_bits >= 32 {
-                    bus_write32(mut m, dst + done, out)
-                    done += 4
-                    out = 0
-                    out_bits = 0
-                }
-            }
-        }
-        return
     }
-    let tree_base: u32 = src + 5
-    let node_at: u32 = tree_base
     while done < size && budget > 0 {
         budget -= 1
         if bits_left == 0 {
@@ -1026,10 +1004,10 @@ priv fn bios_swi_diff(mut m: Machine, unit16: bool, vram: bool) {
     } else {
         let count: u32 = size >> 1
         let bytes: u32 = count << 1
-        let s: u32 = (src + 4) & 0xFFFFFFFE
-        let d: u32 = dst & 0xFFFFFFFE
-        let (sreg, soff) = bios_src_region(m, s, bytes)
-        let (dreg, doff) = bios_dst_region(m, d, bytes, true)
+        let s_aligned: u32 = (src + 4) & 0xFFFFFFFE
+        let d_aligned: u32 = dst & 0xFFFFFFFE
+        let (sreg, soff) = bios_src_region(m, s_aligned, bytes)
+        let (dreg, doff) = bios_dst_region(m, d_aligned, bytes, true)
         if sreg != 0 && dreg != 0 && sreg != dreg {
             let cnt: u64 = count.to_u64()
             match sreg * 8 + dreg {
@@ -1047,8 +1025,8 @@ priv fn bios_swi_diff(mut m: Machine, unit16: bool, vram: bool) {
         }
         let prev: u32 = 0
         for i in 0..count {
-            prev = (prev + bios_rd16(m, s + i * 2).to_u32()) & 0xFFFF
-            bus_write16(mut m, d + i * 2, prev.to_u16())
+            prev = (prev + bios_rd16(m, src + 4 + i * 2).to_u32()) & 0xFFFF
+            bus_write16(mut m, dst + i * 2, prev.to_u16())
         }
     }
 }
@@ -1068,7 +1046,9 @@ priv fn bios_swi_midikey(mut m: Machine) {
     let frac: f64 = x - i.to_f64()
     let scale: f64 = std.f64.from_bits(((i + 1023).to_u64()) << 52)
     let z: f64 = frac * 0.6931471805599453
-    let p: f64 = 1.0 / 3628800.0
+    let p: f64 = 1.0 / 479001600.0
+    p = 1.0 / 39916800.0 + z * p
+    p = 1.0 / 3628800.0 + z * p
     p = 1.0 / 362880.0 + z * p
     p = 1.0 / 40320.0 + z * p
     p = 1.0 / 5040.0 + z * p
