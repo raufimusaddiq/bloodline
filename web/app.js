@@ -539,6 +539,7 @@ function unlockAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
   if (!audio) {
+    soundKind();
     try { audio = new AC({ sampleRate: 48000, latencyHint: "interactive" }); } catch (e) { audio = new AC(); }
     gain = audio.createGain();
     gain.gain.value = muted ? 0 : 1;
@@ -547,6 +548,30 @@ function unlockAudio() {
     moduleReady.catch(() => {});
   }
   if (audio.state !== "running") audio.resume().catch(() => {});
+}
+// Touch browsers let sound start or come back only when a finger lifts, not when it goes down.
+// iOS stops it for the file window, a call or another app, and can leave it "running" but still.
+let soundAt = -1, still = 0, hinted = false;
+function wakeAudio() {
+  if (!audio) return;
+  if (audio.state === "running" && still > 3) { still = 0; audio.suspend().then(() => audio.resume()).catch(() => {}); }
+  else if (audio.state !== "running") audio.resume().catch(() => {});
+}
+for (const type of ["pointerup", "touchend", "click", "keydown"]) window.addEventListener(type, wakeAudio, true);
+// Looked at four times a second while a game runs.
+function watchSound() {
+  if (!audio) return;
+  still = audio.currentTime === soundAt ? still + 1 : 0;
+  soundAt = audio.currentTime;
+  if (!still) hinted = false;
+  if (still < 6 || muted || hinted) return;
+  hinted = true;
+  audio.resume().catch(() => {});
+  toast("The sound has stopped. Tap any button to bring it back.");
+}
+// As a player of sound, not a page that beeps: the silent switch of an iPhone would mute that.
+function soundKind() {
+  try { if (navigator.audioSession) navigator.audioSession.type = muted ? "auto" : "playback"; } catch (e) {}
 }
 async function connectAudio(link) {
   try {
@@ -561,6 +586,7 @@ async function connectAudio(link) {
 }
 function setMuted(v) {
   muted = v;
+  soundKind();
   if (gain) gain.gain.value = v ? 0 : 1;
   for (const b of all("[data-mute]")) {
     b.setAttribute("aria-pressed", String(v));
@@ -715,6 +741,7 @@ function fromWorker(s, m) {
   } else if (m.t === "stats") {
     s.stats = m;
     showSpeed(m);
+    watchSound();
   } else if (m.t === "fatal") {
     fatal(m.msg);
   }
@@ -830,7 +857,7 @@ function showSpeed(m) {
   $("fps").classList.toggle("slow", now < m.rate * 0.95);
   if (timing) {
     const sum = k => speeds.slice(1).reduce((n, v) => n + v.spent[k], 0), each = k => (sum(k) / Math.max(1, m.frames - first.frames)).toFixed(1);
-    $("fps").textContent += ` ${session.sharp}x run ${each("run")} gpu ${each("gpu")} show ${each("show")} late ${Math.round(m.spent.late)} wait ${sum("waits")}`;
+    $("fps").textContent += ` ${session.sharp}x run ${each("run")} gpu ${each("gpu")} show ${each("show")} late ${Math.round(m.spent.late)} wait ${sum("waits")} sound ${audio ? audio.state : "none"}${still ? " still" : ""} ${m.fill} gaps ${m.underruns}`;
   }
   ease(session, m, now);
 }
