@@ -442,7 +442,7 @@ priv fn cpu_hook(mut m: Machine, pc: u32) -> bool {
         return ok
     }
     let fn_no = m.cpu.r[9]
-    if (p == 0xA0 && fn_no == 0x3C) || (p == 0xB0 && fn_no == 0x3D) {
+    if !m.blood_bios && ((p == 0xA0 && fn_no == 0x3C) || (p == 0xB0 && fn_no == 0x3D)) {
         if m.tty.len() < BUS_TTY_CAP { m.tty.push((m.cpu.r[4] & 0xFF).to_u8()) }
     }
     false

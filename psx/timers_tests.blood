@@ -5,20 +5,20 @@ test "timer target hold and reached flag per timer-dump" {
     tim_write(mut t, 0x1F801108, 5)
     tim_write(mut t, 0x1F801104, 0x518)
     assert tim_read(mut t, 0x1F801104) == 0x518
-    assert tim_tick(mut t, 0, 1, 0, false, false) == 0
+    assert tim_tick(mut t, 0, 1, 0, 0) == 0
     assert tim_read(mut t, 0x1F801100) == 0
-    assert tim_tick(mut t, 0, 1, 0, false, false) == 0
+    assert tim_tick(mut t, 0, 1, 0, 0) == 0
     assert tim_read(mut t, 0x1F801100) == 1
-    assert tim_tick(mut t, 0, 4, 0, false, false) == 1
+    assert tim_tick(mut t, 0, 4, 0, 0) == 1
     assert tim_read(mut t, 0x1F801100) == 5
     let m = tim_read(mut t, 0x1F801104)
     assert (m & 0x800) != 0
     assert tim_read(mut t, 0x1F801104) == 0x518
-    assert tim_tick(mut t, 0, 1, 0, false, false) == 0
+    assert tim_tick(mut t, 0, 1, 0, 0) == 0
     assert tim_read(mut t, 0x1F801100) == 0
-    assert tim_tick(mut t, 0, 1, 0, false, false) == 0
+    assert tim_tick(mut t, 0, 1, 0, 0) == 0
     assert tim_read(mut t, 0x1F801100) == 0
-    assert tim_tick(mut t, 0, 1, 0, false, false) == 0
+    assert tim_tick(mut t, 0, 1, 0, 0) == 0
     assert tim_read(mut t, 0x1F801100) == 1
 }
 
@@ -27,14 +27,14 @@ test "target reset stays at target then holds zero" {
     tim_write(mut t, 0x1F801128, 10)
     tim_write(mut t, 0x1F801124, 0x08)
     // hold 1 + count 1..10
-    assert tim_tick(mut t, 11, 0, 0, false, false) == 0
+    assert tim_tick(mut t, 11, 0, 0, 0) == 0
     assert tim_read(mut t, 0x1F801120) == 10
     assert (tim_read(mut t, 0x1F801124) & 0x800) != 0
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801120) == 0
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801120) == 0
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801120) == 1
 }
 
@@ -42,17 +42,17 @@ test "overflow wraps with one cycle at zero and sets ovff" {
     let t = Timers.new()
     tim_write(mut t, 0x1F801104, 0x20)
     tim_write(mut t, 0x1F801100, 0xFFFE)
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 0xFFFE
-    assert tim_tick(mut t, 1, 0, 0, false, false) == 0
+    assert tim_tick(mut t, 1, 0, 0, 0) == 0
     assert tim_read(mut t, 0x1F801100) == 0xFFFF
-    assert tim_tick(mut t, 1, 0, 0, false, false) == 1
+    assert tim_tick(mut t, 1, 0, 0, 0) == 1
     assert tim_read(mut t, 0x1F801100) == 0
     let m = tim_read(mut t, 0x1F801104)
     assert (m & 0x1000) != 0
     assert (m & 0x400) != 0
     assert (tim_read(mut t, 0x1F801104) & 0x1000) == 0
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 1
 }
 
@@ -60,10 +60,10 @@ test "one-shot pulse is suppressed and mode write re-enables" {
     let t = Timers.new()
     tim_write(mut t, 0x1F801108, 4)
     tim_write(mut t, 0x1F801104, 0x18)
-    assert tim_tick(mut t, 5, 0, 0, false, false) == 1
-    assert tim_tick(mut t, 100, 0, 0, false, false) == 0
+    assert tim_tick(mut t, 5, 0, 0, 0) == 1
+    assert tim_tick(mut t, 100, 0, 0, 0) == 0
     tim_write(mut t, 0x1F801104, 0x18)
-    assert tim_tick(mut t, 5, 0, 0, false, false) == 1
+    assert tim_tick(mut t, 5, 0, 0, 0) == 1
 }
 
 test "one-shot and repeat toggle modes per timer-dump" {
@@ -71,96 +71,96 @@ test "one-shot and repeat toggle modes per timer-dump" {
     tim_write(mut t, 0x1F801108, 5)
     tim_write(mut t, 0x1F801104, 0x98)
     assert (tim_read(mut t, 0x1F801104) & 0x400) != 0
-    assert tim_tick(mut t, 6, 0, 0, false, false) == 1
+    assert tim_tick(mut t, 6, 0, 0, 0) == 1
     let m = tim_read(mut t, 0x1F801104)
     assert (m & 0x400) == 0
     assert (m & 0x800) != 0
-    assert tim_tick(mut t, 20, 0, 0, false, false) == 0
+    assert tim_tick(mut t, 20, 0, 0, 0) == 0
     assert (tim_read(mut t, 0x1F801104) & 0x400) == 0
 
     let r = Timers.new()
     tim_write(mut r, 0x1F801108, 5)
     tim_write(mut r, 0x1F801104, 0xD8)
-    assert tim_tick(mut r, 6, 0, 0, false, false) == 1
+    assert tim_tick(mut r, 6, 0, 0, 0) == 1
     assert (tim_read(mut r, 0x1F801104) & 0x400) == 0
-    assert tim_tick(mut r, 7, 0, 0, false, false) == 0
+    assert tim_tick(mut r, 7, 0, 0, 0) == 0
     assert (tim_read(mut r, 0x1F801104) & 0x400) != 0
-    assert tim_tick(mut r, 7, 0, 0, false, false) == 1
+    assert tim_tick(mut r, 7, 0, 0, 0) == 1
     assert (tim_read(mut r, 0x1F801104) & 0x400) == 0
 }
 
 test "timer0 hblank sync modes and dot clock" {
     let t = Timers.new()
     tim_write(mut t, 0x1F801104, 0x1)
-    tim_tick(mut t, 10, 0, 0, false, false)
+    tim_tick(mut t, 10, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 9
-    tim_tick(mut t, 100, 0, 1, true, false)
+    tim_tick(mut t, 100, 0, 1, 1)
     assert tim_read(mut t, 0x1F801100) == 9
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 10
 
     tim_write(mut t, 0x1F801104, 0x3)
-    tim_tick(mut t, 20, 0, 0, false, false)
+    tim_tick(mut t, 20, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 19
-    tim_tick(mut t, 10, 0, 1, true, false)
+    tim_tick(mut t, 10, 0, 1, 1)
     assert tim_read(mut t, 0x1F801100) == 10
 
     tim_write(mut t, 0x1F801104, 0x5)
-    tim_tick(mut t, 10, 0, 0, false, false)
+    tim_tick(mut t, 10, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 0
-    tim_tick(mut t, 10, 0, 1, true, false)
+    tim_tick(mut t, 10, 0, 1, 1)
     assert tim_read(mut t, 0x1F801100) == 10
-    tim_tick(mut t, 5, 0, 1, true, false)
+    tim_tick(mut t, 5, 0, 1, 1)
     assert tim_read(mut t, 0x1F801100) == 15
 
     tim_write(mut t, 0x1F801104, 0x7)
-    tim_tick(mut t, 10, 0, 0, false, false)
+    tim_tick(mut t, 10, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 0
-    tim_tick(mut t, 10, 0, 1, true, false)
+    tim_tick(mut t, 10, 0, 1, 1)
     assert tim_read(mut t, 0x1F801100) == 9
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 10
 
     tim_write(mut t, 0x1F801104, 0x100)
-    tim_tick(mut t, 100, 38, 0, false, false)
+    tim_tick(mut t, 100, 38, 0, 0)
     assert tim_read(mut t, 0x1F801100) == 37
 }
 
 test "timer1 vblank sync and hblank clock" {
     let t = Timers.new()
     tim_write(mut t, 0x1F801114, 0x1)
-    tim_tick(mut t, 10, 0, 0, false, false)
+    tim_tick(mut t, 10, 0, 0, 0)
     assert tim_read(mut t, 0x1F801110) == 9
-    tim_tick(mut t, 10, 0, 0, false, true)
+    tim_tick(mut t, 10, 0, 0, 2)
     assert tim_read(mut t, 0x1F801110) == 9
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_read(mut t, 0x1F801110) == 10
 
     tim_write(mut t, 0x1F801114, 0x3)
-    tim_tick(mut t, 20, 0, 0, false, false)
+    tim_tick(mut t, 20, 0, 0, 0)
     assert tim_read(mut t, 0x1F801110) == 19
-    tim_tick(mut t, 10, 0, 0, false, true)
+    tim_tick(mut t, 10, 0, 0, 2)
     assert tim_read(mut t, 0x1F801110) == 10
 
     tim_write(mut t, 0x1F801114, 0x100)
-    tim_tick(mut t, 0, 0, 5, true, false)
+    tim_tick(mut t, 0, 0, 5, 1)
     assert tim_read(mut t, 0x1F801110) == 5
 }
 
 test "timer2 sync stop modes and prescaler" {
     let t = Timers.new()
     tim_write(mut t, 0x1F801124, 0x201)
-    tim_tick(mut t, 100, 0, 0, false, false)
+    tim_tick(mut t, 100, 0, 0, 0)
     assert tim_read(mut t, 0x1F801120) == 0
     tim_write(mut t, 0x1F801124, 0x3)
-    tim_tick(mut t, 100, 0, 0, false, false)
+    tim_tick(mut t, 100, 0, 0, 0)
     assert tim_read(mut t, 0x1F801120) == 99
 
     let p = Timers.new()
     tim_write(mut p, 0x1F801124, 0x200)
-    assert tim_tick(mut p, 16, 0, 0, false, false) == 0
+    assert tim_tick(mut p, 16, 0, 0, 0) == 0
     assert tim_read(mut p, 0x1F801120) == 1
-    tim_tick(mut p, 16, 0, 0, false, false)
+    tim_tick(mut p, 16, 0, 0, 0)
     assert tim_read(mut p, 0x1F801120) == 3
 }
 
@@ -169,11 +169,11 @@ test "mode write clears reached flags and tim_next counts cycles" {
     tim_write(mut t, 0x1F801108, 5)
     tim_write(mut t, 0x1F801104, 0x18)
     assert tim_next(t) == 6
-    tim_tick(mut t, 1, 0, 0, false, false)
+    tim_tick(mut t, 1, 0, 0, 0)
     assert tim_next(t) == 5
-    tim_tick(mut t, 3, 0, 0, false, false)
+    tim_tick(mut t, 3, 0, 0, 0)
     assert tim_next(t) == 2
-    tim_tick(mut t, 2, 0, 0, false, false)
+    tim_tick(mut t, 2, 0, 0, 0)
     assert tim_next(t) == tim_MAX_NEXT
     tim_write(mut t, 0x1F801104, 0x58)
     assert tim_next(t) == 6
@@ -189,11 +189,11 @@ test "timer-dump repeat toggle dot clock modes 09d8 and 0dd8" {
     tim_write(mut t, 0x1F801108, 5)
     tim_write(mut t, 0x1F801104, 0x5D8)
     assert tim_read(mut t, 0x1F801104) == 0x5D8
-    assert tim_tick(mut t, 0, 1, 0, false, false) == 0
-    assert tim_tick(mut t, 0, 5, 0, false, false) == 1
+    assert tim_tick(mut t, 0, 1, 0, 0) == 0
+    assert tim_tick(mut t, 0, 5, 0, 0) == 1
     assert tim_read(mut t, 0x1F801104) == 0x9D8
-    assert tim_tick(mut t, 0, 7, 0, false, false) == 0
+    assert tim_tick(mut t, 0, 7, 0, 0) == 0
     assert tim_read(mut t, 0x1F801104) == 0xDD8
-    assert tim_tick(mut t, 0, 7, 0, false, false) == 1
+    assert tim_tick(mut t, 0, 7, 0, 0) == 1
     assert tim_read(mut t, 0x1F801104) == 0x9D8
 }

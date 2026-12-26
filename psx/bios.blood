@@ -225,7 +225,7 @@ pub fn bios_sector(mut m: Machine, lba: i32) -> bool {
 
 // ---- the ROM ----
 
-priv fn bios_table_code(mut a: Asm, table: u32) {
+priv fn bios_table_code(mut a: Asm, table: u32, id: u32) {
     // The code of a retail kernel's three dispatchers.
     a.imm(15, 0, R_T0, 0)
     a.addiu(R_T0, R_T0, table)
@@ -233,7 +233,7 @@ priv fn bios_table_code(mut a: Asm, table: u32) {
     a.words[a.words.len() - 1] = (R_T1 << 16) | (R_T2 << 11) | (2 << 6)
     a.reg(32, R_T2, R_T2, R_T0)
     a.lw(R_T2, 0, R_T2)
-    a.nop()
+    a.addiu(R_T0, 0, id)
     a.jr(R_T2)
 }
 
@@ -305,7 +305,7 @@ pub fn bios_tables(mut m: Machine) {
     let tables: [u32; 3] = [BIOS_TABLE_A, BIOS_TABLE_B, BIOS_TABLE_C]
     for i in 0..3 {
         let d = Asm.new(at[i])
-        bios_table_code(mut d, tables[i])
+        bios_table_code(mut d, tables[i], 0xA0 + i.to_u32() * 0x10)
         bios_place(mut m, d)
     }
     bios_vectors(mut m)
@@ -358,9 +358,25 @@ priv fn bios_handoff(mut m: Machine) {
     gte_write(mut m.gte, 62, 0x100)
     let reverb: [u32; 32] = [0x033d, 0x0231, 0x7e00, 0x5000, 0xb400, 0xb000, 0x4c00, 0xb000, 0x6000, 0x5400, 0x1ed6, 0x1a31, 0x1d14, 0x183b, 0x1bc2, 0x16b2, 0x1a32, 0x15ef, 0x15ee, 0x1055, 0x1334, 0x0f2d, 0x11f6, 0x0c5d, 0x1056, 0x0ae1, 0x0ae0, 0x07a2, 0x0464, 0x0232, 0x8000, 0x8000]
     bios_w16(mut m, 0x1F80_1DAA, 0x8000)
+    bios_w16(mut m, 0x1F80_1DA6, 0xE128)
+    bios_w16(mut m, 0x1F80_1DAC, 4)
     for i in 0..32 { bios_w16(mut m, 0x1F80_1DC0 + i.to_u32() * 2, reverb[i]) }
     let regs: [(u32, u32); 10] = [(0x1F80_1DA2, 0xE128), (0x1F80_1D98, 0xFFFF), (0x1F80_1D9A, 0xFF), (0x1F80_1DB0, 0), (0x1F80_1DB2, 0), (0x1F80_1D84, 0x5EBC), (0x1F80_1D86, 0x5EBC), (0x1F80_1D80, 0x3FFF), (0x1F80_1D82, 0x37EF), (0x1F80_1DAA, 0xC085)]
     for e in regs { bios_w16(mut m, e.0, e.1) }
+}
+
+// What a restart from inside a game leaves: the display on, the logo's projection, the sound muted.
+pub fn bios_warm_state(mut m: Machine) {
+    bios_w32(mut m, 0x1F80_1814, 0x0300_0000)
+    gte_write(mut m.gte, 56, 0x0140_0000)
+    gte_write(mut m.gte, 57, 0x00F0_0000)
+    gte_write(mut m.gte, 58, 0x400)
+    gte_write(mut m.gte, 61, 0x155)
+    gte_write(mut m.gte, 62, 0x100)
+    bios_w16(mut m, 0x1F80_1D80, 0)
+    bios_w16(mut m, 0x1F80_1D82, 0)
+    bios_w16(mut m, 0x1F80_1D84, 0)
+    bios_w16(mut m, 0x1F80_1D86, 0)
 }
 
 // Starts the program the user opened, or the disc's.
@@ -377,6 +393,7 @@ priv fn bios_start(mut m: Machine) -> BiosStep {
     if m.exe_pending {
         m.exe_pending = false
         let exe = std.mem.take(mut m.exe)
+        files_cd_start(mut m)
         let _ = exe_load(mut m, exe.view_of())
         m.exe = move exe
         // A program put straight into memory starts with interrupts on, as from Sony's menu.

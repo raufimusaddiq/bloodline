@@ -282,6 +282,7 @@ priv fn gpu_clip_box(g: Gpu, x0: i32, y0: i32, x1: i32, y1: i32) -> i64 {
 
 /// What a shape costs the GPU, in CPU cycles: so much a pixel, measured on hardware.
 @inline
+@overflow(wrap)
 priv fn gpu_area_cost(area: i64, textured: bool, abe: bool, depth: i32) -> u64 {
     if area <= 0 { return 0 }
     let k: u64 = 527

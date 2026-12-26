@@ -256,7 +256,10 @@ priv fn tim_gate(mut tc: tim_Counter, idx: u32, clocks: u32, hblank: bool, vblan
     clocks
 }
 
-pub fn tim_tick(mut t: Timers, cycles: i32, dots: i32, hblanks: i32, hblank: bool, vblank: bool) -> u32 {
+/// `blank` is what the screen is doing now: bit 0 between two lines, bit 1 between two pictures.
+pub fn tim_tick(mut t: Timers, cycles: i32, dots: i32, hblanks: i32, blank: u32) -> u32 {
+    let hblank = (blank & 1) != 0
+    let vblank = (blank & 2) != 0
     let cyc: u32 = if cycles > 0 { cycles.to_u32() } else { 0 }
     let dts: u32 = if dots > 0 { dots.to_u32() } else { 0 }
     let hbl: u32 = if hblanks > 0 { hblanks.to_u32() } else { 0 }

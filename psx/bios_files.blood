@@ -2257,7 +2257,7 @@ priv fn files_load_run(mut m: Machine, path: u32, header: u32, load_body: u32, s
         let fsz = files_st_get(mut m, state, 7)
         files_st_set(mut m, state, 8, ta)
         files_st_set(mut m, state, 9, ts)
-        if ts == 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
+        if ts == 0 || ts.to_i32() < 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
             files_st_set(mut m, state, 1, 1)
             files_st_set(mut m, state, 0, 0)
             return .Done
@@ -2581,6 +2581,13 @@ BOOTSTRAP LOADER
         let events = bios_r32(mut m, files_F_BOOT + files_B_EVENTS)
         let threads = bios_r32(mut m, files_F_BOOT + files_B_THREADS)
         kernel_init(mut m, events, threads)
+        // A warm boot must still restore the call tables and the private state that cold reset set.
+        bios_tables(mut m)
+        lib_init(mut m)
+        pads_init(mut m)
+        kernel_set_stack(mut m, bios_r32(mut m, files_F_BOOT + files_B_STACK))
+        bios_w32(mut m, 0x1F80_1074, 0)
+        bios_w32(mut m, 0x1F80_1070, 0)
         files_write_ptrs(mut m)
         files_cd_hardware(mut m)
         files_cd_relink(mut m, events)
@@ -2642,7 +2649,7 @@ BOOTSTRAP LOADER
         let ts = bios_r32(mut m, files_F_BOOT_HDR + 0x0C)
         let fsz = bios_r32(mut m, files_F_BOOT + files_B_BOOT_SIZE)
         bios_w32(mut m, files_F_BOOT + files_B_BODY_I, 0)
-        if ts == 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
+        if ts == 0 || ts.to_i32() < 0 || (ts & 0x7FF) != 0 || fsz <= 2048 {
             bios_w32(mut m, files_F_BOOT + files_B_BODY_COUNT, 0)
         } else {
             bios_w32(mut m, files_F_BOOT + files_B_BODY_COUNT, ts >> 11)
@@ -2701,7 +2708,7 @@ BOOTSTRAP LOADER
         m.cpu.r[28] = bios_r32(mut m, files_F_BOOT_HDR + 4)
         m.cpu.r[29] = stack
         m.cpu.r[30] = stack
-        m.cpu.r[31] = files_F_HANG
+        m.cpu.r[31] = kern_BOOT_RETURN
         m.cpu.sr = m.cpu.sr & 0xFFFF_FBFA
         bios_w32(mut m, files_F_BOOT + files_B_PHASE, 0)
         return .Done
@@ -3028,6 +3035,12 @@ pub fn files_cd_relink(mut m: Machine, events: u32) {
         bios_w32(mut m, p + 16, 0)
         bios_w32(mut m, files_S_CDINIT + (8 + i) * 4, 0xF100_0000 | i)
     }
+}
+
+/// For a program opened without a disc: the disc events and handlers every program finds.
+pub fn files_cd_start(mut m: Machine) {
+    files_cd_hardware(mut m)
+    files_cd_relink(mut m, kernel_config_get(mut m, 1))
 }
 
 priv fn files_dev_open_cd_plain(mut m: Machine) -> BiosStep {
@@ -3722,6 +3735,11 @@ priv fn files_run(mut m: Machine, id: u32) -> BiosStep {
         if slot == 31 {
             // A(A0) warm boot
             if m.cpu.r[17] == 0 {
+                bios_warm_state(mut m)
+                // The last SetConf values, not SYSTEM.CNF, are the warm boot's configuration.
+                bios_w32(mut m, files_F_BOOT + files_B_THREADS, kernel_config_get(mut m, 0))
+                bios_w32(mut m, files_F_BOOT + files_B_EVENTS, kernel_config_get(mut m, 1))
+                bios_w32(mut m, files_F_BOOT + files_B_STACK, kernel_config_get(mut m, 2))
                 files_reset_warm(mut m)
                 files_setup_io(mut m, 0)
                 bios_w32(mut m, files_F_BOOT + files_B_WARM, 1)
@@ -4138,6 +4156,9 @@ priv const files_CD_REG: u32 = 0x1F80_1800
 /// Leaves the controller and its interrupts as the kernel's own CD start does.
 @overflow(wrap)
 priv fn files_cd_hardware(mut m: Machine) {
+    files_cd_forget(mut m)
+    // Like the retail CD init's dummy writes, the garbage word at 0 ends as 3.
+    bios_w32(mut m, 0, 3)
     bios_w32(mut m, files_F_IRQA0, 1)
     bios_w32(mut m, files_F_IRQA1, 1)
     bios_w32(mut m, files_S_CDHAND, 0)
@@ -4170,6 +4191,20 @@ priv fn files_cd_irq(mut m: Machine, slot: u32) -> BiosStep {
         bios_w32(mut m, 0x1F80_10F4, (bios_r32(mut m, 0x1F80_10F4) & 0x00FF_FFFF) | 0x8800_0000)
         return bios_finish(mut m, 1)
     }
+    if m.bios_cd_due {
+        m.bios_cd_due = false
+        let spec = m.bios_cd[0]
+        for i in 1u64..8 { m.bios_cd[i - 1] = m.bios_cd[i] }
+        if m.bios_cd_count > 0 { m.bios_cd_count -= 1 }
+        if m.bios_cd_count > 0 {
+            m.bios_cd_at = m.cycle + files_CD_SHORT
+            m.next_event = 0
+        }
+        bios_w32(mut m, 0x1F80_1070, ~4u32)
+        if spec == 0 { return bios_finish(mut m, 1) }
+        m.cpu.r[17] = 1
+        return files_cd_deliver(mut m, spec)
+    }
     bios_w8(mut m, files_CD_REG, 1)
     let flags = bios_r8(mut m, files_CD_REG + 3)
     bios_w8(mut m, files_CD_REG + 3, flags & 0x1F)
@@ -4198,6 +4233,33 @@ priv fn files_cd_irq(mut m: Machine, slot: u32) -> BiosStep {
     files_cd_deliver(mut m, spec)
 }
 
+/// A disc command returns at once and ends `after` cycles later with an interrupt that delivers `spec`,
+/// so that a program can start to wait for it in between.
+@overflow(wrap)
+priv fn files_cd_later(mut m: Machine, spec: u32, after: u64) {
+    if m.bios_cd_count >= 8 { return }
+    m.bios_cd[m.bios_cd_count.to_u64()] = spec
+    m.bios_cd_count += 1
+    if m.bios_cd_at == 0 && !m.bios_cd_due { m.bios_cd_at = m.cycle + after }
+    m.next_event = 0
+}
+
+/// The drive could not do it: the error codes for A(94h), and the event.
+priv fn files_cd_failed(mut m: Machine, code: u32) {
+    bios_w32(mut m, files_F_CDERR1, files_cd_status(mut m) | 1)
+    bios_w32(mut m, files_F_CDERR2, code)
+    files_cd_later(mut m, 0x8000, files_CD_SHORT)
+}
+
+priv const files_CD_SHORT: u64 = 50_000
+priv const files_CD_LONG: u64 = 300_000
+
+priv fn files_cd_forget(mut m: Machine) {
+    m.bios_cd_count = 0
+    m.bios_cd_at = 0
+    m.bios_cd_due = false
+}
+
 priv fn files_cd_deliver(mut m: Machine, spec: u32) -> BiosStep {
     m.cpu.r[9] = 7
     bios_call(mut m, 0xB0, 0xF000_0003, spec)
@@ -4206,48 +4268,25 @@ priv fn files_cd_deliver(mut m: Machine, spec: u32) -> BiosStep {
 @overflow(wrap)
 priv fn files_cd_api_trap(mut m: Machine, slot: u32) -> BiosStep {
     if slot == 23 {
-        if m.cpu.r[17] == 0 {
-            let src = bios_home(mut m, 0)
-            let mm = bios_r8(mut m, src)
-            let ss = bios_r8(mut m, src + 1)
-            let ff = bios_r8(mut m, src + 2)
-            if !cd_loaded(m.cd) || !disc_is_bcd(mm.to_u8()) || !disc_is_bcd(ss.to_u8()) || !disc_is_bcd(ff.to_u8()) {
-                return bios_finish(mut m, 0)
-            }
-            let lba = disc_lba_from_bcd(mm.to_u8(), ss.to_u8(), ff.to_u8())
-            if lba < 0 { return bios_finish(mut m, 0) }
-            bios_w32(mut m, files_F_ASYNC_LBA, lba.to_u32())
-            bios_w32(mut m, bios_local(m, 7), 1)
-            m.cpu.r[17] = 1
-        }
-        if bios_r32(mut m, bios_local(m, 7)) == 1 {
-            bios_w32(mut m, bios_local(m, 7), 2)
-            return files_cd_deliver(mut m, 0x20)
-        }
+        let src = bios_home(mut m, 0)
+        let mm = bios_r8(mut m, src).to_u8()
+        let ss = bios_r8(mut m, src + 1).to_u8()
+        let ff = bios_r8(mut m, src + 2).to_u8()
+        if !cd_loaded(m.cd) { files_cd_failed(mut m, 0x80); return bios_finish(mut m, 1) }
+        if !disc_is_bcd(mm) || !disc_is_bcd(ss) || !disc_is_bcd(ff) { files_cd_failed(mut m, 0x10); return bios_finish(mut m, 1) }
+        let lba = disc_lba_from_bcd(mm, ss, ff)
+        bios_w32(mut m, files_F_ASYNC_LBA, lba.to_u32())
+        if lba < 0 || lba >= cd_disc(m.cd).leadout_lba { files_cd_failed(mut m, 0x04) } else { files_cd_later(mut m, 0x20, files_CD_LONG) }
         return bios_finish(mut m, 1)
     }
     if slot == 24 {
-        if m.cpu.r[17] == 0 {
-            bios_w8(mut m, bios_home(mut m, 0), files_cd_status(mut m))
-            bios_w32(mut m, bios_local(m, 7), 1)
-            m.cpu.r[17] = 1
-        }
-        if bios_r32(mut m, bios_local(m, 7)) == 1 {
-            bios_w32(mut m, bios_local(m, 7), 2)
-            return files_cd_deliver(mut m, 0x20)
-        }
+        bios_w8(mut m, bios_home(mut m, 0), files_cd_status(mut m))
+        files_cd_later(mut m, 0x20, files_CD_SHORT)
         return bios_finish(mut m, 1)
     }
     if slot == 26 {
-        if m.cpu.r[17] == 0 {
-            bios_w32(mut m, files_F_ASYNC_MODE, bios_home(mut m, 0) & 0xFF)
-            bios_w32(mut m, bios_local(m, 7), 1)
-            m.cpu.r[17] = 1
-        }
-        if bios_r32(mut m, bios_local(m, 7)) == 1 {
-            bios_w32(mut m, bios_local(m, 7), 2)
-            return files_cd_deliver(mut m, 0x20)
-        }
+        bios_w32(mut m, files_F_ASYNC_MODE, bios_home(mut m, 0) & 0xFF)
+        files_cd_later(mut m, 0x20, files_CD_SHORT)
         return bios_finish(mut m, 1)
     }
     if slot == 25 {
@@ -4276,9 +4315,8 @@ priv fn files_cd_api_trap(mut m: Machine, slot: u32) -> BiosStep {
             while idx < count {
                 let lba64 = (bios_r32(mut m, files_F_ASYNC_LBA) + idx).to_u64()
                 if lba64 < 150 || lba64 >= lead.to_u64() {
-                    bios_w32(mut m, files_F_CDERR1, files_cd_status(mut m))
-                    bios_w32(mut m, files_F_CDERR2, 0x20)
-                    return bios_finish(mut m, 0)
+                    files_cd_failed(mut m, 0x04)
+                    return bios_finish(mut m, 1)
                 }
                 let lba = lba64.to_i32()
                 if !bios_sector(mut m, lba) {
@@ -4314,14 +4352,8 @@ priv fn files_cd_api_trap(mut m: Machine, slot: u32) -> BiosStep {
             bios_w32(mut m, files_F_ASYNC_LBA, bios_r32(mut m, files_F_ASYNC_LBA) + count)
             bios_w32(mut m, bios_local(m, 7), 2)
         }
-        if bios_r32(mut m, bios_local(m, 7)) == 2 {
-            bios_w32(mut m, bios_local(m, 7), 3)
-            return files_cd_deliver(mut m, 0x40)
-        }
-        if bios_r32(mut m, bios_local(m, 7)) == 3 {
-            bios_w32(mut m, bios_local(m, 7), 4)
-            return files_cd_deliver(mut m, 0x80)
-        }
+        files_cd_later(mut m, 0x40, files_CD_LONG)
+        files_cd_later(mut m, 0x80, files_CD_SHORT)
         return bios_finish(mut m, 1)
     }
     if slot == 27 {

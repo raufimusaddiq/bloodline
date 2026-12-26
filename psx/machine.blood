@@ -42,6 +42,12 @@ pub struct Machine {
     pub dma_due: [u64; 7]
     /// When the GPU will have drawn everything it was given.
     pub gpu_until: u64
+    /// Events of the BIOS's own disc commands, still to come, and when the next one's interrupt is.
+    pub bios_cd: [u32; 8]
+    pub bios_cd_count: u32
+    pub bios_cd_at: u64
+    /// That interrupt has been raised and not yet been answered.
+    pub bios_cd_due: bool
     pub mdec_in_addr: u32
     pub mdec_in_left: u32
     pub mdec_out_addr: u32
@@ -120,6 +126,10 @@ pub fn Machine.new() -> Machine {
         frame_done: false
         dma_due: [0u64; 7]
         gpu_until: 0
+        bios_cd: [0u32; 8]
+        bios_cd_count: 0
+        bios_cd_at: 0
+        bios_cd_due: false
         mdec_in_addr: 0
         mdec_in_left: 0
         mdec_out_addr: 0
@@ -184,8 +194,9 @@ pub fn mach_timers(mut m: Machine) {
     m.tim_at = m.cycle
     m.tim_dots += dots
     m.tim_hbl += hbl
-    let hb = if tim_hblank_used(m.timers) { gpu_in_hblank(m.gpu) } else { false }
-    let bits = tim_tick(mut m.timers, d.to_i32(), dots.to_i32(), hbl.to_i32(), hb, gpu_in_vblank(m.gpu))
+    let blank: u32 = if gpu_in_vblank(m.gpu) { 2 } else { 0 }
+    if tim_hblank_used(m.timers) && gpu_in_hblank(m.gpu) { blank |= 1 }
+    let bits = tim_tick(mut m.timers, d.to_i32(), dots.to_i32(), hbl.to_i32(), blank)
     if bits != 0 { mach_raise(mut m, bits << 4) }
 }
 
@@ -268,6 +279,11 @@ pub fn mach_events(mut m: Machine) {
     mach_sio(mut m)
     mach_dma_finish(mut m)
     mach_spu(mut m)
+    if m.bios_cd_at != 0 && m.cycle >= m.bios_cd_at {
+        m.bios_cd_at = 0
+        m.bios_cd_due = true
+        mach_raise(mut m, 4)
+    }
 }
 
 /// Pick the next cycle at which a device has something to do.
@@ -288,6 +304,7 @@ pub fn mach_schedule(mut m: Machine) {
         let due = m.dma_due[ch]
         if due != 0 && due < t { t = due }
     }
+    if m.bios_cd_at != 0 && m.bios_cd_at < t { t = m.bios_cd_at }
     if t <= m.cycle { t = m.cycle + 1 }
     m.next_event = t
 }

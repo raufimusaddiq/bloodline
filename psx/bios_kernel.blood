@@ -32,6 +32,9 @@ priv const kern_H_IRQ: u32 = 0x74D0
 priv const kern_H_TIMERS: u32 = 0x74E0
 pub const kern_B5B_ACK: u32 = 0x262C
 priv const kern_B5B_STUB: u32 = 0x2000
+// The start of the card interrupt handler: games replace five words of it at +28h.
+priv const kern_EARLY_CARD: u32 = 0x2A00
+pub const kern_BOOT_RETURN: u32 = 0x6000
 
 // Code the kernel puts in RAM for the CPU to run.
 priv const kern_GETCAUSE: u32 = 0x0C70
@@ -54,6 +57,7 @@ priv const kern_SLOT_IRQ: u32 = 1
 priv const kern_SLOT_TVER: u32 = 2
 priv const kern_SLOT_THAND: u32 = 6
 priv const kern_SLOT_CLEARPAD: u32 = 10
+priv const kern_SLOT_PADOUT: u32 = 11
 
 // Internal trap ids.
 priv const kern_T_SYSCALL: u32 = 0x400
@@ -334,7 +338,10 @@ priv fn kern_place_mips(mut m: Machine) {
     b.li(R_T0, bios_r32(mut m, BIOS_ROM + (kern_ROM_SLOT + kern_SLOT_CLEARPAD) * 4))
     b.jr(R_T0)
     bios_place(mut m, b)
-    let p1 = kern_return_one_asm(kern_B5B_STUB + 0x7A0)
+    // SetPadOutput, which games find at +7A0h.
+    let p1 = Asm.new(kern_B5B_STUB + 0x7A0)
+    p1.li(R_T0, bios_r32(mut m, BIOS_ROM + (kern_ROM_SLOT + kern_SLOT_PADOUT) * 4))
+    p1.jr(R_T0)
     bios_place(mut m, p1)
     // Games look these two up here: start reading the pads, and stop.
     let started: u32 = (pads_BASE + pads_PAD_STARTED) & 0xFFFF
@@ -347,8 +354,33 @@ priv fn kern_place_mips(mut m: Machine) {
         p.word((if i == 0 { 0xAD02_0000u32 } else { 0xAD00_0000u32 }) | started)
         bios_place(mut m, p)
     }
+    // A boot executable that returns calls A(A1) with ("B", 38Ch), like the retail kernel.
+    let br = Asm.new(kern_BOOT_RETURN)
+    br.li(R_T0, 0xA0)
+    br.li(R_T1, 0xA1)
+    br.li(R_A0, 0x42)
+    br.li(R_A1, 0x38C)
+    br.jr(R_T0)
+    bios_place(mut m, br)
     // Games erase this to stop the pads taking back the screen's interrupt.
     bios_w32(mut m, kern_B5B_ACK, 1)
+    // Games' card patches look up the early handler through the exception
+    // handler's first patch slot, then replace words at its +28h.
+    let e = Asm.new(kern_EARLY_CARD)
+    e.jr(R_RA)
+    for _ in 0..18 { e.nop() }
+    bios_place(mut m, e)
+}
+
+/// Points the exception handler's first patch slot at the early card handler,
+/// the way retail's InitCARD2 does so card patches can find it.
+pub fn kernel_install_early_card(mut m: Machine) {
+    let h = bios_r32(mut m, BIOS_TABLE_C + 6 * 4)
+    let early = kern_EARLY_CARD
+    bios_w32(mut m, h + 0x70, 0x3C02_0000 | (early >> 16))
+    bios_w32(mut m, h + 0x74, 0x2442_0000 | (early & 0xFFFF))
+    bios_w32(mut m, h + 0x78, 0x0040_F809)
+    bios_w32(mut m, h + 0x7C, 0)
 }
 
 // ---- kernel heap ----
@@ -716,6 +748,14 @@ pub fn kernel_init(mut m: Machine, events: u32, threads: u32) {
 
 pub fn kernel_alloc(mut m: Machine, size: u32) -> u32 {
     kern_heap_malloc(mut m, size)
+}
+
+pub fn kernel_set_stack(mut m: Machine, v: u32) {
+    bios_w32(mut m, kern_CONFIG + 8, v)
+}
+
+pub fn kernel_config_get(mut m: Machine, i: u32) -> u32 {
+    bios_r32(mut m, kern_CONFIG + i * 4)
 }
 
 pub fn kernel_enqueue(mut m: Machine, priority: u32, struc: u32) {
@@ -1086,6 +1126,8 @@ priv fn kern_syscall_trap(mut m: Machine) -> BiosStep {
     let thread = kern_current_thread(mut m)
     let cause = bios_r32(mut m, thread + 0x98)
     let ex = cause & 0x3C
+    // A(40h), replaced by a program, came back: the exception ends as if handled.
+    if m.cpu.r[17] == 0xFFFF_FFFF { return bios_finish(mut m, 0) }
     if m.cpu.r[17] == 0 {
         if ex == 0 {
             return bios_finish(mut m, 0)
@@ -1132,8 +1174,8 @@ priv fn kern_syscall_trap(mut m: Machine) -> BiosStep {
     if ex == 0x20 {
         return kern_redirect_return(mut m)
     }
-    let a40 = bios_r32(mut m, 0x200 + 0x40 * 4)
-    kern_redirect_to(mut m, a40)
+    m.cpu.r[17] = 0xFFFF_FFFF
+    bios_call(mut m, bios_r32(mut m, 0x200 + 0x40 * 4), 0, 0)
 }
 
 // ---- configuration ----
@@ -1148,6 +1190,8 @@ priv fn kern_set_conf(mut m: Machine) -> BiosStep {
     let old_t = bios_r32(mut m, kern_CONFIG + 0)
     let old_e = bios_r32(mut m, kern_CONFIG + 4)
     let old_s = bios_r32(mut m, kern_CONFIG + 8)
+    // Entering and leaving a critical section, each a system call, clears bits 1 to 3 on the way.
+    let sr = (m.cpu.sr & ~0xFu32) | 0x401
     bios_w32(mut m, kern_CONFIG + 0, th)
     bios_w32(mut m, kern_CONFIG + 4, ev)
     bios_w32(mut m, kern_CONFIG + 8, st)
@@ -1155,7 +1199,7 @@ priv fn kern_set_conf(mut m: Machine) -> BiosStep {
     mach_irq(mut m)
     if kern_setup(mut m, ev, th) {
         files_cd_relink(mut m, ev)
-        m.cpu.sr = m.cpu.sr | 0x401u32
+        m.cpu.sr = sr
         mach_irq(mut m)
         return .Done
     }
@@ -1164,7 +1208,7 @@ priv fn kern_set_conf(mut m: Machine) -> BiosStep {
     bios_w32(mut m, kern_CONFIG + 8, old_s)
     let _ = kern_setup(mut m, old_e, old_t)
     files_cd_relink(mut m, old_e)
-    m.cpu.sr = m.cpu.sr | 0x401u32
+    m.cpu.sr = sr
     mach_irq(mut m)
     .Done
 }
@@ -1318,4 +1362,5 @@ pub fn kernel_rom(mut a: Asm) {
     a.entry(0, 0x9D, kern_GETCONF)
     a.words[(kern_ROM_SLOT + kern_SLOT_CLEARPAD).to_u64()] = a.b[0x5B]
     a.entry(1, 0x5B, kern_B5B_STUB)
+    a.words[(kern_ROM_SLOT + kern_SLOT_PADOUT).to_u64()] = kern_plain_stub(mut a, pads_T_OUTPUT)
 }

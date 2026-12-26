@@ -373,7 +373,6 @@ pub fn lib_strtok(mut m: Machine, str: u32, delim: u32) -> u32 {
             }
             if all_same {
                 while bios_r8(mut m, q) != 0 && bios_r8(mut m, q) == first { q += 1 }
-                if bios_r8(mut m, q) != 0 { q += 1 }
             }
         }
     }
@@ -608,7 +607,10 @@ pub fn lib_strtoul(mut m: Machine, src: u32, endptr: u32, base: u32) -> u32 {
 }
 
 pub fn lib_atob(mut m: Machine, src: u32, dst: u32) -> u32 {
-    if src == 0 { return 0 }
+    if src == 0 {
+        bios_w32(mut m, dst, 0)
+        return 0
+    }
     let (v, p) = lib_num_value(mut m, src, 10, true)
     bios_w32(mut m, dst, v)
     p
@@ -1092,36 +1094,6 @@ pub fn lib_putchar(mut m: Machine, c_in: u32) {
     }
 }
 
-// Direct calls through the A(3C)/B(3D) vector were already recorded by the CPU hook; adjust that
-// byte rather than emitting it twice.
-@overflow(wrap)
-priv fn lib_putchar_direct(mut m: Machine, c_in: u32) {
-    let c = c_in & 0xFF
-    let len = m.tty.len()
-    if len == 0 { lib_putchar(mut m, c); return }
-    if c == 9 {
-        let col = bios_r32(mut m, lib_COL)
-        let n = 8 - (col & 7)
-        let sl = m.tty.slice_mut(len - 1, len)
-        sl[0] = 32
-        let k = 1u32
-        while k < n {
-            lib_putc_raw(mut m, 32)
-            k += 1
-        }
-        bios_w32(mut m, lib_COL, col + n)
-    } else if c == 10 {
-        let sl = m.tty.slice_mut(len - 1, len)
-        sl[0] = 13
-        lib_putc_raw(mut m, 10)
-        bios_w32(mut m, lib_COL, 0)
-    } else {
-        if c >= 32 && c <= 126 {
-            bios_w32(mut m, lib_COL, bios_r32(mut m, lib_COL) + 1)
-        }
-    }
-}
-
 @overflow(wrap)
 pub fn lib_puts(mut m: Machine, src: u32) {
     if src == 0 {
@@ -1323,7 +1295,7 @@ priv fn lib_gpu_wait_sync(mut m: Machine, tag: u32, initial: u32) -> u32 {
         bios_w32(mut m, lib_GPU_COUNT, count - 1)
         return 1
     }
-    if (status & 0x0400_0000) == 0 { return 1 }
+    if (status & 0x1000_0000) == 0 { return 1 }
     bios_w32(mut m, lib_GPU_STATUS, 0x0400_0000)
     bios_w32(mut m, lib_GPU_STATE, 0)
     0
@@ -1477,12 +1449,8 @@ pub fn lib_setmem(mut m: Machine, mb: u32) -> BiosStep {
     let value = reg & 0xFFFF_F8FF
     if mb == 2 {
         bios_w32(mut m, 0x1F80_1060, value)
-    } else if mb == 4 {
-        bios_w32(mut m, 0x1F80_1060, value | 0x400)
     } else if mb == 8 {
         bios_w32(mut m, 0x1F80_1060, value | 0x300)
-    } else if mb == 16 {
-        bios_w32(mut m, 0x1F80_1060, value | 0x700)
     } else {
         lib_emit_str(mut m, "Effective memory must be 2/4/8/16 MBytes")
         lib_putchar(mut m, 10)
@@ -1677,7 +1645,6 @@ priv fn lib_printf(mut m: Machine) -> BiosStep {
                 more_after_width = false
             }
         }
-        if flag_center { flag_lj = false }
         let mut_precision = -1i32
         if mut_c == 46 {
             mut_precision = 0
@@ -1821,7 +1788,7 @@ priv fn lib_printf(mut m: Machine) -> BiosStep {
                 pos -= 1
                 buf[pos.to_u64()] = prefix
             }
-            if flag_alt && info.pre0 != 0 && mut_longvalue != 0 {
+            if flag_alt && info.pre0 != 0 && (mut_longvalue != 0 || mut_c == 112) {
                 let first: u8 = if pos < 100 { buf[pos.to_u64()] } else { 0 }
                 if first != info.pre0 {
                     pos -= 1
@@ -1924,6 +1891,8 @@ priv fn lib_printf(mut m: Machine) -> BiosStep {
             carry_pos = 0
             carry_len = mut_si
         } else {
+            buf[0] = 37
+            buf[1] = (mut_c & 0xFF).to_u8()
             lib_putchar(mut m, 37)
             if mut_c != 0 { lib_putchar(mut m, 0) }
             if mut_c != 0 { count += 2 } else { count += 1; advance = false }
@@ -2024,7 +1993,7 @@ pub fn lib_trap(mut m: Machine, id: u32) -> BiosStep {
     if id == 0x305 { return lib_circgetc_driver(mut m) }
     if id == 0x03F { return lib_printf(mut m) }
     if id == 0x13C || id == 0x03B { bios_ret(mut m, lib_getchar()); return .Done }
-    if id == 0x13D || id == 0x03C { lib_putchar_direct(mut m, bios_arg(mut m, 0)); return .Done }
+    if id == 0x13D || id == 0x03C { lib_putchar(mut m, bios_arg(mut m, 0)); return .Done }
     if id == 0x13E || id == 0x03D { bios_ret(mut m, lib_gets(mut m, bios_arg(mut m, 0))); return .Done }
     if id == 0x13F || id == 0x03E { lib_puts(mut m, bios_arg(mut m, 0)); return .Done }
     if id == 0x151 { bios_ret(mut m, lib_krom_raw_add(bios_arg(mut m, 0))); return .Done }

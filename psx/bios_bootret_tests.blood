@@ -1,0 +1,25 @@
+namespace psx
+
+test "bios state boot program return calls systemerror b 38c" {
+    let a = Asm.new(0x10000)
+    // Hook A(1Bh) (strlen) to observe a0/a1 of the boot-return SystemError call.
+    a.li(R_T0, 0x200 + 0xA1 * 4)
+    a.li(R_T1, 0x10200)
+    a.sw(R_T1, 0, R_T0)
+    a.jr(R_RA)
+    while a.here() < 0x10200 { a.nop() }
+    a.li(R_T0, 0x180000)
+    a.sw(R_A0, 4, R_T0)
+    a.sw(R_A1, 8, R_T0)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T0)
+    let _ = zz_loop(mut a)
+    let exe = zz_make_exe(a)
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
+    let image = zz_make_iso(cnf, exe.view_of())
+    let m = zz_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert zz_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 0x42
+    assert bios_r32(mut m, 0x180008) == 0x38C
+}

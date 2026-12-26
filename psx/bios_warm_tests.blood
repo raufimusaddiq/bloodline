@@ -1,0 +1,82 @@
+namespace psx
+
+test "bios state warm resets gpu gte and mutes spu" {
+    let a = Asm.new(0x10000)
+    a.li(R_T0, 0x1FFF80)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    let second = a.bne_later(R_T1, 0)
+    a.li(R_T1, 1)
+    a.sw(R_T1, 0, R_T0)
+    // display off GP1 03h param 1
+    a.li(R_T0, 0x1F80_1814)
+    a.li(R_T1, 0x0300_0001)
+    a.sw(R_T1, 0, R_T0)
+    // GTE c24=0x11110000, c25=0x22220000
+    a.li(R_T0, 0x1111_0000)
+    a.word(0x48C8_C000)
+    a.li(R_T0, 0x2222_0000)
+    a.word(0x48C8_C800)
+    // SPU main volume L/R and reverb L/R
+    a.li(R_T0, 0x1F80_1D80)
+    a.li(R_T1, 0x1111_2222)
+    a.sw(R_T1, 0, R_T0)
+    a.li(R_T0, 0x1F80_1D84)
+    a.li(R_T1, 0x3333_4444)
+    a.sw(R_T1, 0, R_T0)
+    // Read SPU DTA/DTC from cold handoff into 0x1FFF90/0x1FFF94.
+    a.li(R_T0, 0x1F80_1DA6)
+    a.imm(37, R_T0, R_T1, 0)
+    a.nop()
+    a.li(R_T2, 0x1FFF90)
+    a.sw(R_T1, 0, R_T2)
+    a.li(R_T0, 0x1F80_1DAC)
+    a.imm(37, R_T0, R_T1, 0)
+    a.nop()
+    a.sw(R_T1, 4, R_T2)
+    // warm boot
+    a.li(R_T0, 0xA0)
+    a.li(R_T1, 0xA0)
+    a.jalr(R_T0)
+    let dead = a.here()
+    a.beq(0, 0, dead)
+    a.land(second)
+    a.li(R_T2, 0x180000)
+    a.li(R_T0, 0x1F80_1814)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    a.sw(R_T1, 4, R_T2)
+    a.word(0x4848_C000) // cfc2 t0, $24
+    a.nop()
+    a.li(R_T2, 0x180000)
+    a.sw(R_T0, 8, R_T2)
+    a.word(0x4848_C800) // cfc2 t0, $25
+    a.nop()
+    a.sw(R_T0, 0xC, R_T2)
+    a.li(R_T0, 0x1F80_1D80)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    a.sw(R_T1, 0x10, R_T2)
+    a.li(R_T0, 0x1F80_1D84)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    a.sw(R_T1, 0x14, R_T2)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T2)
+    let _ = zz_loop(mut a)
+    let exe = zz_make_exe(a)
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
+    let image = zz_make_iso(cnf, exe.view_of())
+    let m = zz_make_machine(image.view_of())
+    bios_test_step(mut m)
+    assert zz_boot(mut m, image.view_of())
+    // Cold handoff set the SPU transfer address/control values OpenBIOS leaves.
+    assert bios_r32(mut m, 0x1FFF90) == 0xE128
+    assert bios_r32(mut m, 0x1FFF94) == 4
+    // Warm boot leaves display on, the logo GTE projection, and mutes the SPU like OpenBIOS.
+    assert bios_r32(mut m, 0x180004) == 0x1400_2000
+    assert bios_r32(mut m, 0x180008) == 0x0140_0000
+    assert bios_r32(mut m, 0x18000C) == 0x00F0_0000
+    assert bios_r32(mut m, 0x180010) == 0
+    assert bios_r32(mut m, 0x180014) == 0
+}

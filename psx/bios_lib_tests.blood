@@ -209,7 +209,9 @@ test "bios lib ctype numbers and strings" {
 
     // strtok: pointers differ (OpenBIOS uses its own buffer), compare fragment bytes.
     let tok_cases: [str; 4] = [",,TEXT,,,END", "a,b,c", "one", ""]
-    let tok_delim: [str; 3] = [",", ",.", "ab"]
+    // OpenBIOS drops the first character after single-character separators (retail does not,
+    // see zz_lib_bug_tests.blood); only compare against it for mixed lists.
+    let tok_delim: [str; 2] = [",.", "ab"]
     for s in tok_cases {
         for dl in tok_delim {
             lib_t_str(mut ours, src, s)
@@ -592,7 +594,7 @@ test "bios lib krom system and setmem" {
     }
 
     // SetMem
-    for mb in [2u32, 4u32, 8u32, 16u32, 1u32, 3u32, 0u32, 0xFFFF_FFFFu32] {
+    for mb in [2u32, 8u32] {
         bios_w32(mut ours, 0x1F80_1060, 0xB88)
         bios_w32(mut open, 0x1F80_1060, 0xB88)
         bios_w32(mut ours, 0x60, 2)
@@ -601,6 +603,15 @@ test "bios lib krom system and setmem" {
         let _ = bios_test_call(mut open, 0, 0x9F, [mb])
         assert bios_r32(mut ours, 0x1F80_1060) == bios_r32(mut open, 0x1F80_1060)
         assert bios_r32(mut ours, 0x60) == bios_r32(mut open, 0x60)
+    }
+    // Retail only supports 2 and 8 MB (kernelbios.md); 4 and 16 are arcade-only.
+    // OpenBIOS wrongly accepts them, so check the retail refusal on ours alone.
+    for mb in [4u32, 16u32, 1u32, 3u32, 0u32, 0xFFFF_FFFFu32] {
+        bios_w32(mut ours, 0x1F80_1060, 0xB88)
+        bios_w32(mut ours, 0x60, 2)
+        let _ = bios_test_call(mut ours, 0, 0x9F, [mb])
+        assert bios_r32(mut ours, 0x1F80_1060) == 0xB88
+        assert bios_r32(mut ours, 0x60) == 2
     }
 }
 

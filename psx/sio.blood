@@ -161,6 +161,11 @@ pub fn sio_rumble(s: Sio, pad: u32) -> u32 {
     if p.rumble_m2 { r | 0x100 } else { r }
 }
 
+/// Byte `i` that a poll sends to a controller, after the command itself.
+pub fn sio_pad_output(mut s: Sio, pad: u32, i: u32, b: u8) {
+    if pad == 0 { sio_rumble_byte(mut s.pad0, i, b) } else { sio_rumble_byte(mut s.pad1, i, b) }
+}
+
 pub fn sio_card_view(s: Sio, slot: u32) -> [u8] {
     if slot == 0 { s.card0.mem.view_of() } else { s.card1.mem.view_of() }
 }

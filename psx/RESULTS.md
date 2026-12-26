@@ -12,7 +12,8 @@ BIOS uses, because games look there. `intro.blood` draws the start screen.
 
 Different on purpose: discs and memory cards are read directly, not through the drive and the card port, so
 loading is quicker; a disc error is logged and the game goes on, where Sony's stops; the ways to replace a
-broken card sector or to use a multitap are missing.
+broken card sector or to use a multitap are missing. A disc command that a program starts by itself (A(78h) to
+A(81h)) ends later with its events, as on the console.
 
 The GBA has no ROM at all. `../gba/bios.blood` answers the BIOS calls. Its sound calls do nothing, and Stop
 works like Halt.
@@ -23,31 +24,32 @@ homebrew programs end on the same picture (the last one is a moving scene), the 
 patterns and reset match, and the ps1-tests below give the same results. Three commercial games
 were played on ours, saved to a memory card and loaded again; two of those saves were loaded on OpenBIOS too.
 
-## 3. ps1-tests (17 pass, 21 fail, 10 not judged)
+## 3. ps1-tests (18 pass, 20 fail, 10 not judged)
 A pass means every reference TTY line appears in order and/or the picture is pixel-identical at 15 bits
 (whole VRAM, or the 320x240 screen where the reference has leftovers elsewhere). cdrom tests ran with a
-made-up disc. disc-swap waits for someone to open the lid; with a disc changed while it runs, it goes through
+made-up disc. Lines with measured times count only when every digit is the same: in gpu/bandwidth and
+dma/chopping most of ours are within 1 to 5% of the console's. gpu/lines draws one line in a colour the program never sets. disc-swap waits for someone to open the lid; with a disc changed while it runs, it goes through
 to "Disc detected".
 
 | Test | Result | Detail |
 | --- | --- | --- |
 | cdrom/disc-swap/disc-swap | FAIL | TTY 5/11 lines |
-| cdrom/getloc/getloc | FAIL | TTY 23/44 lines |
+| cdrom/getloc/getloc | FAIL | TTY 32/44 lines |
 | cdrom/terminal/terminal | not judged (no automatic reference) |  |
 | cdrom/timing/timing | FAIL | TTY 2/19 lines |
-| cpu/access-time/access-time | FAIL | TTY 4/22 lines |
+| cpu/access-time/access-time | FAIL | TTY 5/22 lines |
 | cpu/code-in-io/code-in-io | PASS | TTY 10/10 lines |
 | cpu/cop/cop | PASS | TTY 19/19 lines |
-| cpu/io-access-bitwidth/io-access-bitwidth | FAIL | TTY 39/64 lines |
+| cpu/io-access-bitwidth/io-access-bitwidth | FAIL | TTY 60/64 lines |
 | dma/chain-looping/chain-looping | FAIL | TTY 6/10 lines |
-| dma/chopping/chopping | FAIL | TTY 1/132 lines |
+| dma/chopping/chopping | FAIL | TTY 3/132 lines |
 | dma/dpcr/dpcr | PASS | TTY 14/14 lines |
 | dma/otc-test/otc-test | PASS | TTY 15/15 lines |
 | gpu/animated-triangle/animated-triangle | not judged (no automatic reference) |  |
 | gpu/bandwidth/bandwidth | FAIL | TTY 2/16 lines |
 | gpu/benchmark/benchmark | not judged (no automatic reference) |  |
 | gpu/clipping/clipping | PASS | VRAM 100.000%, screen 100.000% |
-| gpu/clut-cache/clut-cache | FAIL | VRAM 99.824%, screen 98.801% |
+| gpu/clut-cache/clut-cache | PASS | VRAM 100.000%, screen 100.000% |
 | gpu/gp0-e1/gp0-e1 | PASS | TTY 12/12 lines |
 | gpu/lines/lines | FAIL | VRAM 99.988%, screen 99.917% |
 | gpu/mask-bit/mask-bit | PASS | TTY 7/7 lines |
@@ -63,22 +65,22 @@ to "Disc detected".
 | gte-fuzz/gte-fuzz | not judged (no automatic reference) |  |
 | gte/test-all/test-all | PASS | TTY 5/5 lines |
 | input/pad/pad | not judged (no automatic reference) |  |
-| mdec/4bit/4bit | FAIL | TTY 17/18 lines VRAM 100.000%, screen 100.000% |
-| mdec/8bit/8bit | FAIL | TTY 9/18 lines VRAM 100.000%, screen 99.999% |
+| mdec/4bit/4bit | FAIL | TTY 17/18 lines, VRAM 100.000%, screen 100.000% |
+| mdec/8bit/8bit | FAIL | TTY 9/18 lines, VRAM 100.000%, screen 99.999% |
 | mdec/frame/frame-15bit-dma | FAIL | VRAM 96.230%, screen 74.262% |
-| mdec/frame/frame-15bit | FAIL | VRAM 95.659%, screen 70.367% |
+| mdec/frame/frame-15bit | FAIL | VRAM 96.230%, screen 74.262% |
 | mdec/frame/frame-24bit-dma | FAIL | VRAM 86.838%, screen 39.026% |
-| mdec/frame/frame-24bit | FAIL | VRAM 79.643%, screen 7.174% |
+| mdec/frame/frame-24bit | FAIL | VRAM 79.770%, screen 7.174% |
 | mdec/movie/movie-15bit | FAIL | VRAM 91.633%, screen 42.879% |
 | mdec/movie/movie-24bit | FAIL | VRAM 86.636%, screen 28.770% |
-| mdec/step-by-step-log/step-by-step-log | FAIL | TTY 180/1644 lines |
+| mdec/step-by-step-log/step-by-step-log | FAIL | TTY 227/1644 lines |
 | spu/memory-transfer/memory-transfer | PASS | TTY 10/10 lines |
 | spu/ram-sandbox/ram-sandbox | not judged (no automatic reference) |  |
 | spu/stereo/stereo | not judged (no automatic reference) |  |
 | spu/test/test | not judged (no automatic reference) |  |
 | spu/toolbox/toolbox | not judged (no automatic reference) |  |
-| timer-dump/timer-dump | FAIL | TTY 104/283 lines |
-| timers/timers | FAIL | TTY 33/111 lines |
+| timer-dump/timer-dump | FAIL | TTY 87/283 lines |
+| timers/timers | FAIL | TTY 38/111 lines |
 
 Notes: MDEC frame pictures from the DMA variants are within 1 of 31 (15-bit, 100% of channels) and within
 3 of 255 (24-bit, 99.6%) of hardware: IDCT rounding. The CPU-read 15-bit variant lacks its last 16-pixel
