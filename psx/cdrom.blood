@@ -1444,7 +1444,11 @@ priv fn cd_exec_command(mut c: Cdrom) {
             c.status |= 0x42
             c.op_kind = 3
             c.op_arg = start
-            c.op_at = at + cd_seek_cycles(c, start)
+            // At 2x the first sector in ps1-tests cdrom/timing takes about four sector
+            // periods after the ACK. Allow three for the seek and one for the read.
+            let seek = cd_seek_cycles(c, start)
+            if (c.mode & 0x80) != 0 { seek = std.num.max(seek, 3 * cd_CYC_SECTOR_2) }
+            c.op_at = at + seek
             c.cur_lba = start
             cd_q_push1(mut c, 3, at, cd_stat(c))
         } else {
