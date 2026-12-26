@@ -95,7 +95,7 @@ self.makeGl = function (canvas, x, h, opts) {
   samplers(prim, [["u_native", 0], ["u_clut", 1], ["u_stage", 2], ["u_shift", shift]]);
   samplers(resolve, [["u_big", 3], ["u_bigmask", 4], ["u_shift", shift]]);
   samplers(show, [["u_big", 3], ["u_native", 0], ["u_shift", shift]]);
-  const passAt = uniform(prim, "u_pass"), areaAt = uniform(show, "u_area");
+  const passAt = uniform(prim, "u_pass"), areaAt = uniform(show, "u_area"), sizeAt = uniform(show, "u_size");
   const prims = instances(5), rects = instances(1), empty = keep(gl.createVertexArray(), "deleteVertexArray");
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
   gl.disable(gl.DITHER);
@@ -148,7 +148,7 @@ self.makeGl = function (canvas, x, h, opts) {
     }
   }
 
-  function replay(words, halves) {
+  function replay(words, halves, most) {
     for (let i = 0; i < words.length;) {
       const op = words[i++];
       if (op === 1) {
@@ -188,28 +188,31 @@ self.makeGl = function (canvas, x, h, opts) {
         const [dx, dy, w, hgt, flags] = words.subarray(i, i + 5);
         i += 5;
         off = (flags & 1) !== 0;
-        if (canvas.width !== w * scale || canvas.height !== hgt * scale) { canvas.width = w * scale; canvas.height = hgt * scale; }
+        // No more dots than the page has room for: each one is copied twice on its way to the screen.
+        const cw = Math.min(w * scale, most ? most[0] : Infinity), ch = Math.min(hgt * scale, most ? most[1] : Infinity);
+        if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
         bound = false;
-        draw(null, w * scale, hgt * scale);
+        draw(null, cw, ch);
         gl.useProgram(show);
         gl.disable(gl.BLEND);
         gl.bindVertexArray(empty);
-        gl.uniform4i(areaAt, dx, dy, hgt * scale, flags);
+        gl.uniform4i(areaAt, dx, dy, ch, flags);
+        gl.uniform2f(sizeAt, w * scale / cw, hgt * scale / ch);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         stats.shows++;
       } else throw new Error("Unknown command from the core: " + op);
     }
   }
 
-  // Draws what the core has collected, and with `visible` shows the picture.
-  function run(visible) {
+  // Draws what the core has collected, and with `visible` shows the picture, in at most `most` = [w, h] dots.
+  function run(visible, most) {
     if (gone) return;
     const n = x.core_gpu_end(h, visible ? 1 : 0) >>> 0;
     if (!n) return;
     const at = buffer("stream", n * 4);
     x.core_gpu_take(h, at, n);
     if (lost || gl.isContextLost()) return;
-    replay(new Uint32Array(x.memory.buffer, at, n), new Uint16Array(x.memory.buffer, at, n * 2));
+    replay(new Uint32Array(x.memory.buffer, at, n), new Uint16Array(x.memory.buffer, at, n * 2), most);
   }
 
   // Hands the core the VRAM it asks for, when it asks. False when it wants nothing, or the GPU is gone.

@@ -679,6 +679,7 @@ function fromWorker(s, m) {
     else if (s.progressed) toast("");
     if (s.paused || document.hidden) s.worker.postMessage({ t: "pause" });
     sync();
+    tellRoom();
     s.raf = requestAnimationFrame(loop);
   } else if (m.t === "save") {
     const key = s.game.saveKeys[m.card];
@@ -1265,6 +1266,15 @@ async function whileOpening(work) {
 }
 
 /* ---------- layout ---------- */
+// A sharper picture is drawn in no more dots than it gets on the screen.
+function tellRoom() {
+  const s = session, box = $("screen").style, dots = window.devicePixelRatio || 1;
+  if (!s || !s.ready || s.kind !== "psx") return;
+  const w = Math.round(parseInt(box.width) * dots), h = Math.round(parseInt(box.height) * dots);
+  if (!(w > 0 && h > 0) || s.room === w + "x" + h) return;
+  s.room = w + "x" + h;
+  s.worker.postMessage({ t: "room", w, h });
+}
 function layout() {
   if (!session) return;
   const screen = $("screen"), stage = $("stage").getBoundingClientRect();
@@ -1272,6 +1282,7 @@ function layout() {
   const w = Math.floor(Math.min(stage.width, stage.height * a));
   screen.style.width = w + "px";
   screen.style.height = Math.floor(w / a) + "px";
+  tellRoom();
   // Centred, the picture leaves half the slack below it. Lift it if that makes room for the logo.
   const slack = stage.height - Math.floor(w / a);
   const under = window.innerHeight - stage.bottom + slack / 2;

@@ -20,7 +20,7 @@ const posted = [0, 0], postedAt = [0, 0];
 const spare = [];
 let inFlight = 0;
 // The GPU's renderer (gl.js) and the canvas it draws on, while the player wants a sharper picture.
-let gl = null, glCanvas = null, dim = false, peek = 0;
+let gl = null, glCanvas = null, room = null, dim = false, peek = 0;
 // Milliseconds since the last report: the console, handing its work to the GPU, showing; and ticks spent waiting.
 const spent = { run: 0, gpu: 0, show: 0, waits: 0 };
 const stats = { frames: 0, drawn: 0, dropped: 0, sectors: 0, at: 0 };
@@ -333,7 +333,7 @@ function present() {
   if (inFlight > 1) { stats.dropped++; return; }
   if (gl) {
     const at = performance.now();
-    gl.run(true);
+    gl.run(true, room);
     // The canvas of a lost GPU has no picture to take, and its event may come later.
     if (gl.lost) return sharpen(1, true);
     const image = glCanvas.transferToImageBitmap();
@@ -443,6 +443,8 @@ const handle = {
   },
   analog() { x.core_analog_press(h); pads(); },
   sharp(m) { sharpen(m.scale); },
+  // The dots the picture has on the screen.
+  room(m) { room = [m.w, m.h]; if (gl && paused) present(); },
   swap(m) { return swapDisc(m); },
   import(m) {
     const ok = load(5 + m.card, new Uint8Array(m.data));

@@ -234,6 +234,7 @@ uniform sampler2D u_big;
 uniform usampler2D u_native;
 uniform int u_shift;
 uniform ivec4 u_area; // left, top, height of the canvas, flags
+uniform vec2 u_size;  // pixels of the picture for each of the canvas
 out vec4 o_color;
 
 int byte_at(int a) {
@@ -242,18 +243,27 @@ int byte_at(int a) {
   return (b & 1) == 0 ? w & 255 : w >> 8;
 }
 
-void main() {
-  ivec2 p = ivec2(int(gl_FragCoord.x), u_area.z - 1 - int(gl_FragCoord.y));
-  o_color = vec4(0.0, 0.0, 0.0, 1.0);
-  if ((u_area.w & 1) != 0) return;
+vec3 picture(ivec2 p) {
   if ((u_area.w & 2) == 0) {
     ivec2 q = ((u_area.xy << u_shift) + p) & ((ivec2(1024, 512) << u_shift) - 1);
-    o_color.rgb = vec3((ivec3(texelFetch(u_big, q, 0).rgb * 255.0 + 0.5) >> 3) << 3) / 255.0;
-    return;
+    return vec3((ivec3(texelFetch(u_big, q, 0).rgb * 255.0 + 0.5) >> 3) << 3) / 255.0;
   }
   ivec2 at = p >> u_shift;
   int a = (((u_area.y + at.y) & 511) * 1024 + u_area.x) * 2 + at.x * 3;
-  o_color.rgb = vec3(byte_at(a), byte_at(a + 1), byte_at(a + 2)) / 255.0;
+  return vec3(byte_at(a), byte_at(a + 1), byte_at(a + 2)) / 255.0;
+}
+
+void main() {
+  o_color = vec4(0.0, 0.0, 0.0, 1.0);
+  if ((u_area.w & 1) != 0) return;
+  vec2 at = vec2(floor(gl_FragCoord.x), float(u_area.z) - 1.0 - floor(gl_FragCoord.y));
+  // A canvas smaller than the picture shows the average of the pixels under each of its own.
+  ivec2 taps = ivec2(ceil(u_size - 0.001));
+  vec3 sum = vec3(0.0);
+  for (int y = 0; y < taps.y; y++) {
+    for (int x = 0; x < taps.x; x++) sum += picture(ivec2((at + (vec2(x, y) + 0.5) / vec2(taps)) * u_size));
+  }
+  o_color.rgb = sum / float(taps.x * taps.y);
 }
 "#
 

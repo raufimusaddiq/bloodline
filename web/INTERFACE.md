@@ -161,7 +161,7 @@ cannot hold the larger target.
 | --- | --- |
 | `core_run_frame` returned 0 | `gl.run(false)`, for every frame, shown or not |
 | `core_run_frame` returned 3 | `gl.read()`, then `core_run_frame` again. False means the GPU is lost. |
-| A picture is to be seen | `gl.run(true)` in place of `core_picture`. The canvas becomes the picture's size times the scale. |
+| A picture is to be seen | `gl.run(true)` in place of `core_picture`. The canvas becomes the picture's size times the scale, or smaller with `gl.run(true, [w, h])`, the dots there is room for. |
 | A tick that ran frames is over | `gl.mark()`. While `gl.behind()`, run no more frames: the GPU is a few ticks late. |
 | `core_picture` is needed (share pictures) | `gl.picture()` first. The result is at the console's own size. |
 | The player goes back to Original | `gl.stop()`: VRAM comes back and the software rasteriser takes over |
