@@ -2666,6 +2666,13 @@ pub fn files_rom(mut a: Asm) {
     a.func(0, 0x5A)
     a.trap(0x5FE)
     a.jr(R_RA)
+    // These stubs have the same code as the defaults, but their addresses
+    // are visible in the guest's tables and determine where the drivers start.
+    for n in 0x5Bu32..0x61 { a.func(0, n) }
+    for n in 0x62u32..0x70 { a.func(0, n) }
+    for n in [0x53u32, 0xB2, 0xA6, 0x94, 0x95, 0x9E, 0x96, 0x97, 0x98, 0x99, 0x54, 0x71] { a.func(0, n) }
+    for n in [0x49u32, 0x54, 0x55] { a.func(1, n) }
+    for n in [0x12u32, 0x13, 0x1C] { a.func(2, n) }
 
     // Driver stubs for functions that call guest code or wait on sectors.
     let slot: u32 = 0x500
@@ -2674,6 +2681,8 @@ pub fn files_rom(mut a: Asm) {
     a.entry(0, 0x00, at)
     a.entry(1, 0x32, at)
     slot += 1
+    a.func(0, 0x01)
+    a.func(1, 0x33)
     // read A02/B34
     let at = a.driver(slot)
     a.entry(0, 0x02, at)
@@ -2699,6 +2708,8 @@ pub fn files_rom(mut a: Asm) {
     a.entry(0, 0x06, at)
     a.entry(1, 0x38, at)
     slot += 1
+    a.func(0, 0x07)
+    a.func(1, 0x39)
     // getc A08/B3A
     let at = a.driver(slot)
     a.entry(0, 0x08, at)

@@ -1863,6 +1863,10 @@ priv fn pads_callback_trap(mut m: Machine, id: u32) -> BiosStep {
 }
 
 pub fn pads_rom(mut a: Asm) {
+    // Keep the guest-visible pad and card entry points in their original order.
+    for n in [0x55u32, 0x70, 0xAB, 0xAC, 0xAD, 0xAF] { a.func(0, n) }
+    for n in [0x12u32, 0x16, 0x4A, 0x4D, 0x4E, 0x4F, 0x50, 0x58, 0x5C, 0x5D] { a.func(1, n) }
+    for n in [0x1Au32, 0x1D] { a.func(2, n) }
     let ver = a.here()
     a.trap(0x600)
     a.jr(R_RA)

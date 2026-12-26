@@ -162,6 +162,17 @@ test "bios assembler and driver stubs" {
     assert a.here() == 0x8002_0018
 }
 
+test "bios file and controller entry points keep their ROM addresses" {
+    let rom = bios_rom()
+    assert rom.a[0x5B] == 0xBFC0_4650
+    assert rom.a[0x00] == 0xBFC0_4818
+    assert rom.a[0x02] == 0xBFC0_4898
+    assert rom.a[0x08] == 0xBFC0_4AB8
+    assert rom.b[0x12] == 0xBFC0_5894
+    assert rom.c[0x1D] == 0xBFC0_5918
+    assert rom.b[0x7D] == 0xBFC0_5930
+}
+
 test "bios boots to its idle loop and calls reach the tables" {
     let m = bios_test_ours()
     assert m.cpu.pc >= 0xBFC0_0008 && m.cpu.pc < 0xBFC0_0020
