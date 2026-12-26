@@ -498,7 +498,7 @@ function tick(m) {
     stats.at = now;
     postMessage({ t: "stats", at: now, rate: x.core_frame_rate(h), frames: stats.frames, drawn: stats.drawn, dropped: stats.dropped, sectors: stats.sectors,
       fill: heard ? fill : -1, underruns: report ? report.underruns : 0, rate,
-      loading: hurried > 0, spent: { ...spent, late: gl ? gl.late : 0 } });
+      loading: hurried > 0 || waiting || !!copying, spent: { ...spent, late: gl ? gl.late : 0 } });
     spent.run = spent.gpu = spent.show = spent.waits = 0;
   }
 }

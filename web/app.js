@@ -836,7 +836,7 @@ function showSpeed(m) {
 }
 
 const timing = new URLSearchParams(location.search).has("gpu");
-// A sharper picture that the device cannot keep up with is taken down a step. Never while a disc loads,
+// A sharper picture that the device cannot keep up with is taken down a step. Never while a disc loads or unpacks,
 // and not again once the player has insisted.
 function ease(s, m, now) {
   if (s.sharp < 2 || s.insisted || m.loading || now >= m.rate * 0.85) { s.slowSince = 0; return; }
