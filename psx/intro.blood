@@ -246,11 +246,15 @@ pub fn intro_step(mut m: Machine) -> bool {
     }
     let t = ((m.cycle - m.intro_start) / INTRO_FRAME_CYCLES).to_u32()
     if t < INTRO_FRAMES.to_u32() && !sio_pressed(m.sio) {
-        if t + 1 != m.intro_frame { intro_draw(mut m.gpu, t.to_i32()) }
+        if t + 1 != m.intro_frame {
+            intro_draw(mut m.gpu, t.to_i32())
+            if m.gpu.hr.on { hires_cpu_wrote(mut m.gpu, 0, 0, INTRO_W, INTRO_H) }
+        }
         m.intro_frame = t + 1
         return false
     }
     for p in mut m.gpu.vram { p = 0 }
+    if m.gpu.hr.on { hires_reload(mut m.gpu) }
     mach_gpu(mut m)
     gpu_gp1(mut m.gpu, 0)
     m.intro_frame = 0

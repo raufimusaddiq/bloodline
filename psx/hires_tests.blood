@@ -1,0 +1,174 @@
+namespace psx
+
+// The opcodes of a command stream in order, a batch as its opcode and then its instances.
+priv fn hires_t_ops(mut g: Gpu) -> Vec<u32> {
+    let n = hires_end(mut g, false)
+    let s: Vec<u32> = Vec.filled(n, 0u32)
+    let _ = hires_take(mut g, mut s.items.slice_mut(0, n))
+    let out = Vec.new<u32>()
+    let i: u64 = 0
+    while i < n {
+        let op = s[i]
+        out.push(op)
+        if op == HR_BATCH {
+            out.push(s[i + 2])
+            i += 3 + s[i + 2].to_u64() * HR_WORDS
+        } else if op == HR_NATIVE {
+            i += 6 + ((s[i + 4] * s[i + 5] + 1) / 2).to_u64()
+        } else if op == HR_RESOLVE {
+            i += 2 + s[i + 1].to_u64() * 4
+        } else if op == HR_PALETTE {
+            i += 3 + (s[i + 2] / 2).to_u64()
+        } else if op == HR_PALCOPY {
+            i += 6
+        } else {
+            assert op == HR_SHOW
+            i += 6
+        }
+    }
+    out
+}
+
+// A console with the renderer on, the drawing area over the screen's left half, and an empty stream.
+priv fn hires_t_new() -> Gpu {
+    let g = Gpu.new()
+    gpu_t_area(mut g, 0, 0, 319, 239)
+    hires_on(mut g)
+    let _ = hires_t_ops(mut g)
+    g
+}
+
+// A semi-transparent textured rectangle from the 15-bit page at column `page` of 64 pixels.
+priv fn hires_t_sprite(mut g: Gpu, page: u32, abr: u32, x: u32, y: u32) {
+    gpu_gp0(mut g, 0xe1000000 | page | (abr << 5) | (2 << 7))
+    gpu_gp0(mut g, 0x67808080)
+    gpu_gp0(mut g, x | (y << 16))
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 8 | (8 << 16))
+}
+
+priv fn hires_t_count(ops: Vec<u32>, op: u32) -> u32 {
+    let n: u32 = 0
+    let i: u64 = 0
+    while i < ops.len() {
+        if ops[i] == op { n += 1 }
+        i += if ops[i] == HR_BATCH { 2 } else { 1 }
+    }
+    n
+}
+
+test "blocks cover a rectangle and wrap round VRAM" {
+    let one = hr_blocks(32, 64, 1, 1)
+    assert one.rows[2] == 2
+    assert one.rows[1] == 0 && one.rows[3] == 0
+    let round = hr_blocks(1008, 496, 32, 32)
+    assert round.rows[15] == 0x80000001
+    assert round.rows[0] == 0x80000001
+    assert hr_blocks(0, 0, 1024, 512).rows[9] == 0xffffffff
+    assert !hr_overlap(one, round)
+}
+
+test "shapes of every blend but subtraction share a batch" {
+    let g = hires_t_new()
+    gpu_t_rect(mut g, 0, 0x102030, 0, 0, 8, 8)
+    gpu_t_rect(mut g, 2, 0x102030, 4, 4, 8, 8)
+    hires_t_sprite(mut g, 8, 1, 20, 20)
+    hires_t_sprite(mut g, 8, 3, 20, 20)
+    gpu_t_fill(mut g, 512, 0, 16, 16, 0xff)
+    let ops = hires_t_ops(mut g)
+    assert ops == [HR_BATCH, 5]
+}
+
+test "a texture drawn since its last resolve is resolved first" {
+    let g = hires_t_new()
+    gpu_t_rect(mut g, 0, 0x102030, 0, 0, 64, 64)
+    hires_t_sprite(mut g, 0, 0, 100, 100)
+    let ops = hires_t_ops(mut g)
+    assert ops == [HR_BATCH, 1, HR_RESOLVE, HR_BATCH, 1]
+    // Resolved now: reading it again costs nothing.
+    hires_t_sprite(mut g, 0, 0, 200, 100)
+    let again = hires_t_ops(mut g)
+    assert again == [HR_BATCH, 1]
+}
+
+test "textured subtractions that overlap are drawn apart" {
+    let g = hires_t_new()
+    hires_t_sprite(mut g, 8, 2, 0, 0)
+    hires_t_sprite(mut g, 8, 2, 40, 0)
+    hires_t_sprite(mut g, 8, 2, 44, 4)
+    let ops = hires_t_ops(mut g)
+    assert ops == [HR_BATCH, 2, HR_BATCH, 1]
+}
+
+test "an upload ends a batch only when the batch reads what it overwrites" {
+    let g = hires_t_new()
+    hires_t_sprite(mut g, 8, 0, 0, 0)
+    gpu_t_put(mut g, 800, 0, 0x1234)
+    let apart = hires_t_ops(mut g)
+    assert apart == [HR_NATIVE, HR_BATCH, 2]
+    hires_t_sprite(mut g, 8, 0, 0, 0)
+    gpu_t_put(mut g, 512, 0, 0x1234)
+    let over = hires_t_ops(mut g)
+    assert over == [HR_BATCH, 1, HR_NATIVE, HR_BATCH, 1]
+}
+
+test "the mask test resolves what it is about to draw over" {
+    let g = hires_t_new()
+    gpu_gp0(mut g, 0xe6000002)
+    gpu_t_rect(mut g, 0, 0x102030, 0, 0, 8, 8)
+    gpu_t_rect(mut g, 0, 0x102030, 100, 100, 8, 8)
+    gpu_t_rect(mut g, 0, 0x102030, 4, 4, 8, 8)
+    let ops = hires_t_ops(mut g)
+    assert ops == [HR_BATCH, 2, HR_RESOLVE, HR_BATCH, 1]
+}
+
+test "a palette comes from the CPU unless the GPU drew it" {
+    let g = hires_t_new()
+    // A 4-bit sprite with its palette where nothing is drawn, then with one inside the drawing area.
+    gpu_gp0(mut g, 0xe1000000 | 8)
+    gpu_gp0(mut g, 0x65808080)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, (480 << 6) << 16)
+    gpu_gp0(mut g, 8 | (8 << 16))
+    let cpu = hires_t_ops(mut g)
+    assert hires_t_count(cpu, HR_PALETTE) == 1 && hires_t_count(cpu, HR_PALCOPY) == 0
+    gpu_gp0(mut g, 0x65808080)
+    gpu_gp0(mut g, 16)
+    gpu_gp0(mut g, (2 << 6) << 16)
+    gpu_gp0(mut g, 8 | (8 << 16))
+    let drawn = hires_t_ops(mut g)
+    assert hires_t_count(drawn, HR_PALCOPY) == 1 && hires_t_count(drawn, HR_RESOLVE) == 1
+    hires_off(mut g)
+    assert g.clut_valid == 0
+}
+
+test "a read from VRAM waits for the host's pixels" {
+    let g = hires_t_new()
+    gpu_gp0(mut g, 0xc0000000)
+    gpu_gp0(mut g, 10 | (20 << 16))
+    gpu_gp0(mut g, 2 | (1 << 16))
+    assert g.hr.want && g.hr.want_x == 10 && g.hr.want_y == 20 && g.hr.want_w == 2 && g.hr.want_h == 1
+    assert hires_supply(mut g, [0x1111u16, 0x2222])
+    assert !g.hr.want
+    assert gpu_read(mut g) == 0x22221111
+}
+
+test "a line is one instance for each run of pixels" {
+    let g = hires_t_new()
+    gpu_gp0(mut g, 0x40ffffff)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 100 | (3 << 16))
+    let ops = hires_t_ops(mut g)
+    assert ops == [HR_BATCH, 4]
+}
+
+test "drawing costs the console the same with either renderer" {
+    let soft = Gpu.new()
+    let hard = hires_t_new()
+    gpu_t_area(mut soft, 0, 0, 319, 239)
+    for w in [0x380000ffu32, 0, 0xff00, 50, 0xff0000, 40 << 16, 0, 40 | (40 << 16), 0x40ffffff, 0, 90 | (70 << 16), 0x02102030, 0, 64 | (64 << 16), 0x80000000, 0, 320, 32 | (32 << 16)] {
+        gpu_gp0(mut soft, w)
+        gpu_gp0(mut hard, w)
+    }
+    assert soft.cost > 0 && soft.cost == hard.cost
+}

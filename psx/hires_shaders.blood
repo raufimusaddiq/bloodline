@@ -1,0 +1,269 @@
+namespace psx
+
+// The hardware renderer's shaders. web/gl.js compiles them and knows nothing of what they do:
+// the rules they follow are those of raster.blood, per pixel.
+
+priv const HR_PRIM_VERTEX: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in uvec4 a0; // three positions, colour
+layout(location = 1) in uvec4 a1; // flags, clip low, clip high, texture page and origin
+layout(location = 2) in uvec4 a2; // texture window, texel bounds, gradient of v
+layout(location = 3) in uvec4 a3; // gradients of red and green
+layout(location = 4) in uvec4 a4; // gradients of blue and u
+uniform int u_shift;
+flat out ivec4 v_meta;
+flat out ivec4 v_pos;
+flat out ivec4 v_misc;
+flat out ivec4 v_grad0;
+flat out ivec4 v_grad1;
+flat out ivec2 v_gradv;
+flat out ivec3 v_e0;
+flat out ivec3 v_e1;
+flat out ivec3 v_e2;
+
+ivec2 pair(uint w) { return ivec2(int(w << 16) >> 16, int(w) >> 16); }
+
+// Inside is where dot(edge, (x, y, 1)) is not negative: a top or left edge owns its pixels.
+ivec3 edge(ivec2 p, ivec2 q, int s) {
+  ivec2 d = q - p;
+  int own = (d.y < 0 || (d.y == 0 && d.x > 0)) ? 0 : 1;
+  return ivec3(-d.y, d.x, d.y * s * p.x - d.x * s * p.y - own);
+}
+
+void main() {
+  int s = 1 << u_shift;
+  int flags = int(a1.x);
+  vec2 at = vec2(0.0);
+  ivec2 origin = pair(a0.x);
+  v_meta = ivec4(a1);
+  v_misc = ivec4(int(a0.w), int(a2.x), int(a2.y), 0);
+  v_grad0 = ivec4(a3);
+  v_grad1 = ivec4(a4);
+  v_gradv = ivec2(a2.zw);
+  v_e0 = ivec3(0);
+  v_e1 = ivec3(0);
+  v_e2 = ivec3(0);
+  v_pos = ivec4(origin, pair(a0.w));
+  if ((flags & 7) == 0) {
+    ivec2 p[3] = ivec2[3](pair(a0.x), pair(a0.y), pair(a0.z));
+    v_e0 = edge(p[0], p[1], s);
+    v_e1 = edge(p[1], p[2], s);
+    v_e2 = edge(p[2], p[0], s);
+    // The triangle grown by less than a pixel, as a hexagon: the fragment shader cuts it exactly.
+    int corner = gl_VertexID % 3;
+    int j = corner == 0 ? 0 : gl_VertexID / 3 + corner;
+    int i = j / 2;
+    ivec2 d = (j & 1) == 0 ? p[i] - p[(i + 2) % 3] : p[(i + 1) % 3] - p[i];
+    at = vec2(p[i] * s) + 0.5 + 0.75 * sign(vec2(d.y, -d.x));
+  } else if (gl_VertexID < 6) {
+    const ivec2 q[6] = ivec2[6](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1));
+    at = vec2((pair(a0.z) + q[gl_VertexID] * pair(a0.y)) * s);
+  }
+  gl_Position = vec4(at / vec2(1024 * s, 512 * s) * 2.0 - 1.0, 0.0, 1.0);
+}
+"#
+
+priv const HR_PRIM_FRAGMENT: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D u_native;
+uniform usampler2D u_clut;
+uniform usampler2D u_stage;
+uniform int u_shift;
+uniform int u_pass; // 0 draws all, 1 only what subtracts, 2 only what does not
+flat in ivec4 v_meta;
+flat in ivec4 v_pos;
+flat in ivec4 v_misc;
+flat in ivec4 v_grad0;
+flat in ivec4 v_grad1;
+flat in ivec2 v_gradv;
+flat in ivec3 v_e0;
+flat in ivec3 v_e1;
+flat in ivec3 v_e2;
+layout(location = 0) out vec4 o_color;
+layout(location = 1) out uint o_mask;
+
+const int DITHER[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
+
+int native(ivec2 p) { return int(texelFetch(u_native, ivec2(p.x & 1023, p.y & 511), 0).r); }
+ivec3 split15(int v) { return ivec3(v & 31, (v >> 5) & 31, (v >> 10) & 31); }
+ivec3 pack(ivec3 c, ivec2 n, bool dither) {
+  if (dither) c = clamp(c + DITHER[(n.y & 3) * 4 + (n.x & 3)], 0, 255);
+  return c >> 3;
+}
+
+void main() {
+  ivec2 f = ivec2(gl_FragCoord.xy);
+  ivec2 n = f >> u_shift;
+  ivec2 sub = f - (n << u_shift);
+  int flags = v_meta.x;
+  int kind = flags & 7;
+  bool textured = (flags & 8) != 0;
+  bool mask = (flags & 128) != 0;
+  bool blend = (flags & 32) != 0;
+  if (kind >= 3) {
+    int t;
+    if (kind == 4) t = native(v_pos.zw + n - v_pos.xy);
+    else if (kind == 5) t = int(texelFetch(u_stage, n, 0).r);
+    else t = native(n);
+    if ((flags & 256) != 0 && (native(n) & 0x8000) != 0) discard;
+    if (u_pass == 1) discard;
+    o_color = vec4(vec3(split15(t) * 8) / 255.0, 0.0);
+    o_mask = uint(mask || (t & 0x8000) != 0);
+    return;
+  }
+  ivec3 base = ivec3(v_misc.x & 255, (v_misc.x >> 8) & 255, (v_misc.x >> 16) & 255);
+  ivec2 uv = ivec2(0);
+  ivec3 rgb = base;
+  ivec2 d = n - v_pos.xy;
+  if (kind == 0) {
+    ivec2 lo = ivec2(v_meta.y & 0xffff, v_meta.y >> 16);
+    ivec2 hi = ivec2(v_meta.z & 0xffff, v_meta.z >> 16);
+    if (any(lessThan(n, lo)) || any(greaterThan(n, hi))) discard;
+    ivec3 p = ivec3(f, 1);
+    ivec3 e = ivec3(v_e0.x * p.x + v_e0.y * p.y + v_e0.z, v_e1.x * p.x + v_e1.y * p.y + v_e1.z, v_e2.x * p.x + v_e2.y * p.y + v_e2.z);
+    if (any(lessThan(e, ivec3(0)))) discard;
+    // 20.12 fixed point, as ras_tri steps it: whole pixels first, then the part of a pixel.
+    ivec3 gx = ivec3(v_grad0.x, v_grad0.z, v_grad1.x);
+    ivec3 gy = ivec3(v_grad0.y, v_grad0.w, v_grad1.y);
+    ivec3 fine = sub.x * (gx >> u_shift) + sub.y * (gy >> u_shift);
+    rgb = clamp(((base << 12) + d.x * gx + d.y * gy + fine + 2048) >> 12, 0, 255);
+    if (textured) {
+      ivec2 first = ivec2((v_meta.w >> 16) & 255, (v_meta.w >> 24) & 255);
+      ivec2 ux = ivec2(v_grad1.z, v_gradv.x);
+      ivec2 uy = ivec2(v_grad1.w, v_gradv.y);
+      ivec2 a = (first << 12) + d.x * ux + d.y * uy;
+      if (u_shift == 0 || (flags & 2048) != 0) {
+        uv = ((a + 2048) >> 12) & 255;
+      } else {
+        ivec2 low = ivec2(v_misc.z & 255, (v_misc.z >> 16) & 255);
+        ivec2 high = ivec2((v_misc.z >> 8) & 255, (v_misc.z >> 24) & 255);
+        uv = clamp((a + sub.x * (ux >> u_shift) + sub.y * (uy >> u_shift) + 64) >> 12, low, high);
+      }
+    }
+  } else if (kind == 1) {
+    ivec2 first = ivec2((v_meta.w >> 16) & 255, (v_meta.w >> 24) & 255);
+    uv.x = (flags & 512) != 0 ? first.x + 1 - d.x : first.x + d.x;
+    uv.y = (flags & 1024) != 0 ? first.y - d.y : first.y + d.y;
+  } else {
+    int i = (flags & 4096) != 0 ? d.x : d.y;
+    if ((flags & 8192) != 0) i = -i;
+    rgb = clamp(((base << 12) + i * ivec3(v_grad0.x, v_grad0.z, v_grad1.x) + 2048) >> 12, 0, 255);
+  }
+  if ((flags & 256) != 0 && (native(n) & 0x8000) != 0) discard;
+  bool dither = (flags & 64) != 0;
+  ivec3 c;
+  if (textured) {
+    int tw = v_misc.y;
+    ivec2 cut = ivec2(tw & 31, (tw >> 5) & 31) << 3;
+    ivec2 put = ivec2((tw >> 10) & 31, (tw >> 15) & 31) << 3;
+    uv &= 255;
+    uv = (uv & ~cut) | (put & cut);
+    ivec2 page = ivec2((v_meta.w & 15) * 64, ((v_meta.w >> 4) & 1) * 256);
+    int depth = (flags >> 16) & 3;
+    int t = native(page + ivec2(uv.x >> (2 - depth), uv.y));
+    if (depth < 2) {
+      int index = depth == 0 ? (t >> ((uv.x & 3) * 4)) & 15 : (t >> ((uv.x & 1) * 8)) & 255;
+      t = int(texelFetch(u_clut, ivec2(index, (flags >> 18) & 255), 0).r);
+    }
+    if (t == 0) discard;
+    if ((flags & 16) != 0) c = split15(t);
+    else c = pack(clamp((split15(t) * 8 * rgb) >> 7, 0, 255), n, dither);
+    bool high = (t & 0x8000) != 0;
+    mask = mask || high;
+    blend = blend && high;
+  } else {
+    c = pack(rgb, n, dither);
+  }
+  if ((u_pass == 1 && !blend) || (u_pass == 2 && blend)) discard;
+  o_mask = uint(mask);
+  // The blend is source + destination * alpha; subtraction turns it round. A 5-bit value v is kept
+  // as anything from 8v to 8v + 7. A hair under a half rounds averages down, so that they stay there.
+  int mode = (flags >> 14) & 3;
+  if (!blend) o_color = vec4(vec3(c * 8) / 255.0, 0.0);
+  else if (mode == 0) o_color = vec4(vec3(c * 4) / 255.0, 127.0 / 255.0);
+  else if (mode == 3) o_color = vec4(vec3((c >> 2) * 8) / 255.0, 1.0);
+  else o_color = vec4(vec3(c * 8) / 255.0, 1.0);
+}
+"#
+
+// Both halves of a resolve: a rectangle of native, each pixel one sample of big.
+priv const HR_RESOLVE_VERTEX: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in uvec4 a_rect;
+void main() {
+  const ivec2 q[6] = ivec2[6](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1));
+  vec2 at = vec2(ivec2(a_rect.xy) + q[gl_VertexID] * ivec2(a_rect.zw));
+  gl_Position = vec4(at / vec2(1024.0, 512.0) * 2.0 - 1.0, 0.0, 1.0);
+}
+"#
+
+priv const HR_RESOLVE_FRAGMENT: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform sampler2D u_big;
+uniform usampler2D u_bigmask;
+uniform int u_shift;
+out uint o_pixel;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) << u_shift;
+  ivec3 c = ivec3(texelFetch(u_big, p, 0).rgb * 255.0 + 0.5) >> 3;
+  o_pixel = uint(c.r | (c.g << 5) | (c.b << 10)) | (texelFetch(u_bigmask, p, 0).r << 15);
+}
+"#
+
+priv const HR_SHOW_VERTEX: str = r#"#version 300 es
+precision highp float;
+void main() {
+  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);
+}
+"#
+
+// The shown part of VRAM on the canvas, as gpu_frame reads it.
+priv const HR_SHOW_FRAGMENT: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform sampler2D u_big;
+uniform usampler2D u_native;
+uniform int u_shift;
+uniform ivec4 u_area; // left, top, height of the canvas, flags
+out vec4 o_color;
+
+int byte_at(int a) {
+  int b = a & 0xfffff;
+  int w = int(texelFetch(u_native, ivec2((b >> 1) & 1023, b >> 11), 0).r);
+  return (b & 1) == 0 ? w & 255 : w >> 8;
+}
+
+void main() {
+  ivec2 p = ivec2(int(gl_FragCoord.x), u_area.z - 1 - int(gl_FragCoord.y));
+  o_color = vec4(0.0, 0.0, 0.0, 1.0);
+  if ((u_area.w & 1) != 0) return;
+  if ((u_area.w & 2) == 0) {
+    ivec2 q = ((u_area.xy << u_shift) + p) & ((ivec2(1024, 512) << u_shift) - 1);
+    o_color.rgb = vec3((ivec3(texelFetch(u_big, q, 0).rgb * 255.0 + 0.5) >> 3) << 3) / 255.0;
+    return;
+  }
+  ivec2 at = p >> u_shift;
+  int a = (((u_area.y + at.y) & 511) * 1024 + u_area.x) * 2 + at.x * 3;
+  o_color.rgb = vec3(byte_at(a), byte_at(a + 1), byte_at(a + 2)) / 255.0;
+}
+"#
+
+/// The programs in pairs, vertex then fragment: primitives, resolve, show. Empty past the last.
+pub fn hires_shader(index: u32) -> str {
+    match index {
+        0 => HR_PRIM_VERTEX
+        1 => HR_PRIM_FRAGMENT
+        2 => HR_RESOLVE_VERTEX
+        3 => HR_RESOLVE_FRAGMENT
+        4 => HR_SHOW_VERTEX
+        5 => HR_SHOW_FRAGMENT
+        _ => ""
+    }
+}

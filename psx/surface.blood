@@ -178,6 +178,78 @@ pub fn core_last_error(handle: u64, mut out: [u8]) -> u32 {
     n.to_u32()
 }
 
+/// The hardware renderer on or off. Off without core_gpu_supply when the GPU is lost.
+@export("core_gpu_mode")
+pub fn core_gpu_mode(handle: u64, on: u32) {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    if on != 0 { hires_on(mut c.m.gpu) } else { hires_off(mut c.m.gpu) }
+}
+
+/// The text of one of the renderer's shaders, or 0 when `out` is too small or there is no such one.
+@export("core_gpu_shader")
+pub fn core_gpu_shader(index: u32, mut out: [u8]) -> u32 {
+    let text = hires_shader(index)
+    let n = text.len()
+    if n > out.len() { return 0 }
+    for i in 0..n { out[i] = text.byte(i) }
+    n.to_u32()
+}
+
+/// Finishes the command stream and returns its length in words. With `show`, the picture follows.
+@export("core_gpu_end")
+pub fn core_gpu_end(handle: u64, show: u32) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    hires_end(mut c.m.gpu, show != 0).to_u32()
+}
+
+@export("core_gpu_take")
+pub fn core_gpu_take(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    hires_take(mut c.m.gpu, mut out).to_u32()
+}
+
+/// Asks for all of VRAM (1) or the shown picture (2), to be read with core_gpu_wanted.
+@export("core_gpu_want")
+pub fn core_gpu_want(handle: u64, what: u32) {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    if c.m.gpu.hr.on { hires_want_part(mut c.m.gpu, what) }
+}
+
+/// The wanted rectangle of VRAM as x, y, width and height. 0 when nothing is wanted.
+@export("core_gpu_wanted")
+pub fn core_gpu_wanted(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    let g = c.m.gpu.hr
+    if !g.want || out.len() < 4 { return 0 }
+    out[0] = g.want_x.to_u32()
+    out[1] = g.want_y.to_u32()
+    out[2] = g.want_w.to_u32()
+    out[3] = g.want_h.to_u32()
+    1
+}
+
+@export("core_gpu_supply")
+pub fn core_gpu_supply(handle: u64, data: [u16]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    if hires_supply(mut c.m.gpu, data) { 1 } else { 0 }
+}
+
+/// Words for the GPU's two ports (0 is GP0, 1 is GP1), so that a test can draw.
+@export("core_debug_gpu")
+pub fn core_debug_gpu(handle: u64, port: u32, words: [u32]) {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    for w in words {
+        if port == 0 { gpu_gp0(mut c.m.gpu, w) } else { gpu_gp1(mut c.m.gpu, w) }
+    }
+}
+
 @export("core_debug_tty")
 pub fn core_debug_tty(handle: u64, mut out: [u8]) -> u32 {
     let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }

@@ -1,0 +1,738 @@
+namespace psx
+
+// The hardware renderer's half in Blood. It takes what the rasteriser takes and turns it into
+// instances and commands for web/gl.js. The shaders are in hires_shaders.blood.
+//
+// The GPU holds VRAM twice: "native" at its real size, which textures and palettes are read from,
+// and "big", the target drawn into at a multiple of that size. A block of 32x32 pixels that was
+// drawn into big is dirty until it has been resolved back into native.
+
+// Commands of the stream, each followed by its words (see web/INTERFACE.md).
+pub const HR_BATCH: u32 = 1
+pub const HR_NATIVE: u32 = 2
+pub const HR_RESOLVE: u32 = 3
+pub const HR_PALETTE: u32 = 4
+pub const HR_PALCOPY: u32 = 5
+pub const HR_SHOW: u32 = 6
+
+// What an instance is, in the low bits of its flags.
+pub const HR_TRI: u32 = 0
+pub const HR_RECT: u32 = 1
+pub const HR_LINE: u32 = 2
+pub const HR_UPLOAD: u32 = 3
+pub const HR_COPY: u32 = 4
+pub const HR_CHECKED: u32 = 5
+
+pub const HR_TEXTURED: u32 = 8
+pub const HR_RAW: u32 = 16
+pub const HR_ABE: u32 = 32
+pub const HR_DITHER: u32 = 64
+pub const HR_MASK_SET: u32 = 128
+pub const HR_MASK_CHECK: u32 = 256
+pub const HR_FLIP_X: u32 = 512
+pub const HR_FLIP_Y: u32 = 1024
+pub const HR_FLAT2D: u32 = 2048
+pub const HR_XMAJOR: u32 = 4096
+pub const HR_BACKWARDS: u32 = 8192
+
+// Words of one instance.
+pub const HR_WORDS: u64 = 20
+pub const HR_BATCH_MAX: u64 = 8192
+// Instances of a textured subtraction, which are drawn twice and so must not overlap.
+pub const HR_APART_MAX: u64 = 64
+pub const HR_PALETTE_ROWS: u32 = 256
+
+// How a batch is blended: everything but subtraction shares one blend state.
+pub const HR_NORMAL: u32 = 0
+pub const HR_SUBTRACT: u32 = 1
+pub const HR_SUBTRACT_TEXTURED: u32 = 2
+
+// What core_gpu_want asks for.
+pub const HR_WANT_ALL: u32 = 1
+pub const HR_WANT_PICTURE: u32 = 2
+
+/// One bit for each 32x32 block: 16 rows of 32.
+@derive(Copy)
+pub struct HrBlocks {
+    pub rows: [u32; 16]
+}
+
+pub struct Hires {
+    pub on: bool
+    pub cmd: Vec<u32>
+    pub batch: Vec<u32>
+    pub kind: u32
+    // Drawn into big and not yet resolved into native.
+    pub dirty: HrBlocks
+    // Read from native by the batch that is waiting.
+    pub reads: HrBlocks
+    // Drawn since the CPU's VRAM last held it.
+    pub stale: HrBlocks
+    pub boxes: Vec<u32>
+    pub row: u32
+    pub clut_from_gpu: bool
+    pub want: bool
+    pub want_x: i32
+    pub want_y: i32
+    pub want_w: i32
+    pub want_h: i32
+    // Words of the running upload that the GPU already has.
+    pub sent: u32
+}
+
+pub fn Hires.new() -> Hires {
+    Hires {
+        on: false
+        cmd: Vec.new<u32>()
+        batch: Vec.new<u32>()
+        kind: HR_NORMAL
+        dirty: hr_none()
+        reads: hr_none()
+        stale: hr_none()
+        boxes: Vec.new<u32>()
+        row: 0
+        clut_from_gpu: false
+        want: false
+        want_x: 0
+        want_y: 0
+        want_w: 0
+        want_h: 0
+        sent: 0
+    }
+}
+
+pub fn hr_none() -> HrBlocks {
+    HrBlocks { rows: [0; 16] }
+}
+
+/// The blocks that a rectangle of VRAM touches. It wraps around, as VRAM does.
+@overflow(wrap)
+pub fn hr_blocks(x: i32, y: i32, w: i32, h: i32) -> HrBlocks {
+    let out = hr_none()
+    if w <= 0 || h <= 0 { return out }
+    let cols: u32 = 0
+    if (x & 31) + w > 992 {
+        cols = 0xffffffff
+    } else {
+        for c in (x >> 5)..=((x + w - 1) >> 5) { cols |= 1 << (c & 31).to_u32() }
+    }
+    let y1 = if h >= 512 { y + 511 } else { y + h - 1 }
+    for r in (y >> 5)..=(y1 >> 5) { out.rows[(r & 15).to_u64()] = cols }
+    out
+}
+
+pub fn hr_overlap(a: HrBlocks, b: HrBlocks) -> bool {
+    for i in 0..16 {
+        if (a.rows[i] & b.rows[i]) != 0 { return true }
+    }
+    false
+}
+
+pub fn hr_add(mut a: HrBlocks, b: HrBlocks) {
+    for i in 0..16 { a.rows[i] |= b.rows[i] }
+}
+
+/// Forget the blocks that lie wholly inside the rectangle, which does not wrap.
+@overflow(wrap)
+priv fn hr_forget_inside(mut a: HrBlocks, x: i32, y: i32, w: i32, h: i32) {
+    let cx = (x + 31) >> 5
+    let cx1 = (x + w) >> 5
+    if cx >= cx1 { return }
+    let cols: u32 = 0
+    for c in cx..cx1 { cols |= 1 << (c & 31).to_u32() }
+    for r in ((y + 31) >> 5)..((y + h) >> 5) { a.rows[(r & 15).to_u64()] &= ~cols }
+}
+
+// ---------------------------------------------------------------- the stream
+
+/// Put the waiting instances into the stream.
+pub fn hr_flush(mut g: Gpu) {
+    let n = g.hr.batch.len()
+    if n == 0 { return }
+    g.hr.cmd.push(HR_BATCH)
+    g.hr.cmd.push(g.hr.kind)
+    g.hr.cmd.push((n / HR_WORDS).to_u32())
+    for i in 0..n { g.hr.cmd.push(g.hr.batch[i]) }
+    g.hr.batch.clear()
+    g.hr.boxes.clear()
+    g.hr.reads = hr_none()
+}
+
+/// Bring every dirty block back into native. Changing targets is what costs, so all of them at once.
+@overflow(wrap)
+priv fn hr_resolve(mut g: Gpu) {
+    hr_flush(mut g)
+    g.hr.cmd.push(HR_RESOLVE)
+    let at = g.hr.cmd.len()
+    g.hr.cmd.push(0)
+    let count: u32 = 0
+    let r: u32 = 0
+    while r < 16 {
+        let cols = g.hr.dirty.rows[r.to_u64()]
+        // Rows with the same blocks make one rectangle.
+        let end = r + 1
+        while end < 16 && g.hr.dirty.rows[end.to_u64()] == cols { end += 1 }
+        let c: u32 = 0
+        while c < 32 {
+            if (cols & (1 << c)) == 0 {
+                c += 1
+                continue
+            }
+            let stop = c + 1
+            while stop < 32 && (cols & (1 << stop)) != 0 { stop += 1 }
+            g.hr.cmd.push(c * 32)
+            g.hr.cmd.push(r * 32)
+            g.hr.cmd.push((stop - c) * 32)
+            g.hr.cmd.push((end - r) * 32)
+            count += 1
+            c = stop
+        }
+        r = end
+    }
+    g.hr.cmd[at] = count
+    g.hr.dirty = hr_none()
+}
+
+/// Make native current where it is about to be read.
+pub fn hr_need(mut g: Gpu, need: HrBlocks) {
+    if hr_overlap(g.hr.dirty, need) { hr_resolve(mut g) }
+}
+
+/// Room for one more instance in a batch of this kind.
+priv fn hr_begin(mut g: Gpu, kind: u32) {
+    if g.hr.kind != kind || g.hr.batch.len() >= HR_BATCH_MAX * HR_WORDS {
+        hr_flush(mut g)
+        g.hr.kind = kind
+    }
+}
+
+priv fn hr_push(mut g: Gpu, w: [u32; 20]) {
+    for i in 0..20 { g.hr.batch.push(w[i]) }
+}
+
+@overflow(wrap)
+priv fn hr_pair(x: i32, y: i32) -> u32 {
+    (x & 0xffff).to_u32() | ((y & 0xffff).to_u32() << 16)
+}
+
+/// Keep the instances of a textured subtraction apart from each other.
+@overflow(wrap)
+priv fn hr_apart(mut g: Gpu, x1: i32, y1: i32, x2: i32, y2: i32) {
+    let i: u64 = 0
+    let hit = g.hr.boxes.len() >= HR_APART_MAX * 2
+    while !hit && i < g.hr.boxes.len() {
+        let lo = g.hr.boxes[i]
+        let hi = g.hr.boxes[i + 1]
+        hit = x1 <= (hi & 0xffff).to_i32() && x2 >= (lo & 0xffff).to_i32() && y1 <= (hi >> 16).to_i32() && y2 >= (lo >> 16).to_i32()
+        i += 2
+    }
+    if hit { hr_flush(mut g) }
+    g.hr.boxes.push(hr_pair(x1, y1))
+    g.hr.boxes.push(hr_pair(x2, y2))
+}
+
+/// Draw one instance into the clipped box [x1, x2] x [y1, y2], reading \`texels\` from native.
+@overflow(wrap)
+priv fn hr_draw(mut g: Gpu, w: [u32; 20], ctx: RasCtx, x1: i32, y1: i32, x2: i32, y2: i32, texels: HrBlocks) {
+    let target = hr_blocks(x1, y1, x2 - x1 + 1, y2 - y1 + 1)
+    hr_need(mut g, texels)
+    // The mask test reads what is there already.
+    if ctx.mask_check { hr_need(mut g, target) }
+    let kind = if !ctx.abe || ctx.abr != 2 { HR_NORMAL } else if (w[4] & HR_TEXTURED) != 0 { HR_SUBTRACT_TEXTURED } else { HR_SUBTRACT }
+    hr_begin(mut g, kind)
+    if kind == HR_SUBTRACT_TEXTURED { hr_apart(mut g, x1, y1, x2, y2) }
+    hr_push(mut g, w)
+    hr_add(mut g.hr.reads, texels)
+    if ctx.mask_check { hr_add(mut g.hr.reads, target) }
+    hr_add(mut g.hr.dirty, target)
+    hr_add(mut g.hr.stale, target)
+}
+
+@overflow(wrap)
+priv fn hr_flags(kind: u32, ctx: RasCtx, textured: bool) -> u32 {
+    let f = kind
+    if textured { f |= HR_TEXTURED }
+    if ctx.raw { f |= HR_RAW }
+    if ctx.abe { f |= HR_ABE }
+    if ctx.dither { f |= HR_DITHER }
+    if ctx.mask_set { f |= HR_MASK_SET }
+    if ctx.mask_check { f |= HR_MASK_CHECK }
+    f | ((ctx.abr & 3).to_u32() << 14) | ((ctx.depth & 3).to_u32() << 16)
+}
+
+/// The VRAM that texels in [u1, u2] x [v1, v2] are read from, before the texture window.
+@overflow(wrap)
+pub fn hr_texels(ctx: RasCtx, u1: i32, v1: i32, u2: i32, v2: i32) -> HrBlocks {
+    let ti = ras_tex_new(ctx)
+    // A window can send a coordinate anywhere in the page.
+    let ulo = if ti.mx != 0 || u1 < 0 || u2 > 255 { 0 } else { u1 }
+    let uhi = if ti.mx != 0 || u1 < 0 || u2 > 255 { 255 } else { u2 }
+    let vlo = if ti.my != 0 || v1 < 0 || v2 > 255 { 0 } else { v1 }
+    let vhi = if ti.my != 0 || v1 < 0 || v2 > 255 { 255 } else { v2 }
+    let shift = 2 - (ti.depth & 3)
+    let x = ti.page_x + (ulo >> shift)
+    hr_blocks(x & 1023, ti.page_y + vlo, (uhi >> shift) - (ulo >> shift) + 1, vhi - vlo + 1)
+}
+
+// ---------------------------------------------------------------- primitives
+
+/// A triangle the way ras_tri has set it up: its area is positive.
+@overflow(wrap)
+priv fn hires_tri(mut g: Gpu, ctx: RasCtx, v0: RasVert, v1: RasVert, v2: RasVert, area: i64, gouraud: bool, textured: bool) {
+    let x1 = std.num.max(std.num.min(v0.x, std.num.min(v1.x, v2.x)), std.num.max(ctx.clip_x1, 0))
+    let y1 = std.num.max(std.num.min(v0.y, std.num.min(v1.y, v2.y)), std.num.max(ctx.clip_y1, 0))
+    let x2 = std.num.min(std.num.max(v0.x, std.num.max(v1.x, v2.x)), std.num.min(ctx.clip_x2, 1023))
+    let y2 = std.num.min(std.num.max(v0.y, std.num.max(v1.y, v2.y)), std.num.min(ctx.clip_y2, 511))
+    if x1 > x2 || y1 > y2 { return }
+    let w: [u32; 20] = [0; 20]
+    w[0] = hr_pair(v0.x, v0.y)
+    w[1] = hr_pair(v1.x, v1.y)
+    w[2] = hr_pair(v2.x, v2.y)
+    w[3] = v0.c
+    w[4] = hr_flags(HR_TRI, ctx, textured)
+    w[5] = hr_pair(x1, y1)
+    w[6] = hr_pair(x2, y2)
+    let texels = hr_none()
+    if textured {
+        let gu = ras_grad(v0.u, v1.u, v2.u, v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, area)
+        let gv = ras_grad(v0.v, v1.v, v2.v, v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, area)
+        w[18] = gu.x.to_u32()
+        w[19] = gu.y.to_u32()
+        w[10] = gv.x.to_u32()
+        w[11] = gv.y.to_u32()
+        // A picture laid flat on the screen keeps its own pixels at any scale.
+        if (gu.y == 0 && gv.x == 0) || (gu.x == 0 && gv.y == 0) { w[4] |= HR_FLAT2D }
+        let ulo = std.num.min(v0.u, std.num.min(v1.u, v2.u))
+        let uhi = std.num.max(v0.u, std.num.max(v1.u, v2.u))
+        let vlo = std.num.min(v0.v, std.num.min(v1.v, v2.v))
+        let vhi = std.num.max(v0.v, std.num.max(v1.v, v2.v))
+        w[7] = ctx.texpage | (v0.u.to_u32() << 16) | (v0.v.to_u32() << 24)
+        w[8] = ctx.texwin
+        // Between the native pixels, a texel past the last one would be a neighbour's.
+        w[9] = (ulo | (std.num.max(ulo, uhi - 1) << 8) | (vlo << 16) | (std.num.max(vlo, vhi - 1) << 24)).to_u32()
+        w[4] |= g.hr.row << 18
+        texels = hr_texels(ctx, ulo - 1, vlo - 1, uhi + 1, vhi + 1)
+    }
+    if gouraud {
+        let gr = ras_grad((v0.c & 255).to_i32(), (v1.c & 255).to_i32(), (v2.c & 255).to_i32(), v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, area)
+        let gg = ras_grad(((v0.c >> 8) & 255).to_i32(), ((v1.c >> 8) & 255).to_i32(), ((v2.c >> 8) & 255).to_i32(), v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, area)
+        let gb = ras_grad(((v0.c >> 16) & 255).to_i32(), ((v1.c >> 16) & 255).to_i32(), ((v2.c >> 16) & 255).to_i32(), v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, area)
+        w[12] = gr.x.to_u32()
+        w[13] = gr.y.to_u32()
+        w[14] = gg.x.to_u32()
+        w[15] = gg.y.to_u32()
+        w[16] = gb.x.to_u32()
+        w[17] = gb.y.to_u32()
+    }
+    hr_draw(mut g, w, ctx, x1, y1, x2, y2, texels)
+}
+
+@overflow(wrap)
+pub fn hires_rect(mut g: Gpu, ctx: RasCtx, x0: i32, y0: i32, wid: i32, hei: i32, color: u32, u0: i32, v0: i32, textured: bool) {
+    if wid <= 0 || hei <= 0 { return }
+    let x1 = std.num.max(x0, std.num.max(ctx.clip_x1, 0))
+    let y1 = std.num.max(y0, std.num.max(ctx.clip_y1, 0))
+    let x2 = std.num.min(x0 + wid - 1, std.num.min(ctx.clip_x2, 1023))
+    // As ras_rect clips: a drawing area that ends past the last line lets rows wrap to the top.
+    let y2 = if y0 + hei - 1 > ctx.clip_y2 { ctx.clip_y2 } else { std.num.min(y0 + hei - 1, 511) }
+    if x1 > x2 || y1 > y2 { return }
+    if y2 > 511 {
+        if y1 <= 511 { hr_box(mut g, ctx, x0, y0, color, u0, v0, textured, x1, y1, x2, 511) }
+        hr_box(mut g, ctx, x0, y0 - 512, color, u0, v0, textured, x1, std.num.max(y1 - 512, 0), x2, y2 - 512)
+        return
+    }
+    hr_box(mut g, ctx, x0, y0, color, u0, v0, textured, x1, y1, x2, y2)
+}
+
+/// The part [x1, x2] x [y1, y2] of a rectangle whose corner is at (x0, y0).
+@overflow(wrap)
+priv fn hr_box(mut g: Gpu, ctx: RasCtx, x0: i32, y0: i32, color: u32, u0: i32, v0: i32, textured: bool, x1: i32, y1: i32, x2: i32, y2: i32) {
+    let w: [u32; 20] = [0; 20]
+    w[0] = hr_pair(x0, y0)
+    w[1] = hr_pair(x2 - x1 + 1, y2 - y1 + 1)
+    w[2] = hr_pair(x1, y1)
+    w[3] = color
+    w[4] = hr_flags(HR_RECT, ctx, textured)
+    let texels = hr_none()
+    if textured {
+        if ctx.flip_x { w[4] |= HR_FLIP_X }
+        if ctx.flip_y { w[4] |= HR_FLIP_Y }
+        w[4] |= g.hr.row << 18
+        w[7] = ctx.texpage | (u0.to_u32() << 16) | (v0.to_u32() << 24)
+        w[8] = ctx.texwin
+        let ua = if ctx.flip_x { u0 + 1 - (x2 - x0) } else { u0 + (x1 - x0) }
+        let ub = if ctx.flip_x { u0 + 1 - (x1 - x0) } else { u0 + (x2 - x0) }
+        let va = if ctx.flip_y { v0 - (y2 - y0) } else { v0 + (y1 - y0) }
+        let vb = if ctx.flip_y { v0 - (y1 - y0) } else { v0 + (y2 - y0) }
+        texels = hr_texels(ctx, ua, va, ub, vb)
+    }
+    hr_draw(mut g, w, ctx, x1, y1, x2, y2, texels)
+}
+
+/// A line as the runs of pixels it makes along its longer direction.
+@overflow(wrap)
+pub fn hires_line(mut g: Gpu, ctx: RasCtx, xa: i32, ya: i32, ca: u32, xb: i32, yb: i32, cb: u32) {
+    let dx = xb - xa
+    let dy = yb - ya
+    let adx = if dx < 0 { -dx } else { dx }
+    let ady = if dy < 0 { -dy } else { dy }
+    let major = std.num.max(adx, ady)
+    let xmajor = adx >= ady
+    let minor = if xmajor { ady } else { adx }
+    let step: i32 = if xmajor { if dx < 0 { -1 } else { 1 } } else if dy < 0 { -1 } else { 1 }
+    let side: i32 = if xmajor { if dy < 0 { -1 } else { 1 } } else if dx < 0 { -1 } else { 1 }
+    let w: [u32; 20] = [0; 20]
+    w[3] = ca
+    w[4] = hr_flags(HR_LINE, ctx, false)
+    if xmajor { w[4] |= HR_XMAJOR }
+    if step < 0 { w[4] |= HR_BACKWARDS }
+    w[0] = hr_pair(xa, ya)
+    if major > 0 {
+        w[12] = ((((cb & 255).to_i32() - (ca & 255).to_i32()).to_i64() << 12) / major.to_i64()).to_u32()
+        w[14] = (((((cb >> 8) & 255).to_i32() - ((ca >> 8) & 255).to_i32()).to_i64() << 12) / major.to_i64()).to_u32()
+        w[16] = (((((cb >> 16) & 255).to_i32() - ((ca >> 16) & 255).to_i32()).to_i64() << 12) / major.to_i64()).to_u32()
+    }
+    let cx1 = std.num.max(ctx.clip_x1, 0)
+    let cy1 = std.num.max(ctx.clip_y1, 0)
+    let cx2 = std.num.min(ctx.clip_x2, 1023)
+    let cy2 = std.num.min(ctx.clip_y2, 511)
+    // ras_line rounds a step halfway down when it goes along x, and up when along y.
+    let bias = if xmajor { major } else { major - 1 }
+    let from: i32 = 0
+    let at: i32 = 0
+    for i in 1..=(major + 1) {
+        let next: i32 = if i > major || minor == 0 { 0 } else { (i * minor * 2 + bias) / (major * 2) }
+        if i <= major && next == at { continue }
+        let off = at * side
+        let m1 = if step > 0 { from } else { i - 1 }
+        let m2 = if step > 0 { i - 1 } else { from }
+        let x1 = if xmajor { xa + (if step > 0 { m1 } else { -m1 }) } else { xa + off }
+        let x2 = if xmajor { xa + (if step > 0 { m2 } else { -m2 }) } else { xa + off }
+        let y1 = if xmajor { ya + off } else { ya + (if step > 0 { m1 } else { -m1 }) }
+        let y2 = if xmajor { ya + off } else { ya + (if step > 0 { m2 } else { -m2 }) }
+        from = i
+        at = next
+        x1 = std.num.max(x1, cx1)
+        y1 = std.num.max(y1, cy1)
+        x2 = std.num.min(x2, cx2)
+        y2 = std.num.min(y2, cy2)
+        if x1 > x2 || y1 > y2 { continue }
+        w[1] = hr_pair(x2 - x1 + 1, y2 - y1 + 1)
+        w[2] = hr_pair(x1, y1)
+        hr_draw(mut g, w, ctx, x1, y1, x2, y2, hr_none())
+    }
+}
+
+// ---------------------------------------------------------------- transfers
+
+/// An instance that writes pixels as they are: an upload, a fill or a copy.
+priv fn hr_plain(kind: u32, x: i32, y: i32, w: i32, h: i32) -> [u32; 20] {
+    let v: [u32; 20] = [0; 20]
+    v[0] = hr_pair(x, y)
+    v[1] = hr_pair(w, h)
+    v[2] = hr_pair(x, y)
+    v[4] = kind
+    v
+}
+
+/// The flags of the mask register, for a transfer.
+priv fn hr_mask(g: Gpu) -> u32 {
+    (if g.mask_set { HR_MASK_SET } else { 0 }) | (if g.mask_check { HR_MASK_CHECK } else { 0 })
+}
+
+/// A fill that wraps, as up to four rectangles. It ignores the drawing area and the mask.
+@overflow(wrap)
+pub fn hires_fill(mut g: Gpu, x: i32, y: i32, w: i32, h: i32, c15: u32) {
+    let color = ((c15 & 31) << 3) | (((c15 >> 5) & 31) << 11) | (((c15 >> 10) & 31) << 19)
+    let wy = std.num.min(h, 512 - y)
+    let wx = std.num.min(w, 1024 - x)
+    for part in [(x, y, wx, wy), (0, y, w - wx, wy), (x, 0, wx, h - wy), (0, 0, w - wx, h - wy)] {
+        let (px, py, pw, ph) = part
+        if pw <= 0 || ph <= 0 { continue }
+        let v = hr_plain(HR_RECT, px, py, pw, ph)
+        v[3] = color
+        let target = hr_blocks(px, py, pw, ph)
+        hr_begin(mut g, HR_NORMAL)
+        hr_push(mut g, v)
+        hr_add(mut g.hr.dirty, target)
+        hr_add(mut g.hr.stale, target)
+    }
+}
+
+/// VRAM to VRAM. A copy that moves down onto itself reads rows it has already written, so it goes
+/// in bands no taller than the distance.
+@overflow(wrap)
+pub fn hires_copy(mut g: Gpu, sx: i32, sy: i32, dx: i32, dy: i32, wid: i32, hei: i32) {
+    let down = (dy - sy) & 511
+    let across = (dx - sx) & 1023
+    let band = if down > 0 && down < hei && (across < wid || across > 1024 - wid) { down } else { hei }
+    let row: i32 = 0
+    while row < hei {
+        let rows = std.num.min(band, hei - row)
+        let y = (dy + row) & 511
+        let from = (sy + row) & 511
+        hr_need(mut g, hr_blocks(sx, from, wid, rows))
+        if g.mask_check { hr_need(mut g, hr_blocks(dx, y, wid, rows)) }
+        let wx = std.num.min(wid, 1024 - dx)
+        let wy = std.num.min(rows, 512 - y)
+        for part in [(dx, y, wx, wy, 0i32, 0i32), (0i32, y, wid - wx, wy, wx, 0i32), (dx, 0i32, wx, rows - wy, 0i32, wy), (0i32, 0i32, wid - wx, rows - wy, wx, wy)] {
+            let (px, py, pw, ph, ox, oy) = part
+            if pw <= 0 || ph <= 0 { continue }
+            let v = hr_plain(HR_COPY, px, py, pw, ph)
+            v[3] = hr_pair((sx + ox) & 1023, (from + oy) & 511)
+            v[4] |= hr_mask(g)
+            let source = hr_blocks((sx + ox) & 1023, (from + oy) & 511, pw, ph)
+            let target = hr_blocks(px, py, pw, ph)
+            hr_begin(mut g, HR_NORMAL)
+            hr_push(mut g, v)
+            hr_add(mut g.hr.reads, source)
+            if g.mask_check { hr_add(mut g.hr.reads, target) }
+            hr_add(mut g.hr.dirty, target)
+            hr_add(mut g.hr.stale, target)
+        }
+        row += rows
+    }
+}
+
+/// Send a rectangle of the CPU's VRAM to the GPU. It does not wrap.
+@overflow(wrap)
+priv fn hr_send(mut g: Gpu, x: i32, y: i32, w: i32, h: i32, checked: bool) {
+    let target = hr_blocks(x, y, w, h)
+    if checked {
+        // The pixels wait in a texture of their own, to be tested against what is there.
+        hr_flush(mut g)
+        hr_need(mut g, target)
+    } else if hr_overlap(g.hr.reads, target) {
+        hr_flush(mut g)
+    }
+    g.hr.cmd.push(HR_NATIVE)
+    g.hr.cmd.push(if checked { 1 } else { 0 })
+    g.hr.cmd.push(x.to_u32())
+    g.hr.cmd.push(y.to_u32())
+    g.hr.cmd.push(w.to_u32())
+    g.hr.cmd.push(h.to_u32())
+    let half: u32 = 0
+    let held = false
+    for row in y..(y + h) {
+        let base = (row * 1024).to_u64()
+        for col in x..(x + w) {
+            let v = g.vram[base + col.to_u64()].to_u32()
+            if held {
+                g.hr.cmd.push(half | (v << 16))
+            } else {
+                half = v
+            }
+            held = !held
+        }
+    }
+    if held { g.hr.cmd.push(half) }
+    let kind = if checked { HR_CHECKED | HR_MASK_CHECK } else { HR_UPLOAD }
+    hr_begin(mut g, HR_NORMAL)
+    hr_push(mut g, hr_plain(kind, x, y, w, h))
+    hr_add(mut g.hr.reads, target)
+    if checked {
+        hr_add(mut g.hr.dirty, target)
+        hr_add(mut g.hr.stale, target)
+        // The staging texture is free for the next one.
+        hr_flush(mut g)
+    } else {
+        hr_forget_inside(mut g.hr.stale, x, y, w, h)
+    }
+}
+
+/// A rectangle that the CPU has drawn straight into VRAM. It does not wrap.
+pub fn hires_cpu_wrote(mut g: Gpu, x: i32, y: i32, w: i32, h: i32) {
+    hr_send(mut g, x, y, w, h, false)
+}
+
+/// The same for a rectangle of a transfer, which may wrap around VRAM.
+@overflow(wrap)
+priv fn hr_wrote(mut g: Gpu, x: i32, y: i32, w: i32, h: i32) {
+    let x0 = x & 1023
+    let y0 = y & 511
+    let wx = std.num.min(w, 1024 - x0)
+    let wy = std.num.min(h, 512 - y0)
+    for part in [(x0, y0, wx, wy), (0, y0, w - wx, wy), (x0, 0, wx, h - wy), (0, 0, w - wx, h - wy)] {
+        let (px, py, pw, ph) = part
+        if pw > 0 && ph > 0 { hr_send(mut g, px, py, pw, ph, g.mask_check) }
+    }
+}
+
+/// Send what a CPU to VRAM transfer has written since the last time.
+@overflow(wrap)
+pub fn hires_upload(mut g: Gpu) {
+    let done = g.xfer_done
+    let from = g.hr.sent
+    if done <= from { return }
+    g.hr.sent = done
+    let w = g.xfer_w
+    let row0 = from.to_i32() / w
+    let col0 = from.to_i32() % w
+    let row1 = done.to_i32() / w
+    let col1 = done.to_i32() % w
+    if row0 == row1 {
+        hr_wrote(mut g, g.xfer_x + col0, g.xfer_y + row0, col1 - col0, 1)
+        return
+    }
+    if col0 > 0 {
+        hr_wrote(mut g, g.xfer_x + col0, g.xfer_y + row0, w - col0, 1)
+        row0 += 1
+    }
+    if row1 > row0 { hr_wrote(mut g, g.xfer_x, g.xfer_y + row0, w, row1 - row0) }
+    if col1 > 0 { hr_wrote(mut g, g.xfer_x, g.xfer_y + row1, col1, 1) }
+}
+
+// ---------------------------------------------------------------- palettes
+
+/// gpu_clut_ready for the hardware renderer: each palette that is loaded becomes a row of a texture.
+@overflow(wrap)
+pub fn hires_clut(mut g: Gpu, ctx: RasCtx) {
+    if ctx.depth > 1 { return }
+    let need: u32 = if ctx.depth == 0 { 16 } else { 256 }
+    let key: u32 = ctx.clut & 0x7fff
+    if g.clut_valid >= need && g.clut_key == key { return }
+    let cx = ((ctx.clut & 63) * 16).to_i32()
+    let cy = ((ctx.clut >> 6) & 511).to_i32()
+    let n = need.to_i32()
+    let row = (g.hr.row + 1) % HR_PALETTE_ROWS
+    // The waiting batch may still use the row that comes round again.
+    if row == 0 { hr_flush(mut g) }
+    g.hr.row = row
+    let at = hr_blocks(cx, cy, n, 1)
+    if hr_overlap(g.hr.stale, at) {
+        // Only the GPU has these colours.
+        hr_need(mut g, at)
+        g.hr.clut_from_gpu = true
+        let first = std.num.min(n, 1024 - cx)
+        for part in [(cx, 0i32, first), (0i32, first, n - first)] {
+            let (sx, dx, len) = part
+            if len <= 0 { continue }
+            g.hr.cmd.push(HR_PALCOPY)
+            g.hr.cmd.push(row)
+            g.hr.cmd.push(sx.to_u32())
+            g.hr.cmd.push(cy.to_u32())
+            g.hr.cmd.push(dx.to_u32())
+            g.hr.cmd.push(len.to_u32())
+        }
+    } else {
+        for i in 0..n { g.clut_cache[i.to_u64()] = g.vram[gpu_vidx(cx + i, cy)] }
+        hr_palette(mut g, row, n)
+    }
+    g.clut_key = key
+    g.clut_valid = need
+}
+
+@overflow(wrap)
+priv fn hr_palette(mut g: Gpu, row: u32, n: i32) {
+    g.hr.cmd.push(HR_PALETTE)
+    g.hr.cmd.push(row)
+    g.hr.cmd.push(n.to_u32())
+    let i: u64 = 0
+    while i < n.to_u64() {
+        g.hr.cmd.push(g.clut_cache[i].to_u32() | (g.clut_cache[i + 1].to_u32() << 16))
+        i += 2
+    }
+}
+
+// ---------------------------------------------------------------- the host's side
+
+/// Upload all of the CPU's VRAM, as if it had just been written.
+pub fn hires_reload(mut g: Gpu) {
+    g.hr.dirty = hr_none()
+    g.hr.stale = hr_none()
+    hr_send(mut g, 0, 0, 1024, 512, false)
+}
+
+/// Switch the hardware renderer on. VRAM and the loaded palette move to the GPU.
+pub fn hires_on(mut g: Gpu) {
+    g.hr = Hires.new()
+    g.hr.on = true
+    hires_reload(mut g)
+    hr_palette(mut g, 0, 256)
+    if g.xfer_active { g.hr.sent = g.xfer_done }
+}
+
+/// Switch it off. The host reads VRAM back first, unless the GPU is gone.
+pub fn hires_off(mut g: Gpu) {
+    // A palette that only the GPU had is loaded again from VRAM.
+    if g.hr.clut_from_gpu { g.clut_valid = 0 }
+    g.hr = Hires.new()
+}
+
+/// The host is asked for a rectangle of VRAM, which may wrap.
+pub fn hires_want(mut g: Gpu, x: i32, y: i32, w: i32, h: i32) {
+    g.hr.want = true
+    g.hr.want_x = x
+    g.hr.want_y = y
+    g.hr.want_w = w
+    g.hr.want_h = h
+}
+
+/// Where the shown picture lies in VRAM, in 16-bit words.
+@overflow(wrap)
+priv fn hr_shown(g: Gpu) -> (i32, i32, i32, i32) {
+    let (w, h) = gpu_size(g)
+    let words = if (g.dispmode & 0x10) != 0 { (w.to_i32() * 3 + 1) / 2 } else { w.to_i32() }
+    // Three bytes a pixel can run past the end of a line, into the next.
+    if g.disp_x + words > 1024 && (g.dispmode & 0x10) != 0 { return (0, g.disp_y, 1024, h.to_i32() + 1) }
+    (g.disp_x, g.disp_y, words, h.to_i32())
+}
+
+/// Ask for all of VRAM or for the shown picture.
+pub fn hires_want_part(mut g: Gpu, what: u32) {
+    if what == HR_WANT_ALL {
+        hires_want(mut g, 0, 0, 1024, 512)
+    } else if what == HR_WANT_PICTURE {
+        let (x, y, w, h) = hr_shown(g)
+        hires_want(mut g, x, y, w, h)
+    }
+}
+
+/// Finish the stream before the host takes it: what is wanted must be in native.
+pub fn hires_end(mut g: Gpu, show: bool) -> u64 {
+    if !g.hr.on { return 0 }
+    if g.xfer_active { hires_upload(mut g) }
+    if g.hr.want { hr_need(mut g, hr_blocks(g.hr.want_x, g.hr.want_y, g.hr.want_w, g.hr.want_h)) }
+    hr_flush(mut g)
+    if show {
+        let (w, h) = gpu_size(g)
+        let is24 = (g.dispmode & 0x10) != 0
+        if is24 && !g.display_off {
+            let (x, y, wid, hei) = hr_shown(g)
+            hr_need(mut g, hr_blocks(x, y, wid, hei))
+        }
+        g.hr.cmd.push(HR_SHOW)
+        g.hr.cmd.push(g.disp_x.to_u32())
+        g.hr.cmd.push(g.disp_y.to_u32())
+        g.hr.cmd.push(w)
+        g.hr.cmd.push(h)
+        g.hr.cmd.push((if g.display_off { 1 } else { 0 }) | (if is24 { 2 } else { 0 }))
+    }
+    g.hr.cmd.len()
+}
+
+/// Copy the stream out and start an empty one.
+pub fn hires_take(mut g: Gpu, mut out: [u32]) -> u64 {
+    let n = g.hr.cmd.len()
+    if out.len() < n { return 0 }
+    for i in 0..n { out[i] = g.hr.cmd[i] }
+    g.hr.cmd.clear()
+    n
+}
+
+/// The wanted rectangle, row by row as read from native.
+@overflow(wrap)
+pub fn hires_supply(mut g: Gpu, data: [u16]) -> bool {
+    if !g.hr.want { return false }
+    let x = g.hr.want_x
+    let y = g.hr.want_y
+    let w = g.hr.want_w
+    let h = g.hr.want_h
+    if data.len() < (w * h).to_u64() { return false }
+    for row in 0..h {
+        for col in 0..w { g.vram[gpu_vidx(x + col, y + row)] = data[(row * w + col).to_u64()] }
+    }
+    if x + w <= 1024 && y + h <= 512 { hr_forget_inside(mut g.hr.stale, x, y, w, h) }
+    g.hr.want = false
+    true
+}

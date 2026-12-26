@@ -74,6 +74,8 @@ pub struct Gpu {
     pub cost: u64,
     /// Still drawing: the status says that no command is taken.
     pub drawing: bool,
+    /// The hardware renderer, which takes the rasteriser's place while it is on.
+    pub hr: Hires,
 }
 
 @overflow(wrap)
@@ -212,6 +214,7 @@ pub fn Gpu.new() -> Gpu {
         vblank: false,
         cost: 0,
         drawing: false,
+        hr: Hires.new(),
     }
 }
 
@@ -251,6 +254,10 @@ priv fn gpu_tex_ctx(g: Gpu, cmd: u32, page: u32, clut: u32, is_rect: bool) -> Ra
 
 @overflow(wrap)
 priv fn gpu_clut_ready(mut g: Gpu, ctx: RasCtx) -> () {
+    if g.hr.on {
+        hires_clut(mut g, ctx)
+        return
+    }
     if ctx.depth > 1 { return }
     let need: u32 = if ctx.depth == 0 { 16 } else { 256 }
     let key: u32 = ctx.clut & 0x7fff
@@ -477,6 +484,10 @@ priv fn gpu_do_fill(mut g: Gpu) -> () {
     let b = ((cmd >> 16) & 255).to_i32()
     let c: u16 = ((r >> 3) | ((gg >> 3) << 5) | ((b >> 3) << 10)).to_u16()
     g.cost += ((wid >> 4) * hei).to_u64() * 1295 / 1000 + 46
+    if g.hr.on {
+        hires_fill(mut g, fx, fy, wid, hei, c.to_u32())
+        return
+    }
     let row: i32 = 0
     while row < hei {
         let y = (fy + row) & 511
@@ -503,6 +514,10 @@ priv fn gpu_do_copy(mut g: Gpu) -> () {
     let hei: i32 = ((((sz >> 16) & 0x1ff).to_i32() - 1) & 0x1ff) + 1
     let rev_x: bool = (dx & 1023) > (sx & 1023)
     g.cost += (wid * hei).to_u64() * 1338 / 1000
+    if g.hr.on {
+        hires_copy(mut g, sx, sy, dx, dy, wid, hei)
+        return
+    }
     let row: i32 = 0
     while row < hei {
         let y: i32 = row
@@ -547,6 +562,7 @@ priv fn gpu_do_cpu_to_vram(mut g: Gpu) -> () {
     g.xfer_w = wid
     g.xfer_total = (wid * hei).to_u32()
     g.xfer_done = 0
+    g.hr.sent = 0
 }
 
 @overflow(wrap)
@@ -563,6 +579,8 @@ priv fn gpu_do_vram_to_cpu(mut g: Gpu) -> () {
     g.read_total = (wid * hei).to_u32()
     g.read_pos = 0
     g.read_left = (g.read_total + 1) / 2
+    // Only the GPU has what was drawn: the host fetches it before the program can read.
+    if g.hr.on { hires_want(mut g, x, y, wid, hei) }
 }
 
 priv fn gpu_do_e1(mut g: Gpu, v: u32) -> () {
@@ -748,7 +766,8 @@ priv fn gpu_xfer_word(mut g: Gpu, w: u32) -> () {
         let col: i32 = (k % g.xfer_w.to_u32()).to_i32()
         let idx = gpu_vidx(g.xfer_x + col, g.xfer_y + row)
         let old = g.vram[idx].to_u32()
-        if !(g.mask_check && (old & 0x8000) != 0) {
+        // The hardware renderer tests the mask itself: the CPU does not know what was drawn.
+        if !(g.mask_check && !g.hr.on && (old & 0x8000) != 0) {
             let v: u32 = if g.mask_set { lo | 0x8000 } else { lo }
             g.vram[idx] = (v & 0xffff).to_u16()
         }
@@ -761,7 +780,7 @@ priv fn gpu_xfer_word(mut g: Gpu, w: u32) -> () {
         let col: i32 = (k % g.xfer_w.to_u32()).to_i32()
         let idx = gpu_vidx(g.xfer_x + col, g.xfer_y + row)
         let old = g.vram[idx].to_u32()
-        if !(g.mask_check && (old & 0x8000) != 0) {
+        if !(g.mask_check && !g.hr.on && (old & 0x8000) != 0) {
             let v: u32 = if g.mask_set { hi | 0x8000 } else { hi }
             g.vram[idx] = (v & 0xffff).to_u16()
         }
@@ -769,6 +788,7 @@ priv fn gpu_xfer_word(mut g: Gpu, w: u32) -> () {
     }
     if g.xfer_done >= g.xfer_total {
         g.xfer_active = false
+        if g.hr.on { hires_upload(mut g) }
     }
 }
 
@@ -848,6 +868,8 @@ pub fn gpu_read(mut g: Gpu) -> u32 {
 pub fn gpu_gp1(mut g: Gpu, w: u32) -> () {
     let cmd = ((w >> 24) & 0xff) & 0x3f
     let v = w & 0xffffff
+    // A transfer that is cut short leaves what it has written.
+    if cmd <= 0x01 && g.xfer_active && g.hr.on { hires_upload(mut g) }
     if cmd == 0x00 {
         g.active = false
         g.pl_active = false

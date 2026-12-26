@@ -243,6 +243,10 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
     let v1: RasVert = if area0 < 0 { vc } else { vb }
     let v2: RasVert = if area0 < 0 { vb } else { vc }
     let area: i64 = if area0 < 0 { - area0 } else { area0 }
+    if g.hr.on {
+        hires_tri(mut g, ctx, v0, v1, v2, area, gouraud, textured)
+        return
+    }
     let x0: i32 = v0.x
     let y0: i32 = v0.y
     let x1: i32 = v1.x
@@ -453,6 +457,10 @@ priv fn ras_quad(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert,
 @overflow(wrap)
 priv fn ras_line(mut g: Gpu, ctx: RasCtx, xa: i32, ya: i32, ca: u32, xb: i32, yb: i32, cb: u32, gouraud: bool) -> () {
     if ras_too_big(xa, ya, xb, yb) { return }
+    if g.hr.on {
+        hires_line(mut g, ctx, xa, ya, ca, xb, yb, cb)
+        return
+    }
     let dx: i32 = xb - xa
     let dy: i32 = yb - ya
     let adx: i32 = if dx < 0 { - dx } else { dx }
@@ -506,6 +514,10 @@ priv fn ras_line(mut g: Gpu, ctx: RasCtx, xa: i32, ya: i32, ca: u32, xb: i32, yb
 
 @overflow(wrap)
 priv fn ras_rect(mut g: Gpu, ctx: RasCtx, x0: i32, y0: i32, w: i32, h: i32, color: u32, u0: i32, v0: i32, textured: bool) -> () {
+    if g.hr.on {
+        hires_rect(mut g, ctx, x0, y0, w, h, color, u0, v0, textured)
+        return
+    }
     if w <= 0 || h <= 0 { return }
     let xa: i32 = if x0 < ctx.clip_x1 { ctx.clip_x1 } else if x0 < 0 { 0 } else { x0 }
     let ya: i32 = if y0 < ctx.clip_y1 { ctx.clip_y1 } else if y0 < 0 { 0 } else { y0 }

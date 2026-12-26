@@ -5,6 +5,7 @@ namespace psx
 pub const FRAME_DONE: u32 = 0
 pub const FRAME_NEED_DISC: u32 = 1
 pub const FRAME_STOPPED: u32 = 2
+pub const FRAME_NEED_VRAM: u32 = 3
 
 pub const BIOS_BYTES: u64 = 524_288
 pub const SECTOR_RUN: u32 = 16
@@ -60,6 +61,7 @@ priv fn core_fill_bios(mut c: Core) {
 /// Power cycle, keeping the disc, the program, the BIOS and the cards.
 pub fn Core.reset(mut c: Core) {
     let fresh = Machine.new()
+    let hardware = c.m.gpu.hr.on
     std.mem.swap(mut fresh.cd, mut c.m.cd)
     std.mem.swap(mut fresh.sio, mut c.m.sio)
     std.mem.swap(mut fresh.tty, mut c.m.tty)
@@ -67,6 +69,8 @@ pub fn Core.reset(mut c: Core) {
     cd_reset(mut c.m.cd)
     sio_reset(mut c.m.sio)
     core_fill_bios(mut c)
+    // The renderer stays as the player chose it, with the new console's empty VRAM.
+    if hardware { hires_on(mut c.m.gpu) }
     if c.program.len() > 0 {
         c.m.exe = c.program.clone()
         c.m.exe_pending = true
@@ -253,6 +257,8 @@ pub fn Core.run_frame(mut c: Core) -> u32 {
     let limit = c.m.cycle + 2_000_000
     c.m.frame_done = false
     while !c.m.frame_done && c.m.cycle < limit {
+        // The program asked for VRAM that only the GPU has.
+        if c.m.gpu.hr.want { return FRAME_NEED_VRAM }
         mach_events(mut c.m)
         if cd_starved(c.m.cd) {
             let lba = cd_starved_lba(c.m.cd)
