@@ -1197,3 +1197,27 @@ test "bios characters are in the rom and none is blank but the space" {
     for k in 0..30u32 { ink |= bios_r8(mut ours, minus + k) }
     assert ink != 0
 }
+
+test "bios rom has what games read from fixed places" {
+    let m = bios_test_ours()
+    assert bios_r32(mut m, 0xBFC0_0100) == 0x1995_1204
+    assert bios_r32(mut m, 0xBFC0_0104) == 3
+    assert bios_text(mut m, 0xBFC0_0108, 20) == b"Bloodline"
+    // Accented letters fill the space up to BFC65CB6h, narrow ones up to the version.
+    assert BIOS_ACCENTS.len() == 0x1CB6
+    assert 0x7F8DE + BIOS_NARROW.len() == 0x7FF32
+    for i in 0..245u32 {
+        let any = 0u32
+        for k in 0..30u32 { any |= bios_r8(mut m, 0xBFC6_4000 + i * 30 + k) }
+        assert any != 0
+    }
+    for i in 0..108u32 {
+        let any = 0u32
+        for k in 0..15u32 { any |= bios_r8(mut m, 0xBFC7_F8DE + i * 15 + k) }
+        // 7Fh is empty.
+        assert (any == 0) == (i == 94)
+    }
+    assert bios_r8(mut m, 0xBFC7_FF52) == 65
+    bios_region(mut m, "SCEE")
+    assert bios_text(mut m, 0xBFC7_FF32, 60) == b"System ROM Version 4.5 05/25/00 E"
+}

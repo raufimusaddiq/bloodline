@@ -200,7 +200,10 @@ priv fn core_supply_sector(mut c: Core, lba: i32, data: [u8]) {
         c.region_pending = false
         let skip: u64 = if c.raw[15] == 2 { 24 } else { 16 }
         let tag = disc_region_string(c.raw[skip..skip + 2048])
-        if tag.len() > 0 { cd_set_region(mut c.m.cd, tag) }
+        if tag.len() > 0 {
+            cd_set_region(mut c.m.cd, tag)
+            if c.m.blood_bios { bios_region(mut c.m, tag) }
+        }
     }
 }
 

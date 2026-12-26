@@ -246,6 +246,13 @@ pub fn bios_rom() -> Asm {
     a.trap(BIOS_T_IDLE)
     a.beq(0, 0, idle)
     while a.words.len() < 0x40 { a.nop() }
+    // The kernel's date and the kind of console, at BFC00100h, and its name.
+    a.word(0x1995_1204)
+    a.word(3)
+    a.word(0x6F6F_6C42)
+    a.word(0x6E69_6C64)
+    a.word(0x65)
+    while a.words.len() < 0x50 { a.nop() }
     // Whatever no module provides says so and returns 0.
     for n in 0u32..192 { a.func(0, n) }
     for n in 0u32..128 { a.func(1, n) }
@@ -257,14 +264,28 @@ pub fn bios_rom() -> Asm {
     a
 }
 
-/// Fills the ROM: our code at its start and the characters where games look for them.
+priv fn bios_rom_bytes(mut m: Machine, at: u64, data: [u8]) {
+    for i in 0..data.len() {
+        let w = (at + i) / 4
+        let sh = ((at + i) & 3).to_u32() * 8
+        m.bios[w] = (m.bios[w] & ~(0xFFu32 << sh)) | (data[i].to_u32() << sh)
+    }
+}
+
+/// Fills the ROM: our code at its start, and what games read from fixed places in it.
 pub fn bios_install(mut m: Machine) {
     let rom = bios_rom()
     for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
-    for i in 0..BIOS_FONT.len() / 4 {
-        let at = i * 4
-        m.bios[0x66000 / 4 + i] = BIOS_FONT[at].to_u32() | (BIOS_FONT[at + 1].to_u32() << 8) | (BIOS_FONT[at + 2].to_u32() << 16) | (BIOS_FONT[at + 3].to_u32() << 24)
-    }
+    bios_rom_bytes(mut m, 0x64000, BIOS_ACCENTS)
+    bios_rom_bytes(mut m, 0x66000, BIOS_FONT)
+    bios_rom_bytes(mut m, 0x7F8DE, BIOS_NARROW)
+    // In the form of a retail ROM's: programs look for the version at its place.
+    bios_rom_bytes(mut m, 0x7FF32, b"System ROM Version 4.5 05/25/00 A\0Bloodline\0")
+}
+
+/// The last letter of the version is the console's region; some programs choose PAL or NTSC by it.
+pub fn bios_region(mut m: Machine, tag: str) {
+    bios_rom_bytes(mut m, 0x7FF52, if tag == "SCEE" { b"E" } else if tag == "SCEI" { b"J" } else { b"A" })
 }
 
 /// Copies code into guest memory at its own base address.
