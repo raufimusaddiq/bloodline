@@ -19,6 +19,8 @@ let padState = "";
 const posted = [0, 0], postedAt = [0, 0];
 const spare = [];
 let inFlight = 0;
+// The GPU's renderer (gl.js) and the canvas it draws on, while the player wants a sharper picture.
+let gl = null, glCanvas = null, dim = false, peek = 0;
 const stats = { frames: 0, drawn: 0, dropped: 0, sectors: 0, at: 0 };
 const reader = new FileReaderSync();
 
@@ -217,6 +219,7 @@ async function boot(m) {
   for (const card of [0, 1]) posted[card] = x.core_save_changed(h, card) >>> 0;
   setClock();
   rate = x.core_frame_rate(h) || 60;
+  if (m.sharp > 1) sharpen(m.sharp);
   running = true;
   postMessage({ t: "ready", note: notes.filter(Boolean).join(" ") });
 }
@@ -240,7 +243,13 @@ function runOne() {
   }
   for (let reads = 0; reads < 256; reads++) {
     const code = x.core_run_frame(h);
-    if (code === 0) { sticky[0] = sticky[1] = 0; stats.frames++; return true; }
+    if (code === 0) {
+      if (gl) gl.run(false);
+      sticky[0] = sticky[1] = 0; stats.frames++;
+      return true;
+    }
+    // The game reads back what the GPU drew.
+    if (code === 3 && gl) { if (!gl.read()) sharpen(1, true); continue; }
     if (code !== 1) throw new Error(lastError() || "The game stopped.");
     supplyDisc();
   }
@@ -275,8 +284,15 @@ function drainAudio(deliver, quiet) {
 }
 
 function black() {
+  if (gl) {
+    // Fetching the picture holds the GPU up, so look only now and then.
+    if (gl.off) return true;
+    if (peek-- > 0) return dim;
+    peek = 7;
+    gl.picture();
+  }
   const n = x.core_picture(h, pxPtr, PIXELS) >>> 0;
-  return !new Uint32Array(x.memory.buffer, pxPtr, n).some(v => v & 0xffffff);
+  return dim = !new Uint32Array(x.memory.buffer, pxPtr, n).some(v => v & 0xffffff);
 }
 
 // Run through a loading screen as fast as the device can, up to the first picture or sound.
@@ -288,8 +304,36 @@ function hurry(now, heard) {
   }
 }
 
+// Picture at 1, 2 or 4 times the size: 1 is the core's own exact drawing, the others the GPU's.
+function sharpen(scale, lost) {
+  if (gl) gl.stop();
+  gl = null;
+  // A canvas whose GPU went away stays without one.
+  if (lost) glCanvas = null;
+  if (scale > 1 && x.core_gpu_mode && self.OffscreenCanvas) {
+    try {
+      if (!self.makeGl) importScripts("gl.js");
+      glCanvas = glCanvas || new OffscreenCanvas(320, 240);
+      gl = self.makeGl(glCanvas, x, h, { scale, onlost: () => { try { sharpen(1, true); } catch (e) { fail(e); } } });
+    } catch (e) { x.core_gpu_mode(h, 0); }
+    if (gl && gl.scale < 2) { gl.stop(); gl = null; }
+  }
+  dim = false; peek = 0;
+  postMessage({ t: "sharp", scale: gl ? gl.scale : 1, asked: scale, lost: !!lost });
+  if (running) present();
+}
+
 function present() {
   if (inFlight > 1) { stats.dropped++; return; }
+  if (gl) {
+    gl.run(true);
+    // The canvas of a lost GPU has no picture to take, and its event may come later.
+    if (gl.lost) return sharpen(1, true);
+    const image = glCanvas.transferToImageBitmap();
+    inFlight++; stats.drawn++;
+    postMessage({ t: "frame", w: image.width, h: image.height, image }, [image]);
+    return;
+  }
   const w = x.core_picture_width(h) >>> 0, hgt = x.core_picture_height(h) >>> 0;
   if (!w || !hgt || w * hgt > PIXELS) return;
   if ((x.core_picture(h, pxPtr, PIXELS) >>> 0) !== w * hgt) return;
@@ -329,6 +373,7 @@ function tick(m) {
   let n = Math.max(0, Math.round(credit));
   if (heard && fill > 12000) n = 0;
   if (n > MAX_FRAMES) { n = MAX_FRAMES; credit = n; }
+  if (gl && gl.behind()) { n = 0; credit = Math.min(credit, 1); }
   credit -= n;
   let ran = 0, loud = false;
   for (let i = 0; i < n; i++) {
@@ -341,6 +386,7 @@ function tick(m) {
     if (ran > 1) stats.dropped += ran - 1;
     if (!disc || loud || !black()) dark = hurried = 0;
     else if (++dark > DARK) hurry(now, heard);
+    if (gl) gl.mark();
   }
   saves(now, false);
   if (now - stats.at > 250) {
@@ -366,7 +412,7 @@ const handle = {
     pads();
     postMessage({ t: "ticked" });
   },
-  buf(m) { inFlight--; if (spare.length < 2) spare.push(m.buf); },
+  buf(m) { inFlight--; if (m.buf && spare.length < 2) spare.push(m.buf); },
   pause() {
     paused = true;
     latest[0] = latest[1] = sticky[0] = sticky[1] = 0;
@@ -384,6 +430,7 @@ const handle = {
     if (paused && runOne()) { drainAudio(false); present(); }
   },
   analog() { x.core_analog_press(h); pads(); },
+  sharp(m) { sharpen(m.scale); },
   swap(m) { return swapDisc(m); },
   import(m) {
     const ok = load(5 + m.card, new Uint8Array(m.data));

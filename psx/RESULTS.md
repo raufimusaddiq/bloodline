@@ -119,11 +119,17 @@ Frames per second in Node on a shared server that was busy with other work, so o
 about 60): Tetrade 206 to 218, 240p Test Suite menu 156 to 173, lemon Cube 317 to 335, gpu/benchmark 170 to 185,
 gpu/bandwidth 179 to 356, spu/stereo 269 to 314, mdec/movie 241 to 295.
 
-## 6. Robustness
+## 6. Sharper pictures
+At 2x and 4x the picture is drawn by the device's GPU (`hires.blood`). At 1x the same code was compared with the
+exact drawing, over all of VRAM, in Chromium's software GPU: the ps1-tests GPU programs, 260 random lists of 300
+commands and about 22,000 frames of four commercial games were equal. Only shapes that read the very pixels they are
+drawing differ. A real GPU may round see-through colours one step differently.
+
+## 7. Robustness
 About 2,900 fuzz cases (random I/O writes, random code, broken programs, BIOS, cards, cue sheets) found one
 fault, a time overflow in cue sheets, now fixed. The random BIOS calls and disc commands are part of `blood test`.
 
-## 7. Missing or not checked
+## 8. Missing or not checked
 - Instruction cache timing: programs can read and clear the cache, but code always runs at one speed.
 - Drive timing is approximate, and so are the test lines above that fail on time.
 - Interlaced pictures are shown whole, without the console's switching between odd and even lines.

@@ -54,7 +54,7 @@ else
     echo "menu: none, the page uses its plain HTML screens" >> dist/cores.txt
 fi
 (cd server && blood build server.main --release -o ../dist/server)
-cp web/index.html web/app.css web/app.js web/menu.js web/worker.js web/worklet.js web/unpack.js web/og.png web/icon.png web/touch.png web/fonts/* dist/
+cp web/index.html web/app.css web/app.js web/menu.js web/worker.js web/worklet.js web/unpack.js web/gl.js web/og.png web/icon.png web/touch.png web/fonts/* dist/
 sed -i "s/data-soon=\"\"/data-soon=\"${SOON:-}\"/" dist/index.html
 echo "built dist/"
 cat dist/cores.txt

@@ -113,6 +113,7 @@ body[data-screen=play]{position:fixed;inset:0;min-height:0;overflow:hidden;user-
 #fps.slow{color:var(--accent)}
 #stage{flex:1;min-height:0;min-width:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden}
 #screen{position:absolute;image-rendering:pixelated;background:#000;touch-action:none;display:block}
+#screen.fine{image-rendering:auto}
 #loading{position:relative;font-family:var(--bold);font-weight:700;background:var(--strip) center/100% 100% no-repeat;color:var(--bg);padding:8px 20px}
 body[data-screen=play] #credit{position:fixed;left:50%;bottom:calc(2px + env(safe-area-inset-bottom));transform:translateX(-50%);margin:0;z-index:1}
 @media (min-height:600px){body[data-screen=play] #play{padding-bottom:32px}}

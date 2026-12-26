@@ -236,7 +236,23 @@ self.makeGl = function (canvas, x, h, opts) {
     return true;
   }
 
+  // A mark in the GPU's queue. Work can be handed over faster than a slow GPU does it, and then the
+  // picture falls behind the player's hands: the host marks every tick and waits while `behind`.
+  const marks = [];
+  function mark() {
+    if (gone || lost) return;
+    const m = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (m) marks.push({ m, at: performance.now() });
+    gl.flush();
+  }
+  function behind() {
+    // After a second a mark counts as passed: a browser that never tells must not stop the game.
+    while (marks.length && (performance.now() - marks[0].at > 1000 || gl.getSyncParameter(marks[0].m, gl.SYNC_STATUS) !== gl.UNSIGNALED)) gl.deleteSync(marks.shift().m);
+    return marks.length > 2;
+  }
+
   function close() {
+    while (marks.length) gl.deleteSync(marks.pop().m);
     canvas.removeEventListener("webglcontextlost", onLost);
     for (const b of Object.values(room)) x.blood_free(b.ptr, b.size);
     release();
@@ -253,8 +269,11 @@ self.makeGl = function (canvas, x, h, opts) {
     stats,
     // The console has its display off, as of the last picture shown.
     get off() { return off; },
+    get lost() { return lost || gl.isContextLost(); },
     run,
     read,
+    mark,
+    behind,
     // Before core_picture: brings the shown part of VRAM back to the core.
     picture() { x.core_gpu_want(h, 2); read(); },
     // Back to the software renderer, with VRAM if the GPU still has it.

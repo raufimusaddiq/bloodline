@@ -142,8 +142,9 @@ The size may change between frames. The page always shows PSX at 4:3 and GBA at 
 
 The software rasteriser is the default. `web/gl.js` draws the same picture with WebGL2, at 1, 2 or 4
 times the size. What to draw is decided in `psx/hires.blood`, which also holds the shaders
-(`hires_shaders.blood`); `gl.js` compiles them and replays a command stream. Neither `build.sh`, the
-server nor `worker.js` uses it yet.
+(`hires_shaders.blood`); `gl.js` compiles them and replays a command stream. `worker.js`
+uses it when the player picks 2x or 4x in the pause menu (`sharp` in `boot`, or `{t:"sharp", scale}`), and answers
+`sharp` with the scale it got.
 
 ```js
 importScripts("gl.js");                       // or a <script> on the page
@@ -161,10 +162,11 @@ cannot hold the larger target.
 | `core_run_frame` returned 0 | `gl.run(false)`, for every frame, shown or not |
 | `core_run_frame` returned 3 | `gl.read()`, then `core_run_frame` again. False means the GPU is lost. |
 | A picture is to be seen | `gl.run(true)` in place of `core_picture`. The canvas becomes the picture's size times the scale. |
+| A tick that ran frames is over | `gl.mark()`. While `gl.behind()`, run no more frames: the GPU is a few ticks late. |
 | `core_picture` is needed (share pictures) | `gl.picture()` first. The result is at the console's own size. |
 | The player goes back to Original | `gl.stop()`: VRAM comes back and the software rasteriser takes over |
 | Another scale | `gl.stop()`, then `makeGl` again |
-| `onlost`, or `gl.read()` false | `gl.stop()`. Only uploads are left in VRAM; the game draws the rest again. |
+| `onlost`, `gl.lost` after a run, or `gl.read()` false | `gl.stop()`. Only uploads are left in VRAM; the game draws the rest again. |
 
 `core_reset` and a disc swap keep the renderer on. `gl.off` says that the console had its display off at
 the last `gl.run(true)`. Do not call `core_picture` to look for a black screen while the renderer is on:

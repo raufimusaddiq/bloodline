@@ -27,6 +27,7 @@ pub const A_IMPORT: u32 = 14
 pub const A_OK: u32 = 15
 pub const A_ANALOG: u32 = 16
 pub const A_DISC: u32 = 17
+pub const A_PICTURE: u32 = 18
 
 // Flag bits.
 pub const F_BIOS: u32 = 1
@@ -39,6 +40,10 @@ pub const F_STICKS: u32 = 32
 pub const F_ANALOG: u32 = 64
 /// The game came on a disc.
 pub const F_DISC: u32 = 128
+/// The game's picture can be drawn sharper, and is at 2 or 4 times the size.
+pub const F_PICTURE: u32 = 256
+pub const F_TWICE: u32 = 512
+pub const F_FOUR: u32 = 1024
 
 // Key codes.
 pub const K_UP: u32 = 1
@@ -49,7 +54,7 @@ pub const K_CONFIRM: u32 = 5
 pub const K_BACK: u32 = 6
 
 pub const MAX_PIXELS: u64 = 4200000
-pub const MAX_ITEMS: u64 = 8
+pub const MAX_ITEMS: u64 = 9
 pub const MAX_DIRTY: u64 = 64
 pub const TEXT_CAP: u64 = 256
 pub const FONT_CAP: u64 = 600000

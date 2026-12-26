@@ -76,14 +76,17 @@ pub fn label_of(action: u32) -> str {
         15 => "OK"
         16 => "Analog on"
         17 => "Change disc"
+        18 => "Picture 1x"
         _ => ""
     }
 }
 
-/// The label as shown, which for the sound switch follows the flag.
+/// The label as shown, which for the switches follows the flags.
 pub fn label_now(s: State, action: u32) -> str {
     if action == A_SOUND && (s.flags & F_SOUND) == 0 { "Sound off" }
     else if action == A_ANALOG && (s.flags & F_ANALOG) == 0 { "Analog off" }
+    else if action == A_PICTURE && (s.flags & F_TWICE) != 0 { "Picture 2x" }
+    else if action == A_PICTURE && (s.flags & F_FOUR) != 0 { "Picture 4x" }
     else { label_of(action) }
 }
 
@@ -149,10 +152,12 @@ priv fn menu_screen(mut s: State, r: Room, actions: [u32], sub: bool) {
     let avail = std.f32.max(r.bottom - under, 46.0)
     let cols: u64 = 1
     if count * 46.0 > avail { cols = 2 }
+    // A small phone on its side has no height for so many, and gives up the altar.
+    if wide && ((n + 1) / 2).to_u32().to_f32() * 44.0 > avail { cols = 3 }
     let rows = ((n + cols - 1) / cols).to_u32().to_f32()
     row = std.f32.max(std.f32.min(row, avail / rows), 44.0)
     let block = rows * row
-    let colw = if wide { std.f32.min(r.w * (if cols > 1 { 0.62 } else { 0.42 }), 520.0) } else { r.w }
+    let colw = if wide && cols < 3 { std.f32.min(r.w * (if cols > 1 { 0.62 } else { 0.42 }), 520.0) } else { r.w }
     let title_top = r.top + gap
     let start = if wide { under + std.f32.min(std.f32.max(avail - block, 0.0) * 0.3, 60.0) } else { r.bottom - block }
     if wide {
@@ -301,11 +306,12 @@ pub fn plan_layout(mut s: State) {
         let list: [u32; 3] = [A_OPEN, A_SAVES, A_BACK]
         menu_screen(mut s, r, list, false)
     } else if s.at == PAUSE {
-        let list: [u32; 8] = [0u32; 8]
+        let list: [u32; 9] = [0u32; 9]
         let n: u64 = 0
-        for a in [A_RESUME, A_RESET, A_DISC, A_ANALOG, A_SOUND, A_FULLSCREEN, A_SAVES, A_QUIT] {
+        for a in [A_RESUME, A_RESET, A_DISC, A_ANALOG, A_PICTURE, A_SOUND, A_FULLSCREEN, A_SAVES, A_QUIT] {
             if a == A_DISC && (s.flags & F_DISC) == 0 { continue }
             if a == A_ANALOG && (s.flags & F_STICKS) == 0 { continue }
+            if a == A_PICTURE && (s.flags & F_PICTURE) == 0 { continue }
             list[n] = a
             n += 1
         }

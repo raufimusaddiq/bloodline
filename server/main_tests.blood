@@ -2,7 +2,7 @@ namespace server
 
 priv fn server_test_files() -> Vec<Vec<u8>> {
     let files: Vec<Vec<u8>> = [std.bytes.of_str("<script src=\"/v/__V__/app.js\"></script>")]
-    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "og"] {
+    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "gl", "og"] {
         files.push(std.bytes.of_str(name))
     }
     // long and repetitive, so that gzip shortens it
@@ -44,7 +44,7 @@ test "loads every file from disk" {
             std.sys.Fs.write(std.path.join(tmp.path(), name), std.bytes.of_str(name))?
         }
         let site: Site = server_load(tmp.path())?
-        assert site.assets.len() == 19
+        assert site.assets.len() == 20
         assert site.assets[11].kind == "font/woff2"
         assert site.assets[6].name == "unpack.js"
         assert site.assets[6].kind == "text/javascript; charset=utf-8"

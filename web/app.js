@@ -77,6 +77,8 @@ function sync() {
     $("analog").hidden = !withSticks();
     $("analog").setAttribute("aria-pressed", String(s.analog[0]));
     $("disc").hidden = !onDisc(s);
+    $("picture").hidden = s.kind !== "psx";
+    $("picture").textContent = "Picture " + s.sharp + "x";
   }
   if (!ui || !ui.on) return;
   let name;
@@ -89,7 +91,8 @@ function sync() {
     game: picked ? picked.label : "",
     message,
     flags: { bios: biosLoaded, sound: !muted, fullscreen: canFull, still: window.matchMedia("(prefers-reduced-motion: reduce)").matches, resume: !!s,
-      sticks: withSticks(), analog: !!s && s.analog[0], disc: !!s && onDisc(s) },
+      sticks: withSticks(), analog: !!s && s.analog[0], disc: !!s && onDisc(s),
+      picture: !!s && s.kind === "psx", twice: !!s && s.sharp === 2, four: !!s && s.sharp === 4 },
   });
   placeCredit();
   $("keys-float").hidden = !name || !(hasKeyboard.matches || keyed);
@@ -100,7 +103,7 @@ const menuActions = {
   back: () => { if (!saving) return goHome(); saving = false; sync(); },
   // The menu has no Play item: the tap on Open unlocks sound, and picking the file starts the game.
   open: () => { unlockAudio(); $("open").click(); },
-  analog: () => $("analog").click(), disc: () => $("disc").click(),
+  analog: () => $("analog").click(), disc: () => $("disc").click(), picture: () => $("picture").click(),
   resume, reset: () => $("reset").click(), home: () => $("quit").click(),
   sound: () => { unlockAudio(); setMuted(!muted); sync(); }, fullscreen: toggleFull,
   saves: () => { saving = true; sync(); },
@@ -598,12 +601,29 @@ async function sweepScratch() {
   } catch (e) {}
 }
 
+/* ---------- sharper picture ---------- */
+let sharp = 1;                      // what the player wants; session.sharp is what the device gives
+try { sharp = [1, 2, 4].find(n => String(n) === localStorage.getItem("picture")) || 1; } catch (e) {}
+function setSharp(n) {
+  sharp = n;
+  try { localStorage.setItem("picture", String(n)); } catch (e) {}
+}
+function sharpened(s, m) {
+  s.sharp = m.scale;
+  if (m.lost) toast("The device stopped drawing the sharper picture. It is back at 1x.");
+  else if (m.scale < m.asked) toast("This device can only draw the picture at " + m.scale + "x.");
+  if (m.scale < m.asked) setSharp(m.scale);
+  // After a loss the player may try again, and the next game does.
+  else if (m.lost) sharp = 1;
+  if (s.paused) sync();
+}
+
 /* ---------- running ---------- */
 async function play() {
   if (!picked || session) return;
   unlockAudio();
   const game = picked;
-  const s = session = { kind, game, worker: null, ready: false, paused: false, dirty: new Map(), flushes: new Map(), stats: null, raf: 0, pending: 0, analog: [false, false], rumble: [0, 0], shaken: 0 };
+  const s = session = { kind, game, worker: null, ready: false, paused: false, dirty: new Map(), flushes: new Map(), stats: null, raf: 0, pending: 0, sharp: 1, analog: [false, false], rumble: [0, 0], shaken: 0 };
   say("", $("menu-msg"));
   $("loading").hidden = false;
   $("loading").textContent = "Loading";
@@ -632,7 +652,7 @@ async function play() {
   catch (e) { return fatal("Could not start the emulator."); }
   s.worker.onmessage = e => fromWorker(s, e.data);
   s.worker.onerror = () => fatal("Could not load the emulator. Reload the page.");
-  s.worker.postMessage({ t: "boot", core: kind, media: game.media, files: game.files, cue: game.cue, sbi: game.sbi, scratch: s.scratch, bios, saves, link: channel.port2 }, [channel.port2]);
+  s.worker.postMessage({ t: "boot", core: kind, media: game.media, files: game.files, cue: game.cue, sbi: game.sbi, scratch: s.scratch, bios, saves, sharp: kind === "psx" ? sharp : 1, link: channel.port2 }, [channel.port2]);
 }
 
 function fromWorker(s, m) {
@@ -640,6 +660,13 @@ function fromWorker(s, m) {
   if (m.t === "frame") {
     const screen = $("screen");
     if (screen.width !== m.w || screen.height !== m.h) { screen.width = m.w; screen.height = m.h; }
+    // Whole dots for the console's own picture; a sharper one has more dots than the screen may have.
+    screen.classList.toggle("fine", !!m.image);
+    if (m.image) {
+      s.ctx.drawImage(m.image, 0, 0);
+      m.image.close();
+      return s.worker.postMessage({ t: "buf" });
+    }
     s.ctx.putImageData(new ImageData(new Uint8ClampedArray(m.buf), m.w, m.h), 0, 0);
     s.worker.postMessage({ t: "buf", buf: m.buf }, [m.buf]);
   } else if (m.t === "ticked") {
@@ -667,6 +694,8 @@ function fromWorker(s, m) {
     s.rumble = m.rumble;
     if (s.paused) sync();
     shake(performance.now(), true);
+  } else if (m.t === "sharp") {
+    sharpened(s, m);
   } else if (m.t === "swapped") {
     s.ready = true;
     $("loading").hidden = true;
@@ -1099,6 +1128,16 @@ function openShare() {
   $("share").showModal();
   if (cards) drawShare();
 }
+// The game's picture, a sharper one made no wider than a share picture can show.
+function takeShot(s) {
+  const from = $("screen"), k = Math.min(1, 720 / from.width);
+  if (k === 1) return s.ctx.getImageData(0, 0, from.width, from.height);
+  const cv = document.createElement("canvas"), g = cv.getContext("2d");
+  cv.width = Math.round(from.width * k); cv.height = Math.round(from.height * k);
+  g.imageSmoothingQuality = "high";
+  g.drawImage(from, 0, 0, cv.width, cv.height);
+  return g.getImageData(0, 0, cv.width, cv.height);
+}
 // The picture is ready before the tap: browsers only open the share sheet straight from one.
 async function drawShare() {
   const turn = ++shareTurn, [w, h] = SHAPES[shape], cv = document.createElement("canvas"), s = session;
@@ -1109,7 +1148,7 @@ async function drawShare() {
   cv.width = w; cv.height = h;
   try {
     const g = cv.getContext("2d");
-    const shot = s && s.ready ? s.ctx.getImageData(0, 0, $("screen").width, $("screen").height) : null;
+    const shot = s && s.ready ? takeShot(s) : null;
     g.putImageData(ui.card(w, h, kind === "gba" ? 2 : 1, shot), 0, 0);
     drawLogo(g, w, h);
     previewShare(cv);
@@ -1272,6 +1311,11 @@ $("pause").addEventListener("click", pause);
 $("resume").addEventListener("click", resume);
 $("reset").addEventListener("click", () => { if (session && session.ready) { session.worker.postMessage({ t: "reset" }); resume(); } });
 $("analog").addEventListener("click", () => { if (session && session.ready) { session.worker.postMessage({ t: "analog" }); } });
+$("picture").addEventListener("click", () => {
+  if (!session || !session.ready) return;
+  setSharp(sharp === 1 ? 2 : sharp === 2 ? 4 : 1);
+  session.worker.postMessage({ t: "sharp", scale: sharp });
+});
 $("disc").addEventListener("click", () => { if (session && session.ready) { $("file").value = ""; $("file").click(); } });
 $("quit").addEventListener("click", async () => {
   await stop();
