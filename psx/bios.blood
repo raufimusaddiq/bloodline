@@ -8,6 +8,8 @@ pub const BIOS_ROM: u32 = 0xBFC0_0000
 pub const BIOS_TABLE_A: u32 = 0x200
 pub const BIOS_TABLE_B: u32 = 0x874
 pub const BIOS_TABLE_C: u32 = 0x674
+/// Word offset in ROM (byte offset 0x2000..0x26FF, inside zero padding) holding finalized A/B/C tables.
+pub const BIOS_ROM_TBL_WORD: u64 = 0x800
 
 pub const BIOS_T_RESET: u32 = 0x700
 pub const BIOS_T_START: u32 = 0x701
@@ -73,6 +75,10 @@ pub fn Asm.addiu(mut a: Asm, rt: u32, rs: u32, imm: u32) { a.imm(9, rs, rt, imm)
 pub fn Asm.lw(mut a: Asm, rt: u32, off: u32, rs: u32) { a.imm(35, rs, rt, off) }
 pub fn Asm.sw(mut a: Asm, rt: u32, off: u32, rs: u32) { a.imm(43, rs, rt, off) }
 pub fn Asm.move_reg(mut a: Asm, rd: u32, rs: u32) { a.reg(33, rd, rs, 0) }
+pub fn Asm.addu(mut a: Asm, rd: u32, rs: u32, rt: u32) { a.reg(33, rd, rs, rt) }
+pub fn Asm.sll(mut a: Asm, rd: u32, rt: u32, sh: u32) { a.word((rt << 16) | (rd << 11) | (sh << 6)) }
+pub fn Asm.srl(mut a: Asm, rd: u32, rt: u32, sh: u32) { a.word((rt << 16) | (rd << 11) | (sh << 6) | 2) }
+pub fn Asm.mfc0(mut a: Asm, rt: u32, rd: u32) { a.word(0x4000_0000 | (rt << 16) | (rd << 11)) }
 /// Load a 32-bit constant: always two words, lui and ori.
 pub fn Asm.li(mut a: Asm, rt: u32, v: u32) { a.imm(15, 0, rt, v >> 16); a.imm(13, rt, rt, v) }
 pub fn Asm.jr(mut a: Asm, rs: u32) { a.reg(8, 0, rs, 0); a.nop() }
@@ -178,13 +184,239 @@ pub fn bios_call(mut m: Machine, at: u32, a0: u32, a1: u32) -> BiosStep {
 @overflow(wrap)
 pub fn bios_cost(mut m: Machine, cycles: u32) { m.cycle += cycles.to_u64() }
 
+/// Redirect execution cleanly to `at`, clearing any pending delay slot or load.
+@overflow(wrap)
+pub fn bios_jump(mut m: Machine, at: u32) {
+    m.cpu.pc = at
+    m.cpu.npc = at + 4
+    m.cpu.in_delay = false
+    m.cpu.branch_taken = false
+    m.cpu.branch_target = 0
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+}
+
 // Guest memory. Accesses that would fault read as zero and write nothing.
-pub fn bios_r8(mut m: Machine, at: u32) -> u32 { let v = bus_read8(mut m, at); m.bus_error = 0; v }
-pub fn bios_r16(mut m: Machine, at: u32) -> u32 { let v = bus_read16(mut m, at & ~1); m.bus_error = 0; v }
-pub fn bios_r32(mut m: Machine, at: u32) -> u32 { let v = bus_read32(mut m, at & ~3); m.bus_error = 0; v }
-pub fn bios_w8(mut m: Machine, at: u32, v: u32) { bus_write8(mut m, at, v & 0xFF); m.bus_error = 0 }
-pub fn bios_w16(mut m: Machine, at: u32, v: u32) { bus_write16(mut m, at & ~1, v & 0xFFFF); m.bus_error = 0 }
-pub fn bios_w32(mut m: Machine, at: u32, v: u32) { bus_write32(mut m, at & ~3, v); m.bus_error = 0 }
+@inline(never)
+pub fn bios_r8(mut m: Machine, at: u32) -> u32 {
+    if (at & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+        return (m.ram[((at >> 2) & 0x7_FFFF).to_u64()] >> ((at & 3) * 8)) & 0xFF
+    }
+    let v = bus_read8(mut m, at)
+    m.bus_error = 0
+    v
+}
+
+@inline(never)
+pub fn bios_r16(mut m: Machine, at: u32) -> u32 {
+    if (at & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+        return (m.ram[((at >> 2) & 0x7_FFFF).to_u64()] >> ((at & 2) * 8)) & 0xFFFF
+    }
+    let v = bus_read16(mut m, at & ~1)
+    m.bus_error = 0
+    v
+}
+
+@inline(never)
+pub fn bios_r32(mut m: Machine, at: u32) -> u32 {
+    if (at & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+        return m.ram[((at >> 2) & 0x7_FFFF).to_u64()]
+    }
+    let v = bus_read32(mut m, at & ~3)
+    m.bus_error = 0
+    v
+}
+
+@inline(never)
+pub fn bios_w8(mut m: Machine, at: u32, v: u32) {
+    if (at & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+        let idx = ((at >> 2) & 0x7_FFFF).to_u64()
+        let sh = (at & 3) * 8
+        let mask = 0xFFu32 << sh
+        m.ram[idx] = (m.ram[idx] & ~mask) | ((v & 0xFF) << sh)
+        return
+    }
+    bus_write8(mut m, at, v & 0xFF)
+    m.bus_error = 0
+}
+
+@inline(never)
+pub fn bios_w16(mut m: Machine, at: u32, v: u32) {
+    if (at & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+        let idx = ((at >> 2) & 0x7_FFFF).to_u64()
+        let sh = (at & 2) * 8
+        let mask = 0xFFFFu32 << sh
+        m.ram[idx] = (m.ram[idx] & ~mask) | ((v & 0xFFFF) << sh)
+        return
+    }
+    bus_write16(mut m, at & ~1, v & 0xFFFF)
+    m.bus_error = 0
+}
+
+@inline(never)
+pub fn bios_w32(mut m: Machine, at: u32, v: u32) {
+    if (at & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+        m.ram[((at >> 2) & 0x7_FFFF).to_u64()] = v
+        return
+    }
+    bus_write32(mut m, at & ~3, v)
+    m.bus_error = 0
+}
+
+/// True when `[addr, addr + len)` lies contiguously inside a single 2 MB RAM mirror with cache/user off.
+@overflow(wrap)
+pub fn bios_ram_ok(m: Machine, addr: u32, len: u32) -> bool {
+    (m.cpu.sr & 0x0001_0002) == 0 && (addr & 0x5F80_0000) == 0 && len <= 0x20_0000u32 - (addr & 0x1F_FFFF)
+}
+
+@overflow(wrap)
+priv fn bios_ram_w8(mut ram: [u32], off: u32, b: u32) {
+    let idx = (off >> 2).to_u64()
+    let sh = (off & 3) * 8
+    let mask = 0xFFu32 << sh
+    ram[idx] = (ram[idx] & ~mask) | ((b & 0xFF) << sh)
+}
+
+/// Fill `len` guest bytes with `byte_val & 0xFF`, writing aligned 32-bit words when in RAM.
+@overflow(wrap)
+pub fn bios_ram_fill(mut m: Machine, dst: u32, byte_val: u32, len: u32) {
+    if len == 0 { return }
+    let b = byte_val & 0xFF
+    if !bios_ram_ok(m, dst, len) {
+        for i in 0u32..len { bios_w8(mut m, dst + i, b) }
+        return
+    }
+    let d = dst & 0x1F_FFFF
+    let rem = len
+    let ram = m.ram.items.slice_mut(0, BUS_RAM_WORDS)
+    while rem > 0 && (d & 3) != 0 {
+        bios_ram_w8(mut ram, d, b)
+        d += 1
+        rem -= 1
+    }
+    let fill = b * 0x0101_0101u32
+    let w = (d >> 2).to_u64()
+    let words = rem >> 2
+    for k in 0u64..words.to_u64() { ram[w + k] = fill }
+    let moved = words << 2
+    d += moved
+    rem -= moved
+    while rem > 0 {
+        bios_ram_w8(mut ram, d, b)
+        d += 1
+        rem -= 1
+    }
+}
+
+/// Copy `len` guest bytes forward, preserving exact byte-by-byte overlap semantics.
+@overflow(wrap)
+pub fn bios_ram_copy_fwd(mut m: Machine, dst: u32, src: u32, len: u32) {
+    if len == 0 { return }
+    if !bios_ram_ok(m, dst, len) || !bios_ram_ok(m, src, len) {
+        for i in 0u32..len {
+            let b = bios_r8(mut m, src + i)
+            bios_w8(mut m, dst + i, b)
+        }
+        return
+    }
+    let s = src & 0x1F_FFFF
+    let d = dst & 0x1F_FFFF
+    if s == d { return }
+    if d >= s + len || s >= d + len || (d < s && s - d >= 4) {
+        let rem = len
+        while rem > 0 && (d & 3) != 0 {
+            let b = (m.ram[(s >> 2).to_u64()] >> ((s & 3) * 8)) & 0xFF
+            let idx = (d >> 2).to_u64()
+            let sh = (d & 3) * 8
+            m.ram[idx] = (m.ram[idx] & ~(0xFFu32 << sh)) | (b << sh)
+            s += 1
+            d += 1
+            rem -= 1
+        }
+        let words = rem >> 2
+        if words > 0 {
+            let dw = (d >> 2).to_u64()
+            let sw = (s >> 2).to_u64()
+            if (s & 3) == 0 {
+                for k in 0u64..words.to_u64() { m.ram[dw + k] = m.ram[sw + k] }
+            } else {
+                let rsh = (s & 3) * 8
+                let lsh = 32 - rsh
+                let prev = m.ram[sw]
+                for k in 0u64..words.to_u64() {
+                    let next = m.ram[sw + k + 1]
+                    m.ram[dw + k] = (prev >> rsh) | (next << lsh)
+                    prev = next
+                }
+            }
+            let moved = words << 2
+            s += moved
+            d += moved
+            rem -= moved
+        }
+        while rem > 0 {
+            let b = (m.ram[(s >> 2).to_u64()] >> ((s & 3) * 8)) & 0xFF
+            let idx = (d >> 2).to_u64()
+            let sh = (d & 3) * 8
+            m.ram[idx] = (m.ram[idx] & ~(0xFFu32 << sh)) | (b << sh)
+            s += 1
+            d += 1
+            rem -= 1
+        }
+        return
+    }
+    for i in 0u32..len {
+        let si = s + i
+        let di = d + i
+        let b = (m.ram[(si >> 2).to_u64()] >> ((si & 3) * 8)) & 0xFF
+        let idx = (di >> 2).to_u64()
+        let sh = (di & 3) * 8
+        m.ram[idx] = (m.ram[idx] & ~(0xFFu32 << sh)) | (b << sh)
+    }
+}
+
+/// Copy `len` guest bytes backward from `len - 1` down to `0`, preserving overlap semantics.
+@overflow(wrap)
+pub fn bios_ram_copy_bwd(mut m: Machine, dst: u32, src: u32, len: u32) {
+    if len == 0 { return }
+    if !bios_ram_ok(m, dst, len) || !bios_ram_ok(m, src, len) {
+        let rem = len
+        while rem > 0 {
+            rem -= 1
+            let b = bios_r8(mut m, src + rem)
+            bios_w8(mut m, dst + rem, b)
+        }
+        return
+    }
+    let s = src & 0x1F_FFFF
+    let d = dst & 0x1F_FFFF
+    if s == d { return }
+    let rem = len
+    if (s & 3) == (d & 3) && (d >= s + len || s >= d + len || (d > s && d - s >= 4)) {
+        while rem > 0 && ((d + rem) & 3) != 0 {
+            rem -= 1
+            let si = s + rem
+            let di = d + rem
+            let b = (m.ram[(si >> 2).to_u64()] >> ((si & 3) * 8)) & 0xFF
+            let idx = (di >> 2).to_u64()
+            let sh = (di & 3) * 8
+            m.ram[idx] = (m.ram[idx] & ~(0xFFu32 << sh)) | (b << sh)
+        }
+        while rem >= 4 {
+            rem -= 4
+            m.ram[((d + rem) >> 2).to_u64()] = m.ram[((s + rem) >> 2).to_u64()]
+        }
+    }
+    while rem > 0 {
+        rem -= 1
+        let si = s + rem
+        let di = d + rem
+        let b = (m.ram[(si >> 2).to_u64()] >> ((si & 3) * 8)) & 0xFF
+        let idx = (di >> 2).to_u64()
+        let sh = (di & 3) * 8
+        m.ram[idx] = (m.ram[idx] & ~(0xFFu32 << sh)) | (b << sh)
+    }
+}
 
 /// A zero-ended guest string, at most `max` bytes.
 @overflow(wrap)
@@ -225,18 +457,6 @@ pub fn bios_sector(mut m: Machine, lba: i32) -> bool {
 
 // ---- the ROM ----
 
-priv fn bios_table_code(mut a: Asm, table: u32, id: u32) {
-    // The code of a retail kernel's three dispatchers.
-    a.imm(15, 0, R_T0, 0)
-    a.addiu(R_T0, R_T0, table)
-    a.reg(0, R_T2, 0, R_T1 | 0)
-    a.words[a.words.len() - 1] = (R_T1 << 16) | (R_T2 << 11) | (2 << 6)
-    a.reg(32, R_T2, R_T2, R_T0)
-    a.lw(R_T2, 0, R_T2)
-    a.addiu(R_T0, 0, id)
-    a.jr(R_T2)
-}
-
 /// Builds the ROM. The first words of the image are the reset code.
 pub fn bios_rom() -> Asm {
     let a = Asm.new(BIOS_ROM)
@@ -261,14 +481,34 @@ pub fn bios_rom() -> Asm {
     kernel_rom(mut a)
     files_rom(mut a)
     pads_rom(mut a)
+    // Cache the finalized A/B/C tables inside the zero padding before 0xBFC0_4000.
+    for i in 0..192 { a.words[BIOS_ROM_TBL_WORD + i] = a.a[i] }
+    for i in 0..128 { a.words[BIOS_ROM_TBL_WORD + 192 + i] = a.b[i] }
+    for i in 0..128 { a.words[BIOS_ROM_TBL_WORD + 320 + i] = a.c[i] }
     a
 }
 
 priv fn bios_rom_bytes(mut m: Machine, at: u64, data: [u8]) {
-    for i in 0..data.len() {
-        let w = (at + i) / 4
-        let sh = ((at + i) & 3).to_u32() * 8
+    let n = data.len()
+    let i: u64 = 0
+    while i < n && ((at + i) & 3) != 0 {
+        let p = at + i
+        let w = p / 4
+        let sh = (p & 3).to_u32() * 8
         m.bios[w] = (m.bios[w] & ~(0xFFu32 << sh)) | (data[i].to_u32() << sh)
+        i += 1
+    }
+    while i + 4 <= n {
+        let w = (at + i) / 4
+        m.bios[w] = data[i].to_u32() | (data[i + 1].to_u32() << 8) | (data[i + 2].to_u32() << 16) | (data[i + 3].to_u32() << 24)
+        i += 4
+    }
+    while i < n {
+        let p = at + i
+        let w = p / 4
+        let sh = (p & 3).to_u32() * 8
+        m.bios[w] = (m.bios[w] & ~(0xFFu32 << sh)) | (data[i].to_u32() << sh)
+        i += 1
     }
 }
 
@@ -297,29 +537,53 @@ pub fn bios_place(mut m: Machine, a: Asm) {
 /// Writes the vectors at A0h, B0h and C0h, their dispatchers and the three function tables.
 @overflow(wrap)
 pub fn bios_tables(mut m: Machine) {
-    let rom = bios_rom()
-    for i in 0..192 { bios_w32(mut m, BIOS_TABLE_A + i.to_u32() * 4, rom.a[i]) }
-    for i in 0..128 { bios_w32(mut m, BIOS_TABLE_B + i.to_u32() * 4, rom.b[i]) }
-    for i in 0..128 { bios_w32(mut m, BIOS_TABLE_C + i.to_u32() * 4, rom.c[i]) }
+    if m.bios[BIOS_ROM_TBL_WORD] != 0 {
+        for i in 0u64..192 {
+            let v = m.bios[BIOS_ROM_TBL_WORD + i]
+            bios_w32(mut m, BIOS_TABLE_A + i.to_u32() * 4, v)
+        }
+        for i in 0u64..128 {
+            let v = m.bios[BIOS_ROM_TBL_WORD + 192 + i]
+            bios_w32(mut m, BIOS_TABLE_B + i.to_u32() * 4, v)
+        }
+        for i in 0u64..128 {
+            let v = m.bios[BIOS_ROM_TBL_WORD + 320 + i]
+            bios_w32(mut m, BIOS_TABLE_C + i.to_u32() * 4, v)
+        }
+    } else {
+        let rom = bios_rom()
+        for i in 0..192 { bios_w32(mut m, BIOS_TABLE_A + i.to_u32() * 4, rom.a[i]) }
+        for i in 0..128 { bios_w32(mut m, BIOS_TABLE_B + i.to_u32() * 4, rom.b[i]) }
+        for i in 0..128 { bios_w32(mut m, BIOS_TABLE_C + i.to_u32() * 4, rom.c[i]) }
+    }
     let at: [u32; 3] = [0x5C4, 0x5E4, 0x604]
     let tables: [u32; 3] = [BIOS_TABLE_A, BIOS_TABLE_B, BIOS_TABLE_C]
     for i in 0..3 {
-        let d = Asm.new(at[i])
-        bios_table_code(mut d, tables[i], 0xA0 + i.to_u32() * 0x10)
-        bios_place(mut m, d)
+        // The code of a retail kernel's three dispatchers, emitted directly.
+        let base = at[i]
+        let id = 0xA0 + i.to_u32() * 0x10
+        bios_w32(mut m, base + 0, 0x3C08_0000)                      // lui t0, 0
+        bios_w32(mut m, base + 4, 0x2508_0000 | (tables[i] & 0xFFFF)) // addiu t0, t0, table
+        bios_w32(mut m, base + 8, (R_T1 << 16) | (R_T2 << 11) | (2 << 6)) // sll t2, t1, 2
+        bios_w32(mut m, base + 12, (R_T2 << 21) | (R_T0 << 16) | (R_T2 << 11) | 32) // add t2, t2, t0
+        bios_w32(mut m, base + 16, (35u32 << 26) | (R_T2 << 21) | (R_T2 << 16)) // lw t2, 0(t2)
+        bios_w32(mut m, base + 20, (9u32 << 26) | (R_T0 << 16) | (id & 0xFFFF)) // addiu t0, 0, id
+        bios_w32(mut m, base + 24, (R_T2 << 21) | 8)                // jr t2
+        bios_w32(mut m, base + 28, 0)                               // nop
     }
     bios_vectors(mut m)
 }
 
 // The code at A0h, B0h and C0h that every call goes through.
+@overflow(wrap)
 pub fn bios_vectors(mut m: Machine) {
     let at: [u32; 3] = [0x5C4, 0x5E4, 0x604]
     for i in 0..3 {
-        let v = Asm.new(0xA0 + i.to_u32() * 16)
-        v.addiu(R_T0, 0, at[i])
-        v.jr(R_T0)
-        v.nop()
-        bios_place(mut m, v)
+        let base = 0xA0 + i.to_u32() * 16
+        bios_w32(mut m, base + 0, (9u32 << 26) | (R_T0 << 16) | (at[i] & 0xFFFF)) // addiu t0, 0, at[i]
+        bios_w32(mut m, base + 4, (R_T0 << 21) | 8)                               // jr t0
+        bios_w32(mut m, base + 8, 0)                                              // nop
+        bios_w32(mut m, base + 12, 0)                                             // nop
     }
 }
 
@@ -407,19 +671,32 @@ priv fn bios_start(mut m: Machine) -> BiosStep {
 
 /// Runs trap `id`. False when the same trap must run again.
 pub fn bios_trap(mut m: Machine, id: u32) -> bool {
-    let step: BiosStep = if id == BIOS_T_RESET { bios_reset(mut m) } else if id == BIOS_T_START { bios_start(mut m) } else if id == BIOS_T_IDLE { bios_cost(mut m, 500); BiosStep.Done } else {
-        let s = lib_trap(mut m, id)
-        if s is .Other { s = kernel_trap(mut m, id) }
-        if s is .Other { s = files_trap(mut m, id) }
-        if s is .Other { s = pads_trap(mut m, id) }
-        if s is .Other {
-            let t = id >> 8
-            let name = if t == 0 { "A" } else if t == 1 { "B" } else if t == 2 { "C" } else { "trap " }
-            bios_log(mut m, "BIOS function $name:${id & 0xFF} is not there\n")
-            m.cpu.r[2] = 0
-            s = BiosStep.Done
+    let t = id >> 8
+    let step: BiosStep = match t {
+        7 => match id {
+            BIOS_T_RESET => bios_reset(mut m)
+            BIOS_T_START => bios_start(mut m)
+            BIOS_T_IDLE => { bios_cost(mut m, 500); BiosStep.Done }
+            _ => BiosStep.Other
         }
-        s
+        3 => lib_trap(mut m, id)
+        4 => kernel_trap(mut m, id)
+        5 => files_trap(mut m, id)
+        6 => pads_trap(mut m, id)
+        0 | 1 | 2 => {
+            let s = lib_trap(mut m, id)
+            if s is .Other { s = kernel_trap(mut m, id) }
+            if s is .Other { s = files_trap(mut m, id) }
+            if s is .Other { s = pads_trap(mut m, id) }
+            s
+        }
+        _ => BiosStep.Other
+    }
+    if step is .Other {
+        let name = if t == 0 { "A" } else if t == 1 { "B" } else if t == 2 { "C" } else { "trap " }
+        bios_log(mut m, "BIOS function $name:${id & 0xFF} is not there\n")
+        m.cpu.r[2] = 0
+        return true
     }
     !(step is .Again)
 }

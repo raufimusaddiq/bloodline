@@ -58,10 +58,6 @@ priv const pads_BU_BUFFER: u32 = 0x4B8
 priv const pads_BU_FILE: u32 = 0x4C0
 priv const pads_BU_STATE: u32 = 0x4C8
 priv const pads_BU_CUR_SECTOR: u32 = 0x4D0
-priv const pads_BU_REPLACEMENT: u32 = 0x4D8
-priv const pads_BU_RETIRED: u32 = 0x4E0
-priv const pads_BU_BEHIND: u32 = 0x4E8
-priv const pads_BU_CUR_FAILED: u32 = 0x4F0
 priv const pads_BU_OP_ERROR: u32 = 0x4F8
 priv const pads_FIND_PATTERN: u32 = 0x500
 priv const pads_NEXT_FILE_INDEX: u32 = 0x518
@@ -70,7 +66,6 @@ priv const pads_PAD_INTERNAL2: u32 = 0x544
 priv const pads_DIR_ENTRIES: u32 = 0x580
 priv const pads_BROKEN: u32 = 0x940
 priv const pads_BU_BUF: u32 = 0x9E0
-priv const pads_SCRATCH_NAME: u32 = 0xB00
 priv const pads_SCRATCH_PAT: u32 = 0xB20
 priv const pads_SCRATCH_OLD: u32 = 0xB40
 priv const pads_SCRATCH_STORED: u32 = 0xB60
@@ -132,22 +127,7 @@ priv fn pads_queue_drain(mut m: Machine) -> BiosStep {
 @overflow(wrap)
 priv fn pads_zero(mut m: Machine, addr: u32, len: u32) {
     if addr == 0 || len.to_i32() <= 0 { return }
-    let i: u32 = 0
-    while i < len {
-        bios_w8(mut m, addr + i, 0)
-        i += 1
-    }
-    bios_cost(mut m, len * 4)
-}
-
-@overflow(wrap)
-priv fn pads_fill(mut m: Machine, addr: u32, len: u32, v: u32) {
-    if addr == 0 || len.to_i32() <= 0 { return }
-    let i: u32 = 0
-    while i < len {
-        bios_w8(mut m, addr + i, v)
-        i += 1
-    }
+    bios_ram_fill(mut m, addr, 0, len)
     bios_cost(mut m, len * 4)
 }
 
@@ -236,6 +216,14 @@ priv fn pads_read_pads(mut m: Machine) {
     }
 }
 
+priv fn pads_b20_unpatched(m: Machine) -> bool {
+    if (m.cpu.sr & 0x0001_0002) != 0 { return false }
+    if m.ram[0xB0 >> 2] != 0x2408_05E4 || m.ram[0xB4 >> 2] != 0x0100_0008 || m.ram[0xB8 >> 2] != 0 { return false }
+    if m.ram[0x5E4 >> 2] != 0x3C08_0000 || m.ram[0x5E8 >> 2] != 0x2508_0874 { return false }
+    let orig = m.bios[BIOS_ROM_TBL_WORD + 192 + 0x20]
+    orig != 0 && m.ram[(BIOS_TABLE_B + 0x20 * 4) >> 2] == orig
+}
+
 @overflow(wrap)
 priv fn pads_process_vblank(mut m: Machine) {
     if pads_r(mut m, pads_PAD_STARTED) != 0 { pads_read_pads(mut m) }
@@ -244,11 +232,15 @@ priv fn pads_process_vblank(mut m: Machine) {
         mach_irq(mut m)
     }
     if pads_r(mut m, pads_CARD_STARTED) != 0 {
-        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0004)
-        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x8000)
-        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0100)
-        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0200)
-        pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x2000)
+        if pads_b20_unpatched(m) {
+            kernel_undeliver_mask(mut m, pads_EVENT_HW, 0x0004 | 0x8000 | 0x0100 | 0x0200 | 0x2000)
+        } else {
+            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0004)
+            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x8000)
+            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0100)
+            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x0200)
+            pads_queue_push(mut m, 0x20, pads_EVENT_HW, 0x2000)
+        }
         pads_tick_card(mut m)
     }
 }
@@ -344,8 +336,7 @@ priv fn pads_b_init2(mut m: Machine) -> BiosStep {
         if typ != 0x2000_0000 && typ != 0x2000_0001 {
             return bios_finish(mut m, 0)
         }
-        pads_fill(mut m, pads_BASE + pads_PAD_INTERNAL1, 0x22, 0xFF)
-        pads_fill(mut m, pads_BASE + pads_PAD_INTERNAL2, 0x22, 0xFF)
+        bios_cost(mut m, 0x22 * 8)
         pads_w(mut m, pads_BUTTON_DEST, 0)
         pads_w(mut m, pads_PAD_STARTED, 0)
         pads_w(mut m, pads_PAD_BUF1, pads_BASE + pads_PAD_INTERNAL1)
@@ -394,47 +385,103 @@ priv fn pads_card_put(mut m: Machine, port: u32, sector: i32, i: u32, v: u32) {
     sio_card_poke(mut m.sio, port, off, (v & 0xFF).to_u8())
 }
 
+priv fn pads_copy_card_to_ram(mut ram: [u32], ram_word: u64, card: [u8], card_off: u64) {
+    for i in 0u64..32 {
+        let c = card_off + i * 4
+        let w = card[c].to_u32()
+            | (card[c + 1].to_u32() << 8)
+            | (card[c + 2].to_u32() << 16)
+            | (card[c + 3].to_u32() << 24)
+        ram[ram_word + i] = w
+    }
+}
+
+priv fn pads_copy_ram_to_card(ram: [u32], ram_word: u64, mut card: [u8], card_off: u64) {
+    for i in 0u64..32 {
+        let w = ram[ram_word + i]
+        let c = card_off + i * 4
+        card[c] = (w & 0xFF).to_u8()
+        card[c + 1] = ((w >> 8) & 0xFF).to_u8()
+        card[c + 2] = ((w >> 16) & 0xFF).to_u8()
+        card[c + 3] = ((w >> 24) & 0xFF).to_u8()
+    }
+}
+
 @overflow(wrap)
 priv fn pads_card_read_sector(mut m: Machine, port: u32, sector: i32, dst: u32) {
-    let i: u32 = 0
-    while i < 128 {
-        let b = pads_card_get(m, port, sector, i)
-        bios_w8(mut m, dst + i, b)
-        i += 1
+    if (dst & 3) == 0 && bios_ram_ok(m, dst, 128) {
+        let ram_word = ((dst & 0x1F_FFFF) >> 2).to_u64()
+        let card_off = ((sector.to_u32() & 0x3FF) << 7).to_u64()
+        pads_copy_card_to_ram(mut m.ram.items.slice_mut(0, BUS_RAM_WORDS), ram_word, sio_card_view(m.sio, port), card_off)
+    } else {
+        let i: u32 = 0
+        while i < 128 {
+            let b = pads_card_get(m, port, sector, i)
+            bios_w8(mut m, dst + i, b)
+            i += 1
+        }
     }
     bios_cost(mut m, 128 * 4)
 }
 
 @overflow(wrap)
 priv fn pads_card_write_sector(mut m: Machine, port: u32, sector: i32, src: u32) {
-    let i: u32 = 0
-    while i < 128 {
-        let b = bios_r8(mut m, src + i)
-        pads_card_put(mut m, port, sector, i, b)
-        i += 1
+    if (src & 3) == 0 && bios_ram_ok(m, src, 128) {
+        let ram_word = ((src & 0x1F_FFFF) >> 2).to_u64()
+        let card_off = ((sector.to_u32() & 0x3FF) << 7).to_u64()
+        let card = sio_card_view_mut(mut m.sio, port)
+        pads_copy_ram_to_card(m.ram.view_of(), ram_word, mut card, card_off)
+    } else {
+        let i: u32 = 0
+        while i < 128 {
+            let b = bios_r8(mut m, src + i)
+            pads_card_put(mut m, port, sector, i, b)
+            i += 1
+        }
     }
     sio_card_mark_written(mut m.sio, port)
     bios_cost(mut m, 128 * 4)
 }
 
 @overflow(wrap)
-priv fn pads_checksum(mut m: Machine, buf: u32) {
+priv fn pads_xor_127(mut m: Machine, buf: u32) -> u32 {
+    if (buf & 3) == 0 && bios_ram_ok(m, buf, 128) {
+        let w = ((buf & 0x1F_FFFF) >> 2).to_u64()
+        let xw: u32 = 0
+        for i in 0u64..31 {
+            xw ^= m.ram[w + i]
+        }
+        xw ^= m.ram[w + 31] & 0x00FF_FFFF
+        xw ^= xw >> 16
+        xw ^= xw >> 8
+        return xw & 0xFF
+    }
     let x: u32 = 0
     let i: u32 = 0
     while i < 0x7F {
         x ^= bios_r8(mut m, buf + i)
         i += 1
     }
-    bios_w8(mut m, buf + 0x7F, x)
+    x
+}
+
+@overflow(wrap)
+priv fn pads_checksum(mut m: Machine, buf: u32) {
+    let x = pads_xor_127(mut m, buf)
+    if (buf & 3) == 0 && bios_ram_ok(m, buf, 128) {
+        let w = ((buf & 0x1F_FFFF) >> 2).to_u64() + 31
+        m.ram[w] = (m.ram[w] & 0x00FF_FFFF) | (x << 24)
+    } else {
+        bios_w8(mut m, buf + 0x7F, x)
+    }
 }
 
 @overflow(wrap)
 priv fn pads_verify_checksum(mut m: Machine, buf: u32) -> bool {
-    let x: u32 = 0
-    let i: u32 = 0
-    while i < 0x7F {
-        x ^= bios_r8(mut m, buf + i)
-        i += 1
+    let x = pads_xor_127(mut m, buf)
+    if (buf & 3) == 0 && bios_ram_ok(m, buf, 128) {
+        let w = ((buf & 0x1F_FFFF) >> 2).to_u64() + 31
+        return x == (m.ram[w] >> 24)
     }
     x == bios_r8(mut m, buf + 0x7F)
 }
@@ -445,12 +492,11 @@ priv fn pads_buf_addr(port: u32) -> u32 { pads_BASE + pads_BU_BUF + port * 0x80 
 @overflow(wrap)
 priv fn pads_dir_at(port: u32, idx: u32) -> u32 { pads_BASE + pads_DIR_ENTRIES + (port * 15 + idx) * 32 }
 
+@overflow(wrap)
 priv fn pads_dir_zero(mut m: Machine, port: u32, idx: u32) {
     let at = pads_dir_at(port, idx)
-    let i: u32 = 0
-    while i < 32 {
-        bios_w8(mut m, at + i, 0)
-        i += 1
+    for i in 0u32..8 {
+        bios_w32(mut m, at + i * 4, 0)
     }
 }
 
@@ -488,24 +534,12 @@ priv fn pads_dir_name_len(mut m: Machine, port: u32, idx: u32) -> u32 {
     22
 }
 
-@overflow(wrap)
 priv fn pads_dir_to_buf(mut m: Machine, port: u32, idx: u32, buf: u32) {
-    let at = pads_dir_at(port, idx)
-    let i: u32 = 0
-    while i < 32 {
-        bios_w8(mut m, buf + i, bios_r8(mut m, at + i))
-        i += 1
-    }
+    bios_ram_copy_fwd(mut m, buf, pads_dir_at(port, idx), 32)
 }
 
-@overflow(wrap)
 priv fn pads_buf_to_dir(mut m: Machine, port: u32, idx: u32, buf: u32) {
-    let at = pads_dir_at(port, idx)
-    let i: u32 = 0
-    while i < 32 {
-        bios_w8(mut m, at + i, bios_r8(mut m, buf + i))
-        i += 1
-    }
+    bios_ram_copy_fwd(mut m, pads_dir_at(port, idx), buf, 32)
 }
 
 @overflow(wrap)
@@ -591,28 +625,6 @@ priv fn pads_path_to_guest(mut m: Machine, path: [u8], start: u32, dst: u32, max
 }
 
 @overflow(wrap)
-priv fn pads_guest_strlen(mut m: Machine, at: u32, max: u32) -> u32 {
-    let i: u32 = 0
-    while i < max {
-        if bios_r8(mut m, at + i) == 0 { return i }
-        i += 1
-    }
-    max
-}
-
-@overflow(wrap)
-priv fn pads_guest_to_guest(mut m: Machine, src: u32, dst: u32, max: u32) {
-    let i: u32 = 0
-    while i < max {
-        let b = bios_r8(mut m, src + i)
-        if b == 0 { break }
-        bios_w8(mut m, dst + i, b)
-        i += 1
-    }
-    bios_w8(mut m, dst + i, 0)
-}
-
-@overflow(wrap)
 priv fn pads_name_create(mut m: Machine, port: u32, idx: u32, path: [u8], start: u32) {
     let i: u32 = 0
     let done = false
@@ -638,65 +650,37 @@ priv fn pads_name_rename(mut m: Machine, port: u32, idx: u32, src: u32) {
 
 // ---- card low level asynchronous operations ----
 
-@overflow(wrap)
 priv fn pads_undeliver_bu(mut m: Machine) {
-    let base = bios_r32(mut m, 0x120)
-    let size = bios_r32(mut m, 0x124)
-    if base == 0 || size == 0 { return }
-    let n = size / 0x1C
-    let i: u32 = 0
-    while i < n {
-        let at = base + i * 0x1C
-        if bios_r32(mut m, at + 4) == 0x4000 && bios_r32(mut m, at) == pads_EVENT_BU && bios_r32(mut m, at + 0xC) == 0x2000 {
-            let spec = bios_r32(mut m, at + 8)
-            if spec == 0x0004 || spec == 0x8000 || spec == 0x2000 || spec == 0x0100 {
-                bios_w32(mut m, at + 4, 0x2000)
-            }
-        }
-        i += 1
-    }
+    kernel_undeliver_mask(mut m, pads_EVENT_BU, 0x0004 | 0x8000 | 0x2000 | 0x0100)
 }
 
 priv fn pads_mc_reset_status(mut m: Machine) {
     pads_undeliver_bu(mut m)
 }
 
-priv fn pads_mc_read_start(mut m: Machine, device_id: u32, sector: u32, dst: u32) -> u32 {
+priv fn pads_mc_start(mut m: Machine, device_id: u32, op: u32, sector: u32, buf: u32, flags: u32, check_sector: bool) -> u32 {
     let port = pads_port(device_id)
     if (pads_r(mut m, pads_arr(pads_MC_FLAGS, port)) & 1) == 0 { return 0 }
-    if sector > 0x400 { return 0 }
-    pads_w(mut m, pads_arr(pads_MC_OP, port), 1)
+    if check_sector && sector > 0x400 { return 0 }
+    pads_w(mut m, pads_arr(pads_MC_OP, port), op)
     pads_w(mut m, pads_arr(pads_MC_SECTOR, port), sector)
-    pads_w(mut m, pads_arr(pads_MC_BUFFER, port), dst)
+    pads_w(mut m, pads_arr(pads_MC_BUFFER, port), buf)
     pads_w(mut m, pads_arr(pads_MC_DEVID, port), device_id)
     pads_w(mut m, pads_arr(pads_MC_DELAY, port), 2)
-    pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 2)
+    pads_w(mut m, pads_arr(pads_MC_FLAGS, port), flags)
     1
+}
+
+priv fn pads_mc_read_start(mut m: Machine, device_id: u32, sector: u32, dst: u32) -> u32 {
+    pads_mc_start(mut m, device_id, 1, sector, dst, 2, true)
 }
 
 priv fn pads_mc_write_start(mut m: Machine, device_id: u32, sector: u32, src: u32) -> u32 {
-    let port = pads_port(device_id)
-    if (pads_r(mut m, pads_arr(pads_MC_FLAGS, port)) & 1) == 0 { return 0 }
-    if sector > 0x400 { return 0 }
-    pads_w(mut m, pads_arr(pads_MC_OP, port), 2)
-    pads_w(mut m, pads_arr(pads_MC_SECTOR, port), sector)
-    pads_w(mut m, pads_arr(pads_MC_BUFFER, port), src)
-    pads_w(mut m, pads_arr(pads_MC_DEVID, port), device_id)
-    pads_w(mut m, pads_arr(pads_MC_DELAY, port), 2)
-    pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 4)
-    1
+    pads_mc_start(mut m, device_id, 2, sector, src, 4, true)
 }
 
 priv fn pads_mc_info_start(mut m: Machine, device_id: u32) -> u32 {
-    let port = pads_port(device_id)
-    if (pads_r(mut m, pads_arr(pads_MC_FLAGS, port)) & 1) == 0 { return 0 }
-    pads_w(mut m, pads_arr(pads_MC_OP, port), 3)
-    pads_w(mut m, pads_arr(pads_MC_SECTOR, port), 0)
-    pads_w(mut m, pads_arr(pads_MC_BUFFER, port), 0)
-    pads_w(mut m, pads_arr(pads_MC_DEVID, port), device_id)
-    pads_w(mut m, pads_arr(pads_MC_DELAY, port), 2)
-    pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 8)
-    1
+    pads_mc_start(mut m, device_id, 3, 0, 0, 8, false)
 }
 
 // ---- high level card callbacks ----
@@ -708,31 +692,10 @@ priv fn pads_bu_finish(mut m: Machine, port: u32, spec: u32) {
     pads_queue_push(mut m, 0x07, pads_EVENT_BU, spec)
 }
 
-priv fn pads_bu_error1(mut m: Machine) {
+priv fn pads_bu_error(mut m: Machine, spec: u32) {
     let port = pads_r(mut m, pads_LAST_PORT)
     if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 {
-        pads_bu_finish(mut m, port, 0x8000)
-    }
-}
-
-priv fn pads_bu_error2(mut m: Machine) {
-    let port = pads_r(mut m, pads_LAST_PORT)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 {
-        pads_bu_finish(mut m, port, 0x0100)
-    }
-}
-
-priv fn pads_bu_error3(mut m: Machine) {
-    let port = pads_r(mut m, pads_LAST_PORT)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 {
-        pads_bu_finish(mut m, port, 0x2000)
-    }
-}
-
-priv fn pads_bu_error4(mut m: Machine) {
-    let port = pads_r(mut m, pads_LAST_PORT)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 {
-        pads_bu_finish(mut m, port, 0x8000)
+        pads_bu_finish(mut m, port, spec)
     }
 }
 
@@ -898,7 +861,7 @@ priv fn pads_tick_card(mut m: Machine) {
                 if !pads_card_ok(device_id) {
                     pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 0x11)
                     pads_w(mut m, pads_SKIP_NEW_CARD, 0)
-                    pads_bu_error2(mut m)
+                    pads_bu_error(mut m, 0x0100)
                     pads_queue_push(mut m, 0x07, pads_EVENT_HW, 0x0100)
                 } else if op == 3 {
                     let flag = sio_card_flag(m.sio, port).to_u32()
@@ -906,10 +869,10 @@ priv fn pads_tick_card(mut m: Machine) {
                         pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 1)
                         pads_w(mut m, pads_SKIP_NEW_CARD, 0)
                         if (flag & 4) != 0 {
-                            pads_bu_error1(mut m)
+                            pads_bu_error(mut m, 0x8000)
                             pads_queue_push(mut m, 0x07, pads_EVENT_HW, 0x8000)
                         } else {
-                            pads_bu_error3(mut m)
+                            pads_bu_error(mut m, 0x2000)
                             pads_queue_push(mut m, 0x07, pads_EVENT_HW, 0x2000)
                         }
                     } else {
@@ -923,12 +886,12 @@ priv fn pads_tick_card(mut m: Machine) {
                     if pads_r(mut m, pads_SKIP_NEW_CARD) == 0 && (flag & 8) != 0 {
                         pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 1)
                         pads_w(mut m, pads_SKIP_NEW_CARD, 0)
-                        pads_bu_error3(mut m)
+                        pads_bu_error(mut m, 0x2000)
                         pads_queue_push(mut m, 0x07, pads_EVENT_HW, 0x2000)
                     } else if sector > 0x3FF {
                         pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 0x21)
                         pads_w(mut m, pads_SKIP_NEW_CARD, 0)
-                        pads_bu_error1(mut m)
+                        pads_bu_error(mut m, 0x8000)
                         pads_queue_push(mut m, 0x07, pads_EVENT_HW, 0x8000)
                     } else if op == 1 {
                         pads_card_read_sector(mut m, port, sector, buf)
@@ -964,6 +927,7 @@ priv fn pads_sync_done(mut m: Machine, status: i32) -> i32 {
 /// Takes the next event to deliver, 0 when there is none.
 pub fn card_event_take(mut m: Machine) -> u32 {
     let set = pads_r(mut m, pads_SYNC_EVENTS)
+    if set == 0 { return 0 }
     // A changed card is reported first, then what came after it.
     for i in 0u32..4 {
         let bit = 3 - i
@@ -978,16 +942,14 @@ pub fn card_event_take(mut m: Machine) -> u32 {
 pub fn card_events_drop(mut m: Machine) { pads_w(mut m, pads_SYNC_EVENTS, 0) }
 
 priv fn pads_sync_read(mut m: Machine, device_id: u32, sector: i32, dst: u32) -> i32 {
-    let status = pads_sync_read_now(mut m, device_id, sector, dst)
-    pads_sync_done(mut m, status)
+    pads_sync_done(mut m, pads_sync_xfer(mut m, device_id, sector, dst, false))
 }
 
 priv fn pads_sync_write(mut m: Machine, device_id: u32, sector: i32, src: u32) -> i32 {
-    let status = pads_sync_write_now(mut m, device_id, sector, src)
-    pads_sync_done(mut m, status)
+    pads_sync_done(mut m, pads_sync_xfer(mut m, device_id, sector, src, true))
 }
 
-priv fn pads_sync_read_now(mut m: Machine, device_id: u32, sector: i32, dst: u32) -> i32 {
+priv fn pads_sync_xfer(mut m: Machine, device_id: u32, sector: i32, buf: u32, is_write: bool) -> i32 {
     let port = pads_port(device_id)
     if (pads_r(mut m, pads_arr(pads_MC_FLAGS, port)) & 1) == 0 { return -1 }
     if sector < 0 || sector > 0x400 { return -1 }
@@ -1013,41 +975,11 @@ priv fn pads_sync_read_now(mut m: Machine, device_id: u32, sector: i32, dst: u32
         pads_w(mut m, pads_SKIP_NEW_CARD, 0)
         return 1
     }
-    pads_card_read_sector(mut m, port, sector, dst)
-    pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 1)
-    pads_w(mut m, pads_LAST_PORT, port)
-    pads_w(mut m, pads_LAST_DEVID, device_id)
-    pads_w(mut m, pads_SKIP_NEW_CARD, 0)
-    0
-}
-
-priv fn pads_sync_write_now(mut m: Machine, device_id: u32, sector: i32, src: u32) -> i32 {
-    let port = pads_port(device_id)
-    if (pads_r(mut m, pads_arr(pads_MC_FLAGS, port)) & 1) == 0 { return -1 }
-    if sector < 0 || sector > 0x400 { return -1 }
-    if !pads_card_ok(device_id) {
-        pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 0x11)
-        pads_w(mut m, pads_LAST_PORT, port)
-        pads_w(mut m, pads_LAST_DEVID, device_id)
-        pads_w(mut m, pads_SKIP_NEW_CARD, 0)
-        return 2
+    if is_write {
+        pads_card_write_sector(mut m, port, sector, buf)
+    } else {
+        pads_card_read_sector(mut m, port, sector, buf)
     }
-    let flag = sio_card_flag(m.sio, port).to_u32()
-    if pads_r(mut m, pads_SKIP_NEW_CARD) == 0 && (flag & 8) != 0 {
-        pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 1)
-        pads_w(mut m, pads_LAST_PORT, port)
-        pads_w(mut m, pads_LAST_DEVID, device_id)
-        pads_w(mut m, pads_SKIP_NEW_CARD, 0)
-        return 3
-    }
-    if sector > 0x3FF {
-        pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 0x21)
-        pads_w(mut m, pads_LAST_PORT, port)
-        pads_w(mut m, pads_LAST_DEVID, device_id)
-        pads_w(mut m, pads_SKIP_NEW_CARD, 0)
-        return 1
-    }
-    pads_card_write_sector(mut m, port, sector, src)
     pads_w(mut m, pads_arr(pads_MC_FLAGS, port), 1)
     pads_w(mut m, pads_LAST_PORT, port)
     pads_w(mut m, pads_LAST_DEVID, device_id)
@@ -1056,7 +988,7 @@ priv fn pads_sync_write_now(mut m: Machine, device_id: u32, sector: i32, src: u3
 }
 
 @overflow(wrap)
-priv fn pads_bu_read_buffer(mut m: Machine, device_id: u32, port: u32, sector_in: i32, count: i32, buffer_in: u32) -> i32 {
+priv fn pads_bu_xfer_buffer(mut m: Machine, device_id: u32, port: u32, sector_in: i32, count: i32, buffer_in: u32, is_write: bool) -> i32 {
     let sector = sector_in
     let buffer = buffer_in
     let ret: i32 = 0
@@ -1064,30 +996,7 @@ priv fn pads_bu_read_buffer(mut m: Machine, device_id: u32, port: u32, sector_in
     while index < count {
         let a0 = pads_bu_get_reallocated(mut m, port, sector)
         let actual = if a0 == -1 { sector } else { a0 }
-        let st = pads_sync_read(mut m, device_id, actual, buffer)
-        if st < 0 { return 0 }
-        if st > 0 {
-            pads_w(mut m, pads_arr(pads_BU_OP_ERROR, port), st.to_u32())
-            return -1
-        }
-        buffer += 0x80
-        ret += 0x80
-        sector += 1
-        index += 1
-    }
-    ret
-}
-
-@overflow(wrap)
-priv fn pads_bu_write_buffer(mut m: Machine, device_id: u32, port: u32, sector_in: i32, count: i32, buffer_in: u32) -> i32 {
-    let sector = sector_in
-    let buffer = buffer_in
-    let ret: i32 = 0
-    let index: i32 = 0
-    while index < count {
-        let a0 = pads_bu_get_reallocated(mut m, port, sector)
-        let actual = if a0 == -1 { sector } else { a0 }
-        let st = pads_sync_write(mut m, device_id, actual, buffer)
+        let st = pads_sync_done(mut m, pads_sync_xfer(mut m, device_id, actual, buffer, is_write))
         if st < 0 { return 0 }
         if st > 0 {
             pads_w(mut m, pads_arr(pads_BU_OP_ERROR, port), st.to_u32())
@@ -1521,7 +1430,7 @@ priv fn pads_fcb_port(mut m: Machine, fcb: u32) -> u32 {
 }
 
 @overflow(wrap)
-pub fn card_read(mut m: Machine, fcb: u32, dst: u32, len: u32) -> u32 {
+priv fn pads_card_rw(mut m: Machine, fcb: u32, buf: u32, len: u32, is_write: bool) -> u32 {
     let port = pads_fcb_port(mut m, fcb)
     if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 {
         bios_w32(mut m, fcb + pads_FILE_ERRNO, pads_ERR_BUSY)
@@ -1540,11 +1449,11 @@ pub fn card_read(mut m: Machine, fcb: u32, dst: u32, len: u32) -> u32 {
     let sector_count = sc >> 7
     let flags = bios_r32(mut m, fcb + pads_FILE_FLAGS)
     if (flags & 0x8000) != 0 {
-        pads_w(mut m, pads_arr(pads_BU_OP, port), 2)
+        pads_w(mut m, pads_arr(pads_BU_OP, port), if is_write { 3 } else { 2 })
         pads_w(mut m, pads_arr(pads_BU_FIRST_SECTOR, port), sector_start)
         pads_w(mut m, pads_arr(pads_BU_SECTOR_START, port), sector_start)
         pads_w(mut m, pads_arr(pads_BU_SECTOR_COUNT, port), sector_count.to_u32())
-        pads_w(mut m, pads_arr(pads_BU_BUFFER, port), dst)
+        pads_w(mut m, pads_arr(pads_BU_BUFFER, port), buf)
         pads_w(mut m, pads_arr(pads_BU_FILE, port), fcb)
         pads_mc_reset_status(mut m)
         if sector_count == 0 {
@@ -1559,81 +1468,12 @@ pub fn card_read(mut m: Machine, fcb: u32, dst: u32, len: u32) -> u32 {
         pads_w(mut m, pads_arr(pads_BU_ACTUAL_SECTOR, port), actual.to_u32())
         bios_w32(mut m, fcb + pads_FILE_ERRNO, pads_ERR_BUSY)
         let device_id = bios_r32(mut m, fcb + pads_FILE_DEVID)
-        if pads_mc_read_start(mut m, device_id, actual.to_u32(), dst) == 0 {
-            return 0xFFFF_FFFF
+        let started = if is_write {
+            pads_mc_write_start(mut m, device_id, actual.to_u32(), buf)
+        } else {
+            pads_mc_read_start(mut m, device_id, actual.to_u32(), buf)
         }
-        bios_w32(mut m, fcb + pads_FILE_ERRNO, 0)
-        return 0
-    }
-    let device_id = bios_r32(mut m, fcb + pads_FILE_DEVID)
-    let lba = bios_r32(mut m, fcb + pads_FILE_LBA).to_i32()
-    let mut_written: u32 = 0
-    let mut_sector = sector_start
-    let mut_buffer = dst
-    let mut_left = sector_count
-    while mut_left > 0 {
-        let limit = 0x40 - (mut_sector & 0x3F).to_i32()
-        let actual_count = if mut_left > limit { limit } else { mut_left }
-        let absolute = pads_bu_relative(mut m, port, lba, mut_sector.to_i32())
-        let transfer = if absolute == -1 { 1 } else { actual_count }
-        let got = pads_bu_read_buffer(mut m, device_id, port, absolute, transfer, mut_buffer)
-        let consumed = if absolute == -1 { mut_left } else { actual_count }
-        mut_left -= consumed
-        if got != transfer * 0x80 { break }
-        mut_sector += consumed.to_u32()
-        mut_buffer += (consumed * 0x80).to_u32()
-        mut_written += consumed.to_u32()
-    }
-    let bytes_written = mut_written * 0x80
-    bios_w32(mut m, fcb + pads_FILE_OFFSET, offset + bytes_written)
-    bios_w32(mut m, fcb + pads_FILE_ERRNO, 0)
-    pads_w(mut m, pads_arr(pads_BU_OP, port), 0)
-    if len != bytes_written {
-        return (0u32 - pads_r(mut m, pads_arr(pads_BU_OP_ERROR, port)))
-    }
-    len
-}
-
-@overflow(wrap)
-pub fn card_write(mut m: Machine, fcb: u32, src: u32, len: u32) -> u32 {
-    let port = pads_fcb_port(mut m, fcb)
-    if pads_r(mut m, pads_arr(pads_BU_OP, port)) != 0 {
-        bios_w32(mut m, fcb + pads_FILE_ERRNO, pads_ERR_BUSY)
-        return 0xFFFF_FFFF
-    }
-    pads_mc_reset_status(mut m)
-    let offset = bios_r32(mut m, fcb + pads_FILE_OFFSET)
-    let length = bios_r32(mut m, fcb + pads_FILE_LENGTH)
-    if (offset & 0x7F) != 0 || offset >= length {
-        bios_w32(mut m, fcb + pads_FILE_ERRNO, pads_ERR_INVAL)
-        return 0xFFFF_FFFF
-    }
-    let sector_start = offset >> 7
-    let sc0 = len.to_i32()
-    let sc = if sc0 < 0 { sc0 + 0x7F } else { sc0 }
-    let sector_count = sc >> 7
-    let flags = bios_r32(mut m, fcb + pads_FILE_FLAGS)
-    if (flags & 0x8000) != 0 {
-        pads_w(mut m, pads_arr(pads_BU_OP, port), 3)
-        pads_w(mut m, pads_arr(pads_BU_FIRST_SECTOR, port), sector_start)
-        pads_w(mut m, pads_arr(pads_BU_SECTOR_START, port), sector_start)
-        pads_w(mut m, pads_arr(pads_BU_SECTOR_COUNT, port), sector_count.to_u32())
-        pads_w(mut m, pads_arr(pads_BU_BUFFER, port), src)
-        pads_w(mut m, pads_arr(pads_BU_FILE, port), fcb)
-        pads_mc_reset_status(mut m)
-        if sector_count == 0 {
-            bios_w32(mut m, fcb + pads_FILE_ERRNO, 0)
-            pads_bu_finish(mut m, port, 0x0004)
-            return 0
-        }
-        let lba = bios_r32(mut m, fcb + pads_FILE_LBA).to_i32()
-        let absolute = pads_bu_relative(mut m, port, lba, sector_start.to_i32())
-        let a0 = pads_bu_get_reallocated(mut m, port, absolute)
-        let actual = if a0 == -1 { absolute } else { a0 }
-        pads_w(mut m, pads_arr(pads_BU_ACTUAL_SECTOR, port), actual.to_u32())
-        bios_w32(mut m, fcb + pads_FILE_ERRNO, pads_ERR_BUSY)
-        let device_id = bios_r32(mut m, fcb + pads_FILE_DEVID)
-        if pads_mc_write_start(mut m, device_id, actual.to_u32(), src) == 0 {
+        if started == 0 {
             return 0xFFFF_FFFF
         }
         bios_w32(mut m, fcb + pads_FILE_ERRNO, 0)
@@ -1643,14 +1483,14 @@ pub fn card_write(mut m: Machine, fcb: u32, src: u32, len: u32) -> u32 {
     let lba = bios_r32(mut m, fcb + pads_FILE_LBA).to_i32()
     let written: u32 = 0
     let sector = sector_start
-    let buffer = src
+    let buffer = buf
     let left = sector_count
     while left > 0 {
         let limit = 0x40 - (sector & 0x3F).to_i32()
         let actual_count = if left > limit { limit } else { left }
         let absolute = pads_bu_relative(mut m, port, lba, sector.to_i32())
         let transfer = if absolute == -1 { 1 } else { actual_count }
-        let got = pads_bu_write_buffer(mut m, device_id, port, absolute, transfer, buffer)
+        let got = pads_bu_xfer_buffer(mut m, device_id, port, absolute, transfer, buffer, is_write)
         let consumed = if absolute == -1 { left } else { actual_count }
         left -= consumed
         if got != transfer * 0x80 { break }
@@ -1666,6 +1506,14 @@ pub fn card_write(mut m: Machine, fcb: u32, src: u32, len: u32) -> u32 {
         return (0u32 - pads_r(mut m, pads_arr(pads_BU_OP_ERROR, port)))
     }
     len
+}
+
+pub fn card_read(mut m: Machine, fcb: u32, dst: u32, len: u32) -> u32 {
+    pads_card_rw(mut m, fcb, dst, len, false)
+}
+
+pub fn card_write(mut m: Machine, fcb: u32, src: u32, len: u32) -> u32 {
+    pads_card_rw(mut m, fcb, src, len, true)
 }
 
 pub fn card_close(mut m: Machine, fcb: u32) -> u32 {
@@ -2007,35 +1855,18 @@ priv fn pads_c_get_find(mut m: Machine) -> BiosStep {
 
 priv fn pads_callback_trap(mut m: Machine, id: u32) -> BiosStep {
     if m.cpu.r[17] == 0 {
-        if id == 0x610 { pads_bu_completed(mut m) }
-        else if id == 0x611 { pads_bu_error1(mut m) }
-        else if id == 0x612 { pads_bu_error2(mut m) }
-        else if id == 0x613 { pads_bu_error3(mut m) }
-        else { pads_bu_error4(mut m) }
+        match id {
+            0x610 => pads_bu_completed(mut m),
+            0x612 => pads_bu_error(mut m, 0x0100),
+            0x613 => pads_bu_error(mut m, 0x2000),
+            _ => pads_bu_error(mut m, 0x8000),
+        }
         m.cpu.r[17] = 1
     }
     pads_queue_drain(mut m)
 }
 
 pub fn pads_rom(mut a: Asm) {
-    a.func(0, 0x55)
-    a.func(0, 0x70)
-    a.func(0, 0xAB)
-    a.func(0, 0xAC)
-    a.func(0, 0xAD)
-    a.func(0, 0xAF)
-    a.func(1, 0x12)
-    a.func(1, 0x16)
-    a.func(1, 0x4A)
-    a.func(1, 0x4D)
-    a.func(1, 0x4E)
-    a.func(1, 0x4F)
-    a.func(1, 0x50)
-    a.func(1, 0x58)
-    a.func(1, 0x5C)
-    a.func(1, 0x5D)
-    a.func(2, 0x1A)
-    a.func(2, 0x1D)
     let ver = a.here()
     a.trap(0x600)
     a.jr(R_RA)
@@ -2065,13 +1896,8 @@ pub fn pads_rom(mut a: Asm) {
     a.b[0x7D] = handler
 }
 
-@overflow(wrap)
 pub fn pads_init(mut m: Machine) {
-    let i: u32 = 0
-    while i < 0x1000 {
-        bios_w8(mut m, pads_BASE + i, 0)
-        i += 1
-    }
+    bios_ram_fill(mut m, pads_BASE, 0, 0x1000)
     let ver = bios_r32(mut m, BIOS_TABLE_B + 0x7C * 4)
     let handler = bios_r32(mut m, BIOS_TABLE_B + 0x7D * 4)
     bios_w32(mut m, pads_BASE + pads_HANDLER, 0)
@@ -2081,36 +1907,38 @@ pub fn pads_init(mut m: Machine) {
 }
 
 pub fn pads_trap(mut m: Machine, id: u32) -> BiosStep {
-    if id == 0x600 { return pads_verifier_trap(mut m) }
-    if id == 0x601 { return pads_handler_trap(mut m) }
-    if id >= 0x610 && id <= 0x614 { return pads_callback_trap(mut m, id) }
-    if id == 0x620 { return pads_start_driver(mut m, false) }
-    if id == 0x621 { return pads_stop_driver(mut m, false) }
-    if id == 0x622 { return pads_start_driver(mut m, true) }
-    if id == 0x623 { return pads_stop_driver(mut m, true) }
-    if id == 0x624 { return pads_b_init2(mut m) }
-    if id == pads_T_OUTPUT {
-        pads_w(mut m, pads_OUTPUT, m.cpu.r[4])
-        pads_w(mut m, pads_OUTPUT + 4, m.cpu.r[6])
-        return .Done
+    match id {
+        0x600 => pads_verifier_trap(mut m),
+        0x601 => pads_handler_trap(mut m),
+        0x610 | 0x611 | 0x612 | 0x613 | 0x614 => pads_callback_trap(mut m, id),
+        0x620 => pads_start_driver(mut m, false),
+        0x621 => pads_stop_driver(mut m, false),
+        0x622 => pads_start_driver(mut m, true),
+        0x623 => pads_stop_driver(mut m, true),
+        0x624 => pads_b_init2(mut m),
+        0x625 => {
+            pads_w(mut m, pads_OUTPUT, m.cpu.r[4])
+            pads_w(mut m, pads_OUTPUT + 4, m.cpu.r[6])
+            .Done
+        }
+        0x055 | 0x070 => pads_a_bu_init(mut m),
+        0x0AB => pads_a_card_info(mut m),
+        0x0AC => pads_a_card_load(mut m),
+        0x0AD => pads_a_card_auto(mut m),
+        0x0AF => pads_a_write_test(mut m),
+        0x112 => pads_b_initpad(mut m),
+        0x116 => pads_b_paddr(mut m),
+        0x14A => pads_b_initcard(mut m),
+        0x14D => pads_b_card_info_sub(mut m),
+        0x14E => pads_b_card_write(mut m),
+        0x14F => pads_b_card_read(mut m),
+        0x150 => pads_b_new_card(mut m),
+        0x158 => pads_b_chan(mut m),
+        0x15B => pads_b_changeclear(mut m),
+        0x15C => pads_b_status(mut m),
+        0x15D => pads_b_wait(mut m),
+        0x21A => pads_c_set_find(mut m),
+        0x21D => pads_c_get_find(mut m),
+        _ => .Other,
     }
-    if id == 0x055 || id == 0x070 { return pads_a_bu_init(mut m) }
-    if id == 0x0AB { return pads_a_card_info(mut m) }
-    if id == 0x0AC { return pads_a_card_load(mut m) }
-    if id == 0x0AD { return pads_a_card_auto(mut m) }
-    if id == 0x0AF { return pads_a_write_test(mut m) }
-    if id == 0x112 { return pads_b_initpad(mut m) }
-    if id == 0x116 { return pads_b_paddr(mut m) }
-    if id == 0x14A { return pads_b_initcard(mut m) }
-    if id == 0x14D { return pads_b_card_info_sub(mut m) }
-    if id == 0x14E { return pads_b_card_write(mut m) }
-    if id == 0x14F { return pads_b_card_read(mut m) }
-    if id == 0x150 { return pads_b_new_card(mut m) }
-    if id == 0x158 { return pads_b_chan(mut m) }
-    if id == 0x15B { return pads_b_changeclear(mut m) }
-    if id == 0x15C { return pads_b_status(mut m) }
-    if id == 0x15D { return pads_b_wait(mut m) }
-    if id == 0x21A { return pads_c_set_find(mut m) }
-    if id == 0x21D { return pads_c_get_find(mut m) }
-    .Other
 }
