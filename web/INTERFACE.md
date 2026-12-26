@@ -59,6 +59,18 @@ core_analog(handle: u64, pad: u32) -> u32
 core_analog_press(handle: u64)
 core_rumble(handle: u64, pad: u32) -> u32
 core_disc_swap(handle: u64, on: u32)
+
+// PSX only: the hardware renderer (see below)
+core_gpu_mode(handle: u64, on: u32)
+core_gpu_shader(index: u32, mut out: [u8]) -> u32
+core_gpu_end(handle: u64, show: u32) -> u32
+core_gpu_take(handle: u64, mut out: [u32]) -> u32
+core_gpu_want(handle: u64, what: u32)
+core_gpu_wanted(handle: u64, mut out: [u32]) -> u32
+core_gpu_supply(handle: u64, data: [u16]) -> u32
+
+// PSX tests only
+core_debug_gpu(handle: u64, port: u32, words: [u32])
 ```
 
 ## Order of calls
@@ -97,6 +109,7 @@ the file as given even if the save type is not detected yet.
 | 0 | One video frame ran. |
 | 1 | It needs a disc sector and stopped early. Calling again without supplying returns 1 again. |
 | 2 | It cannot go on. `core_last_error` says why, if the core knows. |
+| 3 | PSX, hardware renderer only: the program reads VRAM that only the GPU has. Call `gl.read()`, then run again. |
 
 Before each frame the host sends `core_buttons` and `core_sticks` for pads 0 and 1, but not again when it
 only supplied a disc sector. A tap shorter than
@@ -124,6 +137,63 @@ closes two seconds later on the new disc. A refused disc leaves the old one in.
 `core_picture` writes `width * height` pixels, row by row, as `0xAABBGGRR` (bytes R, G, B, A, alpha
 255) and returns the count, or 0 if `out` is too small. The host's buffer holds 1024 x 576 pixels.
 The size may change between frames. The page always shows PSX at 4:3 and GBA at 3:2.
+
+## The hardware renderer (PSX)
+
+The software rasteriser is the default. `web/gl.js` draws the same picture with WebGL2, at 1, 2 or 4
+times the size. What to draw is decided in `psx/hires.blood`, which also holds the shaders
+(`hires_shaders.blood`); `gl.js` compiles them and replays a command stream. Neither `build.sh`, the
+server nor `worker.js` uses it yet.
+
+```js
+importScripts("gl.js");                       // or a <script> on the page
+const gl = makeGl(canvas, x, h, { scale: 2, onlost });
+```
+
+`canvas` is an `OffscreenCanvas` or a canvas element that has no 2D context: a canvas keeps the first
+kind of context it was given, so this needs its own. `x` is the core's exports and `h` its handle.
+`makeGl` switches the running core over and shows the picture at once. It returns null, and changes
+nothing, without WebGL2. `gl.scale` is the scale in use, which is less than asked where the device
+cannot hold the larger target.
+
+| When | Call |
+| --- | --- |
+| `core_run_frame` returned 0 | `gl.run(false)`, for every frame, shown or not |
+| `core_run_frame` returned 3 | `gl.read()`, then `core_run_frame` again. False means the GPU is lost. |
+| A picture is to be seen | `gl.run(true)` in place of `core_picture`. The canvas becomes the picture's size times the scale. |
+| `core_picture` is needed (share pictures) | `gl.picture()` first. The result is at the console's own size. |
+| The player goes back to Original | `gl.stop()`: VRAM comes back and the software rasteriser takes over |
+| Another scale | `gl.stop()`, then `makeGl` again |
+| `onlost`, or `gl.read()` false | `gl.stop()`. Only uploads are left in VRAM; the game draws the rest again. |
+
+`core_reset` and a disc swap keep the renderer on. `gl.off` says that the console had its display off at
+the last `gl.run(true)`. Do not call `core_picture` to look for a black screen while the renderer is on:
+without `gl.picture()` it shows only what was uploaded, and `gl.picture()` stalls the GPU.
+
+### Command stream
+
+`core_gpu_end(show)` finishes the stream and returns its length in words; `core_gpu_take` copies it out
+and empties it. With `show` it ends in command 6. Words are little-endian `u32`.
+
+| Command | Words after it |
+| --- | --- |
+| 1 batch | blend, count, then `count` instances of 20 words |
+| 2 native | 0 for VRAM or 1 for the staging texture, x, y, w, h, then `w * h` 16-bit pixels |
+| 3 resolve | count, then x, y, w, h for each rectangle to copy from the big target into VRAM |
+| 4 palette | row, count, then `count` 16-bit colours |
+| 5 palette from VRAM | row, source x, source y, destination x, count |
+| 6 show | display x, display y, width, height, flags (1 display off, 2 24-bit) |
+
+Blend 0 is `source + destination * source alpha`, which serves opaque pixels, the average, the sum and
+the sum with a quarter. 1 is reverse subtraction. 2 is reverse subtraction of textured shapes, drawn
+twice: once for the pixels that subtract, once for those that do not. An instance is five `uvec4`
+attributes, expanded to 12 vertices; their meaning is written down only in `hires.blood` and the vertex
+shader.
+
+`core_gpu_wanted` fills `out = [x, y, w, h]` (a rectangle that may wrap around VRAM) when the core needs
+pixels, and `core_gpu_supply` takes them row by row. `core_gpu_want` asks for all of VRAM (1) or the shown
+picture (2). `core_gpu_shader` gives vertex and fragment text in pairs: 0 and 1 draw, 2 and 3 resolve, 4
+and 5 show. `gl.js` does all of this.
 
 ## Containers: `unpack.wasm`
 
