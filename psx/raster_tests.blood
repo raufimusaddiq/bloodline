@@ -96,3 +96,11 @@ test "raster rect clip mask and flip" {
     ras_rect(mut g, ctx, 3, 3, 1, 1, 0x0000ff, 0, 0, false)
     assert g.vram[3 * 1024 + 3].to_u32() == 0x801f
 }
+
+test "raster opaque rect fast path wraps rows at 512" {
+    let g = Gpu.new()
+    for w in [0xe40803ffu32, 0x600000ff, 0x01ff0000, 0x00030001] { gpu_gp0(mut g, w) }
+    assert g.vram[511 * 1024].to_u32() == 0x001f
+    assert g.vram[0].to_u32() == 0x001f
+    assert g.vram[1024].to_u32() == 0
+}

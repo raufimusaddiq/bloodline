@@ -286,24 +286,30 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
     let r2 = (c2 & 255).to_i32()
     let g2 = ((c2 >> 8) & 255).to_i32()
     let b2 = ((c2 >> 16) & 255).to_i32()
-    let grx = ras_grad(r0, r1, r2, x0, y0, x1, y1, x2, y2, area)
-    let ggy = ras_grad(g0, g1, g2, x0, y0, x1, y1, x2, y2, area)
-    let gbx = ras_grad(b0, b1, b2, x0, y0, x1, y1, x2, y2, area)
-    let gux = ras_grad(v0.u, v1.u, v2.u, x0, y0, x1, y1, x2, y2, area)
-    let gvx = ras_grad(v0.v, v1.v, v2.v, x0, y0, x1, y1, x2, y2, area)
+    let shade_gouraud = gouraud && !(textured && ctx.raw)
+    let grx = if shade_gouraud { ras_grad(r0, r1, r2, x0, y0, x1, y1, x2, y2, area) } else { RasGrad { x: 0, y: 0 } }
+    let ggy = if shade_gouraud { ras_grad(g0, g1, g2, x0, y0, x1, y1, x2, y2, area) } else { RasGrad { x: 0, y: 0 } }
+    let gbx = if shade_gouraud { ras_grad(b0, b1, b2, x0, y0, x1, y1, x2, y2, area) } else { RasGrad { x: 0, y: 0 } }
+    let gux = if textured { ras_grad(v0.u, v1.u, v2.u, x0, y0, x1, y1, x2, y2, area) } else { RasGrad { x: 0, y: 0 } }
+    let gvx = if textured { ras_grad(v0.v, v1.v, v2.v, x0, y0, x1, y1, x2, y2, area) } else { RasGrad { x: 0, y: 0 } }
 
     let flat_color: u32 = if !gouraud && !textured {
         ras_pack5(r0, g0, b0, 0, 0, false)
     } else { 0 }
 
+    let fast = !ctx.mask_check && !ctx.mask_set && !ctx.abe
+    let ti = ras_tex_new(ctx)
+    let cx1 = std.num.max(ctx.clip_x1, 0)
+    let cx2 = std.num.min(ctx.clip_x2, 1023)
+    let yl: i64 = mut_y_lo.to_i64()
+    let c0e: i64 = e0dx * (yl - y0.to_i64()) + e0dy * x0.to_i64() - e0b
+    let c1e: i64 = e1dx * (yl - y1.to_i64()) + e1dy * x1.to_i64() - e1b
+    let c2e: i64 = e2dx * (yl - y2.to_i64()) + e2dy * x2.to_i64() - e2b
+
     let y = mut_y_lo
     while y <= mut_y_hi {
-        let yl: i64 = y.to_i64()
-        let mut_x_lo: i32 = ctx.clip_x1
-        if mut_x_lo < 0 { mut_x_lo = 0 }
-        let mut_x_hi: i32 = ctx.clip_x2
-        if mut_x_hi > 1023 { mut_x_hi = 1023 }
-        let c0e: i64 = e0dx * (yl - y0.to_i64()) + e0dy * x0.to_i64() - e0b
+        let mut_x_lo: i32 = cx1
+        let mut_x_hi: i32 = cx2
         if e0dy > 0 {
             let xb: i64 = ras_floor_div(c0e, e0dy)
             if xb < mut_x_hi.to_i64() { mut_x_hi = xb.to_i32() }
@@ -313,7 +319,6 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
         } else if c0e < 0 {
             mut_x_lo = mut_x_hi + 1
         }
-        let c1e: i64 = e1dx * (yl - y1.to_i64()) + e1dy * x1.to_i64() - e1b
         if e1dy > 0 {
             let xb: i64 = ras_floor_div(c1e, e1dy)
             if xb < mut_x_hi.to_i64() { mut_x_hi = xb.to_i32() }
@@ -323,7 +328,6 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
         } else if c1e < 0 {
             mut_x_lo = mut_x_hi + 1
         }
-        let c2e: i64 = e2dx * (yl - y2.to_i64()) + e2dy * x2.to_i64() - e2b
         if e2dy > 0 {
             let xb: i64 = ras_floor_div(c2e, e2dy)
             if xb < mut_x_hi.to_i64() { mut_x_hi = xb.to_i32() }
@@ -337,17 +341,10 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
             let xl = mut_x_lo
             let xh = mut_x_hi
             let base = (y * 1024 + xl).to_u64()
-            let fast = !ctx.mask_check && !ctx.mask_set && !ctx.abe
             if !textured && !gouraud {
                 if fast {
-                    let idx = base
-                    let c16 = flat_color.to_u16()
-                    let x = xl
-                    while x <= xh {
-                        g.vram[idx] = c16
-                        idx += 1
-                        x += 1
-                    }
+                    let span = (xh - xl + 1).to_u64()
+                    std.slice.fill(mut g.vram.items.slice_mut(base, base + span), flat_color.to_u16())
                 } else {
                     let x = xl
                     while x <= xh {
@@ -403,7 +400,7 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
                         x += 1
                     }
                 }
-            } else {
+            } else if shade_gouraud {
                 let dx0: i64 = (xl - x0).to_i64()
                 let dy0: i64 = (y - y0).to_i64()
                 let fu: i64 = (v0.u.to_i64() << 12) + dx0 * gux.x + dy0 * gux.y
@@ -411,7 +408,6 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
                 let fr: i64 = (r0.to_i64() << 12) + dx0 * grx.x + dy0 * grx.y
                 let fg: i64 = (g0.to_i64() << 12) + dx0 * ggy.x + dy0 * ggy.y
                 let fb: i64 = (b0.to_i64() << 12) + dx0 * gbx.x + dy0 * gbx.y
-                let ti = ras_tex_new(ctx)
                 let idx = base
                 let x = xl
                 while x <= xh {
@@ -419,14 +415,10 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
                     let v: i32 = (((fv + 2048) >> 12).to_i32()) & 255
                     let texel = ras_texel(g, ti, u, v)
                     if texel != 0 {
-                        let col = if gouraud {
-                            let r = ras_clamp8(((fr + 2048) >> 12).to_i32())
-                            let gg = ras_clamp8(((fg + 2048) >> 12).to_i32())
-                            let b = ras_clamp8(((fb + 2048) >> 12).to_i32())
-                            ras_shade_texel(texel, (r | (gg << 8) | (b << 16)).to_u32(), ctx.raw, x, y, ctx.dither)
-                        } else {
-                            ras_shade_texel(texel, c0, ctx.raw, x, y, ctx.dither)
-                        }
+                        let r = ras_clamp8(((fr + 2048) >> 12).to_i32())
+                        let gg = ras_clamp8(((fg + 2048) >> 12).to_i32())
+                        let b = ras_clamp8(((fb + 2048) >> 12).to_i32())
+                        let col = ras_shade_texel(texel, (r | (gg << 8) | (b << 16)).to_u32(), false, x, y, ctx.dither)
                         let has15: bool = (texel & 0x8000) != 0
                         if fast {
                             let bit: u16 = if has15 { 0x8000 } else { 0 }
@@ -443,8 +435,37 @@ priv fn ras_tri(mut g: Gpu, ctx: RasCtx, va: RasVert, vb: RasVert, vc: RasVert, 
                     idx += 1
                     x += 1
                 }
+            } else {
+                let dx0: i64 = (xl - x0).to_i64()
+                let dy0: i64 = (y - y0).to_i64()
+                let fu: i64 = (v0.u.to_i64() << 12) + dx0 * gux.x + dy0 * gux.y
+                let fv: i64 = (v0.v.to_i64() << 12) + dx0 * gvx.x + dy0 * gvx.y
+                let idx = base
+                let x = xl
+                while x <= xh {
+                    let u: i32 = (((fu + 2048) >> 12).to_i32()) & 255
+                    let v: i32 = (((fv + 2048) >> 12).to_i32()) & 255
+                    let texel = ras_texel(g, ti, u, v)
+                    if texel != 0 {
+                        let col = if ctx.raw { texel & 0x7fff } else { ras_shade_texel(texel, c0, false, x, y, ctx.dither) }
+                        let has15: bool = (texel & 0x8000) != 0
+                        if fast {
+                            let bit: u16 = if has15 { 0x8000 } else { 0 }
+                            g.vram[idx] = ((col & 0x7fff) | bit.to_u32()).to_u16()
+                        } else {
+                            ras_write_pixel(mut g, ctx, x, y, col, ctx.abe && has15, has15)
+                        }
+                    }
+                    fu += gux.x
+                    fv += gvx.x
+                    idx += 1
+                    x += 1
+                }
             }
         }
+        c0e += e0dx
+        c1e += e1dx
+        c2e += e2dx
         y += 1
     }
 }
@@ -530,32 +551,43 @@ priv fn ras_rect(mut g: Gpu, ctx: RasCtx, x0: i32, y0: i32, w: i32, h: i32, colo
     let g0 = ((color >> 8) & 255).to_i32()
     let b0 = ((color >> 16) & 255).to_i32()
     let flat_col: u32 = ras_pack5(r0, g0, b0, 0, 0, false)
+    if !textured {
+        if !ctx.mask_check && !ctx.mask_set && !ctx.abe {
+            let c16 = flat_col.to_u16()
+            let xau = xa.to_u64()
+            let span = (xb - xa + 1).to_u64()
+            for y in ya..=yb {
+                let base = ((y & 511) * 1024).to_u64() + xau
+                std.slice.fill(mut g.vram.items.slice_mut(base, base + span), c16)
+            }
+            return
+        }
+        for y in ya..=yb {
+            for x in xa..=xb {
+                ras_write_pixel(mut g, ctx, x, y, flat_col, ctx.abe, false)
+            }
+        }
+        return
+    }
     let ti = ras_tex_new(ctx)
     let y = ya
     while y <= yb {
         let x = xa
         let dy: i32 = y - y0
         let vv: i32 = if ctx.flip_y { v0 - dy } else { v0 + dy }
-        if !textured {
-            while x <= xb {
-                ras_write_pixel(mut g, ctx, x, y, flat_col, ctx.abe, false)
-                x += 1
+        let dx0: i32 = x - x0
+        let uu0: i32 = if ctx.flip_x { u0 + 1 - dx0 } else { u0 + dx0 }
+        let stepu: i32 = if ctx.flip_x { - 1 } else { 1 }
+        let uu: i32 = uu0
+        while x <= xb {
+            let texel = ras_texel(g, ti, uu, vv)
+            if texel != 0 {
+                let col = ras_shade_texel(texel, color, ctx.raw, x, y, false)
+                let has15: bool = (texel & 0x8000) != 0
+                ras_write_pixel(mut g, ctx, x, y, col, ctx.abe && has15, has15)
             }
-        } else {
-            let dx0: i32 = x - x0
-            let uu0: i32 = if ctx.flip_x { u0 + 1 - dx0 } else { u0 + dx0 }
-            let stepu: i32 = if ctx.flip_x { - 1 } else { 1 }
-            let uu: i32 = uu0
-            while x <= xb {
-                let texel = ras_texel(g, ti, uu, vv)
-                if texel != 0 {
-                    let col = ras_shade_texel(texel, color, ctx.raw, x, y, false)
-                    let has15: bool = (texel & 0x8000) != 0
-                    ras_write_pixel(mut g, ctx, x, y, col, ctx.abe && has15, has15)
-                }
-                uu += stepu
-                x += 1
-            }
+            uu += stepu
+            x += 1
         }
         y += 1
     }

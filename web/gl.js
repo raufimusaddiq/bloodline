@@ -102,81 +102,121 @@ self.makeGl = function (canvas, x, h, opts) {
   gl.activeTexture(gl.TEXTURE5);
 
   let bound = false, lost = false, gone = false, off = false;
+  let curProg = null, curVao = null, curBuf = null, curReadFb = null, curUnit = 5;
+  let blendEnabled = false, blendMode = -1, curPass = -1;
+  let memBuf = null, memU32 = null, memU16 = null, readBuf = null;
+  function views() {
+    const buf = x.memory.buffer;
+    if (buf !== memBuf) {
+      memBuf = buf;
+      memU32 = new Uint32Array(buf);
+      memU16 = new Uint16Array(buf);
+    }
+  }
+  function useProg(p) { if (curProg !== p) { curProg = p; gl.useProgram(p); } }
+  function bindVao(v) { if (curVao !== v) { curVao = v; gl.bindVertexArray(v); } }
+  function bindBuf(b) { if (curBuf !== b) { curBuf = b; gl.bindBuffer(gl.ARRAY_BUFFER, b); } }
+  function setPass(pass) { if (curPass !== pass) { curPass = pass; gl.uniform1i(passAt, pass); } }
+  function setBlend(mode) {
+    if (mode < 0) {
+      if (blendEnabled) { gl.disable(gl.BLEND); blendEnabled = false; }
+      return;
+    }
+    if (!blendEnabled) { gl.enable(gl.BLEND); blendEnabled = true; }
+    if (blendMode !== mode) {
+      blendMode = mode;
+      if (mode === 0) {
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ONE, gl.ZERO);
+      } else {
+        gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
+        gl.blendFunc(gl.ONE, gl.ONE);
+      }
+    }
+  }
+  function ensureReadNative() {
+    if (curReadFb !== nativeTarget) {
+      curReadFb = nativeTarget;
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, nativeTarget);
+    }
+  }
   // Changing the target is what costs on a tiled GPU, so it is only done when needed.
   function draw(f, w, hgt) {
     if (bound === f) return;
     bound = f;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, f);
     gl.viewport(0, 0, w, hgt);
   }
-  function upload(unit, left, y, w, hgt, pixels) {
-    gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, left, y, w, hgt, gl.RED_INTEGER, gl.UNSIGNED_SHORT, pixels);
-    gl.activeTexture(gl.TEXTURE5);
+  function upload(unit, left, y, w, hgt, halves, offset) {
+    if (curUnit !== unit) {
+      curUnit = unit;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, left, y, w, hgt, gl.RED_INTEGER, gl.UNSIGNED_SHORT, halves, offset);
   }
 
   function batch(words, at, kind, count) {
     draw(bigTarget, 1024 * scale, 512 * scale);
-    gl.useProgram(prim);
-    gl.bindVertexArray(prims.array);
-    gl.bindBuffer(gl.ARRAY_BUFFER, prims.data);
+    useProg(prim);
+    bindVao(prims.array);
+    bindBuf(prims.data);
     gl.bufferData(gl.ARRAY_BUFFER, words, gl.STREAM_DRAW, at, count * WORDS);
     // Source + destination * source alpha covers opaque, average, add and add a quarter at once.
-    gl.enable(gl.BLEND);
     if (!kind) {
-      gl.blendEquation(gl.FUNC_ADD);
-      gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ONE, gl.ZERO);
-      gl.uniform1i(passAt, 0);
+      setBlend(0);
+      setPass(0);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 12, count);
       return;
     }
-    gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
-    gl.blendFunc(gl.ONE, gl.ONE);
-    gl.uniform1i(passAt, kind === 2 ? 1 : 0);
+    setBlend(1);
+    setPass(kind === 2 ? 1 : 0);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 12, count);
     if (kind === 2) {
       // The texels without the blend bit of the same primitives, which do not overlap.
-      gl.disable(gl.BLEND);
-      gl.uniform1i(passAt, 2);
+      setBlend(-1);
+      setPass(2);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 12, count);
     }
   }
 
-  function replay(words, halves, most) {
-    for (let i = 0; i < words.length;) {
+  function replay(words, halves, base, len, most) {
+    // Code outside this file may have bound another READ_FRAMEBUFFER since the last call.
+    curReadFb = null;
+    const end = base + len;
+    for (let i = base; i < end;) {
       const op = words[i++];
       if (op === 1) {
         const kind = words[i], count = words[i + 1];
         batch(words, i + 2, kind, count);
         i += 2 + count * WORDS;
       } else if (op === 2) {
-        const [to, left, y, w, hgt] = words.subarray(i, i + 5);
+        const to = words[i], left = words[i + 1], y = words[i + 2], w = words[i + 3], hgt = words[i + 4];
         i += 5;
-        upload(to ? 2 : 0, left, y, w, hgt, halves.subarray(i * 2, i * 2 + w * hgt));
+        upload(to ? 2 : 0, left, y, w, hgt, halves, i << 1);
         i += (w * hgt + 1) >> 1;
       } else if (op === 3) {
         const count = words[i++];
         draw(nativeTarget, 1024, 512);
-        gl.useProgram(resolve);
-        gl.disable(gl.BLEND);
-        gl.bindVertexArray(rects.array);
-        gl.bindBuffer(gl.ARRAY_BUFFER, rects.data);
+        useProg(resolve);
+        setBlend(-1);
+        bindVao(rects.array);
+        bindBuf(rects.data);
         gl.bufferData(gl.ARRAY_BUFFER, words, gl.STREAM_DRAW, i, count * 4);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
         i += count * 4;
       } else if (op === 4) {
         const row = words[i], count = words[i + 1], rows = words[i + 2];
         i += 3;
-        upload(1, 0, row, count, rows, halves.subarray(i * 2, i * 2 + count * rows));
-        i += count * rows >> 1;
+        upload(1, 0, row, count, rows, halves, i << 1);
+        i += (count * rows) >> 1;
       } else if (op === 5) {
-        const [row, sx, sy, dx, count] = words.subarray(i, i + 5);
+        const row = words[i], sx = words[i + 1], sy = words[i + 2], dx = words[i + 3], count = words[i + 4];
         i += 5;
         draw(paletteTarget, 256, 1024);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, nativeTarget);
+        ensureReadNative();
         gl.blitFramebuffer(sx, sy, sx + count, sy + 1, dx, row, dx + count, row + 1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       } else if (op === 6) {
-        const [dx, dy, w, hgt, flags] = words.subarray(i, i + 5);
+        const dx = words[i], dy = words[i + 1], w = words[i + 2], hgt = words[i + 3], flags = words[i + 4];
         i += 5;
         off = (flags & 1) !== 0;
         // No more dots than the page has room for: each one is copied twice on its way to the screen.
@@ -184,9 +224,9 @@ self.makeGl = function (canvas, x, h, opts) {
         if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
         bound = false;
         draw(null, cw, ch);
-        gl.useProgram(show);
-        gl.disable(gl.BLEND);
-        gl.bindVertexArray(empty);
+        useProg(show);
+        setBlend(-1);
+        bindVao(empty);
         gl.uniform4i(areaAt, dx, dy, ch, flags);
         gl.uniform2f(sizeAt, w * scale / cw, hgt * scale / ch);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -202,30 +242,43 @@ self.makeGl = function (canvas, x, h, opts) {
     const at = buffer("stream", n * 4);
     x.core_gpu_take(h, at, n);
     if (lost || gl.isContextLost()) return;
-    replay(new Uint32Array(x.memory.buffer, at, n), new Uint16Array(x.memory.buffer, at, n * 2), most);
+    views();
+    replay(memU32, memU16, at >>> 2, n, most);
   }
 
   // Hands the core the VRAM it asks for, when it asks. False when it wants nothing, or the GPU is gone.
   function read() {
+    // An empty stream skips replay(), so this read also needs a fresh binding.
+    curReadFb = null;
     const at = buffer("wanted", 16);
     if (gone || lost || gl.isContextLost() || !x.core_gpu_wanted(h, at, 4)) return false;
-    const [left, top, w, hgt] = new Uint32Array(x.memory.buffer, at, 4);
+    views();
+    const base = at >>> 2;
+    const left = memU32[base], top = memU32[base + 1], w = memU32[base + 2], hgt = memU32[base + 3];
     run(false);
     const out = buffer("vram", w * hgt * 2);
-    const pixels = new Uint32Array(w * hgt * 4);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, nativeTarget);
+    const need = w * hgt * 4;
+    if (!readBuf || readBuf.length < need) readBuf = new Uint32Array(Math.max(need, readBuf ? readBuf.length * 2 : 4096));
+    views();
+    const outAt = out >>> 1;
+    ensureReadNative();
     // The rectangle wraps around VRAM.
     for (let row = 0; row < hgt;) {
       const y = (top + row) & 511, rows = Math.min(hgt - row, 512 - y);
       for (let col = 0; col < w;) {
         const x_ = (left + col) & 1023, cols = Math.min(w - col, 1024 - x_);
-        gl.readPixels(x_, y, cols, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, pixels);
-        const view = new Uint16Array(x.memory.buffer, out, w * hgt);
-        for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) view[(row + j) * w + col + i] = pixels[(j * cols + i) * 4];
+        gl.readPixels(x_, y, cols, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, readBuf);
+        let src = 0;
+        for (let j = 0; j < rows; j++) {
+          const dst = outAt + (row + j) * w + col;
+          for (let i = 0; i < cols; i++, src += 4) memU16[dst + i] = readBuf[src];
+        }
         col += cols;
       }
       row += rows;
     }
+    // A lost context makes readPixels a no-op, leaving the previous request's pixels in readBuf.
+    if (lost || gl.isContextLost()) return false;
     bound = false;
     x.core_gpu_supply(h, out, w * hgt);
     return true;
@@ -254,6 +307,7 @@ self.makeGl = function (canvas, x, h, opts) {
     while (marks.length) gl.deleteSync(marks.pop().m);
     canvas.removeEventListener("webglcontextlost", onLost);
     for (const b of Object.values(room)) x.blood_free(b.ptr, b.size);
+    memBuf = memU32 = memU16 = readBuf = null;
     release();
     gone = true;
   }

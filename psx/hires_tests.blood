@@ -132,6 +132,14 @@ priv fn hires_t_paletted(mut g: Gpu, x: u32, column: u32, line: u32) {
     gpu_gp0(mut g, 8 | (8 << 16))
 }
 
+// A raw textured rectangle with its CLUT key in the UV word.
+priv fn hires_t_raw(mut g: Gpu, x: u32, y: u32, w: u32, h: u32, clut: u32) {
+    gpu_gp0(mut g, 0x65808080)
+    gpu_gp0(mut g, x | (y << 16))
+    gpu_gp0(mut g, (clut & 0x7fff) << 16)
+    gpu_gp0(mut g, w | (h << 16))
+}
+
 test "a palette is sent once, and again only when its colours change" {
     let g = hires_t_new()
     hires_t_paletted(mut g, 0, 0, 480)
@@ -147,6 +155,47 @@ test "a palette is sent once, and again only when its colours change" {
     hires_t_paletted(mut g, 0, 0, 480)
     let changed = hires_t_ops(mut g)
     assert hires_t_count(changed, HR_PALETTE) == 1
+}
+
+test "a failed take keeps palette coalescing and a taken stream resets it" {
+    let g = hires_t_new()
+    hires_t_paletted(mut g, 0, 0, 480)
+    hires_t_paletted(mut g, 8, 1, 480)
+    let n = g.hr.cmd.len()
+    let small: Vec<u32> = Vec.filled(n - 1, 0u32)
+    assert hires_take(mut g, mut small.items.slice_mut(0, n - 1)) == 0
+    assert g.hr.cmd.len() == n && g.hr.palette_end == n
+    hires_t_paletted(mut g, 16, 2, 480)
+    let joined = hires_t_ops(mut g)
+    assert joined[0] == HR_PALETTE && joined[1] == 3 && hires_t_count(joined, HR_BATCH) == 1
+    assert g.hr.cmd.len() == 0 && g.hr.palette_at == 0 && g.hr.palette_end == 0
+}
+
+test "palette coalescing does not read a stale header in a new stream" {
+    let g = hires_t_new()
+    let _ = hires_t_ops(mut g)
+    // First stream: a 4x1 upload (8 words) then a palette at word 8 ending at word 20.
+    gpu_gp0(mut g, 0xa0000000)
+    gpu_gp0(mut g, 128)
+    gpu_gp0(mut g, 4 | (1 << 16))
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 0)
+    hires_t_raw(mut g, 200, 0, 1, 1, 1)
+    let first = hires_t_ops(mut g)
+    assert hires_t_count(first, HR_PALETTE) == 1
+    // Second stream: a 28x1 upload also ends at word 20, where the old palette ended.
+    gpu_gp0(mut g, 0xa0000000)
+    gpu_gp0(mut g, 128)
+    gpu_gp0(mut g, 28 | (1 << 16))
+    let i: u32 = 0
+    while i < 14 {
+        let v: u32 = if i == 3 { 0xffffffff } else if i == 5 { 2 } else { 0 }
+        gpu_gp0(mut g, v)
+        i += 1
+    }
+    hires_t_raw(mut g, 200, 0, 1, 1, 2)
+    let second = hires_t_ops(mut g)
+    assert hires_t_count(second, HR_PALETTE) == 1 && hires_t_count(second, HR_NATIVE) == 1 && hires_t_count(second, HR_BATCH) == 1
 }
 
 test "a palette row that a waiting batch uses is not written over" {
@@ -183,6 +232,40 @@ test "a palette the GPU drew is read where it lies" {
     assert g.clut_valid == 0
 }
 
+test "renderer switches keep uploaded palette colours until the guest invalidates them" {
+    let g = hires_t_new()
+    g.vram[gpu_vidx(0, 0)] = 1
+    g.vram[gpu_vidx(17, 0)] = 0x001f
+    hires_t_raw(mut g, 200, 0, 1, 1, 1)
+    gpu_t_put(mut g, 17, 0, 0x03e0)
+    hires_off(mut g)
+    hires_t_raw(mut g, 210, 0, 1, 1, 1)
+    assert g.vram[gpu_vidx(210, 0)] == 0x001f
+    gpu_gp0(mut g, 0x01000000)
+    hires_t_raw(mut g, 211, 0, 1, 1, 1)
+    assert g.vram[gpu_vidx(211, 0)] == 0x03e0
+}
+
+test "software to hardware to software keeps the initial palette snapshot" {
+    let g = Gpu.new()
+    gpu_t_area(mut g, 0, 0, 319, 239)
+    g.vram[gpu_vidx(0, 0)] = 1
+    g.vram[gpu_vidx(17, 0)] = 0x001f
+    hires_t_raw(mut g, 200, 0, 1, 1, 1)
+    assert g.vram[gpu_vidx(200, 0)] == 0x001f
+    gpu_t_put(mut g, 17, 0, 0x03e0)
+    hires_on(mut g)
+    let _ = hires_t_ops(mut g)
+    hires_t_raw(mut g, 201, 0, 1, 1, 1)
+    let _ = hires_t_ops(mut g)
+    hires_off(mut g)
+    hires_t_raw(mut g, 202, 0, 1, 1, 1)
+    assert g.vram[gpu_vidx(202, 0)] == 0x001f
+    gpu_gp0(mut g, 0x01000000)
+    hires_t_raw(mut g, 203, 0, 1, 1, 1)
+    assert g.vram[gpu_vidx(203, 0)] == 0x03e0
+}
+
 test "a read from VRAM waits for the host's pixels" {
     let g = hires_t_new()
     gpu_gp0(mut g, 0xc0000000)
@@ -212,4 +295,289 @@ test "drawing costs the console the same with either renderer" {
         gpu_gp0(mut hard, w)
     }
     assert soft.cost > 0 && soft.cost == hard.cost
+}
+
+// Take the raw command stream without running the opcode filter.
+priv fn hires_t_stream(mut g: Gpu) -> Vec<u32> {
+    let n = hires_end(mut g, false)
+    let s: Vec<u32> = Vec.filled(n, 0u32)
+    let _ = hires_take(mut g, mut s.items.slice_mut(0, n))
+    s
+}
+
+// Return the word offset of the first HR_BATCH's first instance (must exist).
+priv fn hires_t_first_inst(s: Vec<u32>) -> u64 {
+    let i: u64 = 0
+    while i < s.len() {
+        let op = s[i]
+        if op == HR_BATCH { return i + 3 }
+        if op == HR_NATIVE {
+            i += 6 + ((s[i + 4] * s[i + 5] + 1) / 2).to_u64()
+        } else if op == HR_RESOLVE {
+            i += 2 + s[i + 1].to_u64() * 4
+        } else if op == HR_PALETTE {
+            i += 4 + (s[i + 2] * s[i + 3] / 2).to_u64()
+        } else {
+            i += 6
+        }
+    }
+    assert false
+    0
+}
+
+priv fn hires_t_line_parity(xa: i32, ya: i32, xb: i32, yb: i32) {
+    let soft = Gpu.new()
+    let hard = hires_t_new()
+    let ctx = RasCtx {
+        clip_x1: 0, clip_y1: 0, clip_x2: 319, clip_y2: 239,
+        texpage: 0, texwin: 0, mask_set: false, mask_check: false,
+        abr: 0, dither: false, depth: 0, clut: 0,
+        abe: false, raw: false, flip_x: false, flip_y: false,
+    }
+    ras_line(mut soft, ctx, xa, ya, 0xffffff, xb, yb, 0xffffff)
+    hires_line(mut hard, ctx, xa, ya, 0xffffff, xb, yb, 0xffffff)
+    let s = hires_t_stream(mut hard)
+    let drawn = Gpu.new()
+    let i: u64 = 0
+    while i < s.len() {
+        assert s[i] == HR_BATCH
+        let cnt = s[i + 2].to_u64()
+        let base = i + 3
+        for k in 0..cnt {
+            let p = s[base + k * HR_WORDS + 2]
+            let sz = s[base + k * HR_WORDS + 1]
+            let x1 = (p & 0xffff).to_i32()
+            let y1 = (p >> 16).to_i32()
+            let w = (sz & 0xffff).to_i32()
+            let h = (sz >> 16).to_i32()
+            for dy in 0..h {
+                for dx in 0..w {
+                    drawn.vram[gpu_vidx(x1 + dx, y1 + dy)] = 0x7fff
+                }
+            }
+        }
+        i = base + cnt * HR_WORDS
+    }
+    for y in 0..64 {
+        for x in 0..64 {
+            let idx = gpu_vidx(x.to_i32(), y.to_i32())
+            assert soft.vram[idx] == drawn.vram[idx]
+        }
+    }
+}
+
+test "HR_GOURAUD flag tracks shading and raw texturing" {
+    // Flat untextured triangle: HR_GOURAUD clear, grads zero.
+    let g = hires_t_new()
+    gpu_gp0(mut g, 0x20ff0000)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 20)
+    gpu_gp0(mut g, 20 << 16)
+    let s = hires_t_stream(mut g)
+    let at = hires_t_first_inst(s)
+    assert (s[at + 4] & HR_GOURAUD) == 0 && s[at + 12] == 0 && s[at + 14] == 0 && s[at + 16] == 0
+
+    // Gouraud untextured triangle: HR_GOURAUD set, non-zero red gradient.
+    gpu_gp0(mut g, 0x300000ff)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 0x000000)
+    gpu_gp0(mut g, 20)
+    gpu_gp0(mut g, 0x000000)
+    gpu_gp0(mut g, 20 << 16)
+    let s2 = hires_t_stream(mut g)
+    let at2 = hires_t_first_inst(s2)
+    assert (s2[at2 + 4] & HR_GOURAUD) != 0 && s2[at2 + 12] != 0
+
+    // Raw-textured Gouraud triangle (0x35 = raw, textured, gouraud): HR_GOURAUD clear, grads zero.
+    gpu_gp0(mut g, 0xe1000108)
+    gpu_gp0(mut g, 0x350000ff)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 0x00ff00)
+    gpu_gp0(mut g, 20)
+    gpu_gp0(mut g, 16 | (0x0108 << 16))
+    gpu_gp0(mut g, 0xff0000)
+    gpu_gp0(mut g, 20 << 16)
+    gpu_gp0(mut g, 16 << 8)
+    let s3 = hires_t_stream(mut g)
+    let at3 = hires_t_first_inst(s3)
+    assert (s3[at3 + 4] & HR_RAW) != 0 && (s3[at3 + 4] & HR_GOURAUD) == 0 && s3[at3 + 12] == 0 && s3[at3 + 14] == 0 && s3[at3 + 16] == 0
+
+    // Line with ca == cb: HR_GOURAUD clear; line with ca != cb: HR_GOURAUD set.
+    gpu_gp0(mut g, 0x50112233)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 0x112233)
+    gpu_gp0(mut g, 10)
+    let s4 = hires_t_stream(mut g)
+    let at4 = hires_t_first_inst(s4)
+    assert (s4[at4 + 4] & HR_GOURAUD) == 0
+
+    gpu_gp0(mut g, 0x50000000)
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 0x0000ff)
+    gpu_gp0(mut g, 10)
+    let s5 = hires_t_stream(mut g)
+    let at5 = hires_t_first_inst(s5)
+    assert (s5[at5 + 4] & HR_GOURAUD) != 0 && s5[at5 + 12] != 0
+}
+
+test "hr_blocks bitmask handles negative, wrapping, full, and empty spans" {
+    let neg = hr_blocks(-1, 0, 2, 1)
+    assert neg.rows[0] == 0x80000001
+    assert neg.rows[1] == 0
+    let empty_w = hr_blocks(10, 10, 0, 4)
+    assert empty_w.rows[0] == 0
+    let empty_h = hr_blocks(10, 10, 4, 0)
+    assert empty_h.rows[0] == 0
+    let full = hr_blocks(17, 13, 1024, 512)
+    for r in 0..16 { assert full.rows[r] == 0xffffffff }
+}
+
+test "hires_line Bresenham runs match ras_line pixels across tie-breaks" {
+    hires_t_line_parity(2, 2, 22, 12)
+    hires_t_line_parity(22, 12, 2, 2)
+    hires_t_line_parity(2, 2, 12, 22)
+    hires_t_line_parity(12, 22, 2, 2)
+    hires_t_line_parity(4, 30, 14, 10)
+    hires_t_line_parity(30, 4, 10, 14)
+    hires_t_line_parity(7, 7, 7, 7)
+}
+
+test "hires_clut caches wrapping 8-bit palettes and keeps them across renderer switches" {
+    let g = hires_t_new()
+    // 8-bit palette starting at column 56 (cx = 896), width 256 wraps across x = 1024.
+    let ctx = RasCtx {
+        clip_x1: 0, clip_y1: 0, clip_x2: 319, clip_y2: 239,
+        texpage: 0x80, texwin: 0, mask_set: false, mask_check: false,
+        abr: 0, dither: false, depth: 1, clut: (480 << 6) | 56,
+        abe: false, raw: false, flip_x: false, flip_y: false,
+    }
+    g.vram[gpu_vidx(1023, 480)] = 0x1234
+    g.vram[gpu_vidx(0, 480)] = 0x5678
+    hires_clut(mut g, ctx)
+    let first = hires_t_ops(mut g)
+    assert hires_t_count(first, HR_PALETTE) == 1
+    // Switch away and back without changing VRAM: cache hit, no new HR_PALETTE.
+    let other = ctx
+    other.clut = (480 << 6) | 0
+    hires_clut(mut g, other)
+    let _ = hires_t_ops(mut g)
+    hires_clut(mut g, ctx)
+    let hit = hires_t_ops(mut g)
+    assert hires_t_count(hit, HR_PALETTE) == 0
+    // Modify wrapped entry at x = 0 and re-select ctx: hr_known detects mismatch and uploads again.
+    hires_clut(mut g, other)
+    let _ = hires_t_ops(mut g)
+    gpu_t_put(mut g, 0, 480, 0x4321)
+    hires_clut(mut g, ctx)
+    let miss = hires_t_ops(mut g)
+    assert hires_t_count(miss, HR_PALETTE) == 1
+    hires_off(mut g)
+    // 8-bit index 128 reads the wrapped palette entry updated above.
+    g.vram[gpu_vidx(0, 0)] = 128
+    gpu_gp0(mut g, 0xe1000000 | 0x80)
+    hires_t_raw(mut g, 210, 0, 1, 1, ctx.clut & 0x7fff)
+    assert g.vram[gpu_vidx(210, 0)] == 0x4321
+}
+
+test "gpu xfer, read, fill, and copy handle odd wrapping and masks" {
+    let g = Gpu.new()
+    // CPU -> VRAM: odd width 3 x 2 wrapping across x = 1024 and y = 512.
+    gpu_gp0(mut g, 0xa0000000)
+    gpu_gp0(mut g, 1023 | (511 << 16))
+    gpu_gp0(mut g, 3 | (2 << 16))
+    gpu_gp0(mut g, 0x22221111)
+    gpu_gp0(mut g, 0x44443333)
+    gpu_gp0(mut g, 0x66665555)
+    assert !g.xfer_active
+    assert g.vram[gpu_vidx(1023, 511)] == 0x1111
+    assert g.vram[gpu_vidx(0, 511)] == 0x2222
+    assert g.vram[gpu_vidx(1, 511)] == 0x3333
+    assert g.vram[gpu_vidx(1023, 0)] == 0x4444
+    assert g.vram[gpu_vidx(0, 0)] == 0x5555
+    assert g.vram[gpu_vidx(1, 0)] == 0x6666
+
+    // VRAM -> CPU read back matches the same 3x2 wrapped rectangle.
+    gpu_gp0(mut g, 0xc0000000)
+    gpu_gp0(mut g, 1023 | (511 << 16))
+    gpu_gp0(mut g, 3 | (2 << 16))
+    assert gpu_read(mut g) == 0x22221111
+    assert gpu_read(mut g) == 0x44443333
+    assert gpu_read(mut g) == 0x66665555
+
+    // Wrapping fill across both X and Y edges (GP0(02h) aligns X and width to 16 pixels).
+    gpu_t_fill(mut g, 1008, 510, 32, 4, 0x0000ff)
+    assert g.vram[gpu_vidx(1023, 511)] == 0x001f
+    assert g.vram[gpu_vidx(0, 0)] == 0x001f
+    assert g.vram[gpu_vidx(15, 1)] == 0x001f
+
+    // Non-wrapping copy fast path, including overlapping right-shift (dx > sx).
+    for i in 0..8 { g.vram[gpu_vidx(10 + i.to_i32(), 10)] = (0x0100 + i).to_u16() }
+    gpu_gp0(mut g, 0x80000000)
+    gpu_gp0(mut g, 10 | (10 << 16))
+    gpu_gp0(mut g, 12 | (10 << 16))
+    gpu_gp0(mut g, 6 | (1 << 16))
+    assert g.vram[gpu_vidx(12, 10)] == 0x0100
+    assert g.vram[gpu_vidx(14, 10)] == 0x0102
+    assert g.vram[gpu_vidx(17, 10)] == 0x0105
+
+    // Copy with mask_check and mask_set.
+    g.vram[gpu_vidx(20, 20)] = 0x1234
+    g.vram[gpu_vidx(21, 20)] = 0x0001
+    g.vram[gpu_vidx(30, 20)] = 0x8005
+    g.vram[gpu_vidx(31, 20)] = 0x0002
+    gpu_gp0(mut g, 0xe6000003)
+    gpu_gp0(mut g, 0x80000000)
+    gpu_gp0(mut g, 20 | (20 << 16))
+    gpu_gp0(mut g, 30 | (20 << 16))
+    gpu_gp0(mut g, 2 | (1 << 16))
+    assert g.vram[gpu_vidx(30, 20)] == 0x8005
+    assert g.vram[gpu_vidx(31, 20)] == 0x8001
+}
+
+test "ras_tri and ras_rect fast paths cover flat, gouraud, textured, and raw modes" {
+    let g = Gpu.new()
+    gpu_t_area(mut g, 0, 0, 100, 100)
+    // Opaque untextured rect fast path (0x60).
+    gpu_t_rect(mut g, 0, 0xff0000, 4, 4, 4, 4)
+    assert g.vram[gpu_vidx(5, 5)] == 0x7c00
+    // Flat untextured triangle fast path.
+    gpu_gp0(mut g, 0x200000ff)
+    gpu_gp0(mut g, 10 | (10 << 16))
+    gpu_gp0(mut g, 30 | (10 << 16))
+    gpu_gp0(mut g, 10 | (30 << 16))
+    assert g.vram[gpu_vidx(12, 12)] == 0x001f
+    // Gouraud untextured triangle.
+    gpu_gp0(mut g, 0x300000ff)
+    gpu_gp0(mut g, 40 | (10 << 16))
+    gpu_gp0(mut g, 0x00ff00)
+    gpu_gp0(mut g, 60 | (10 << 16))
+    gpu_gp0(mut g, 0xff0000)
+    gpu_gp0(mut g, 40 | (30 << 16))
+    assert g.vram[gpu_vidx(41, 11)] != 0
+    // Raw-textured Gouraud triangle ignores vertex colour (uses texel directly).
+    g.vram[gpu_vidx(512, 0)] = 0x03e0
+    g.vram[gpu_vidx(513, 0)] = 0x03e0
+    g.vram[gpu_vidx(512, 1)] = 0x03e0
+    g.vram[gpu_vidx(513, 1)] = 0x03e0
+    gpu_gp0(mut g, 0xe1000108)
+    gpu_gp0(mut g, 0x350000ff)
+    gpu_gp0(mut g, 70 | (10 << 16))
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 0x0000ff)
+    gpu_gp0(mut g, 90 | (10 << 16))
+    gpu_gp0(mut g, 1 | (0x0108 << 16))
+    gpu_gp0(mut g, 0x0000ff)
+    gpu_gp0(mut g, 70 | (30 << 16))
+    gpu_gp0(mut g, 1 << 8)
+    assert g.vram[gpu_vidx(72, 12)] == 0x03e0
+    // Modulated textured flat triangle multiplies texel (0x03e0) by red=0x80 -> green kept ~0x03e0.
+    gpu_gp0(mut g, 0x24808080)
+    gpu_gp0(mut g, 70 | (40 << 16))
+    gpu_gp0(mut g, 0)
+    gpu_gp0(mut g, 90 | (40 << 16))
+    gpu_gp0(mut g, 1 | (0x0108 << 16))
+    gpu_gp0(mut g, 70 | (60 << 16))
+    gpu_gp0(mut g, 1 << 8)
+    assert g.vram[gpu_vidx(72, 42)] == 0x03e0
 }
