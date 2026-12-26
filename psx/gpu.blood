@@ -39,7 +39,7 @@ pub struct Gpu {
     pub cmd: u32,
     pub need: u32,
     pub clen: u32,
-    pub buf: Vec<u32>,
+    pub buf: [u32; 16],
     // polyline state
     pub pl_active: bool,
     pub pl_gour: bool,
@@ -57,6 +57,8 @@ pub struct Gpu {
     pub xfer_w: i32,
     pub xfer_total: u32,
     pub xfer_done: u32,
+    pub xfer_col: i32,
+    pub xfer_row: i32,
     // VRAM -> CPU read transfer
     pub read_left: u32,
     pub read_pos: u32,
@@ -64,6 +66,8 @@ pub struct Gpu {
     pub read_x: i32,
     pub read_y: i32,
     pub read_w: i32,
+    pub read_col: i32,
+    pub read_row: i32,
     // video timing
     pub line_pos: i64,
     pub scan_line: i32,
@@ -144,15 +148,8 @@ priv fn gpu_mode_cycles_per_pix(g: Gpu) -> i32 {
 }
 
 pub fn Gpu.new() -> Gpu {
-    let v = Vec.with_capacity<u16>(524288)
-    let i: u64 = 0
-    while i < 524288 {
-        v.push(0)
-        i += 1
-    }
-    let b = Vec.with_capacity<u32>(16)
     Gpu {
-        vram: v,
+        vram: Vec.filled(524288, 0u16),
         hblanks: 0,
         dotclock: 0,
         texpage: 0,
@@ -185,7 +182,7 @@ pub fn Gpu.new() -> Gpu {
         cmd: 0,
         need: 0,
         clen: 0,
-        buf: b,
+        buf: [0; 16],
         pl_active: false,
         pl_gour: false,
         pl_abe: false,
@@ -201,12 +198,16 @@ pub fn Gpu.new() -> Gpu {
         xfer_w: 0,
         xfer_total: 0,
         xfer_done: 0,
+        xfer_col: 0,
+        xfer_row: 0,
         read_left: 0,
         read_pos: 0,
         read_total: 0,
         read_x: 0,
         read_y: 0,
         read_w: 0,
+        read_col: 0,
+        read_row: 0,
         line_pos: 0,
         scan_line: 0,
         odd_field: false,
@@ -488,16 +489,17 @@ priv fn gpu_do_fill(mut g: Gpu) -> () {
         hires_fill(mut g, fx, fy, wid, hei, c.to_u32())
         return
     }
-    let row: i32 = 0
-    while row < hei {
-        let y = (fy + row) & 511
-        let base = y * 1024
-        let col: i32 = 0
-        while col < wid {
-            g.vram[(base + ((fx + col) & 1023)).to_u64()] = c
-            col += 1
+    let wx = std.num.min(wid, 1024 - fx)
+    let rem = wid - wx
+    let fxu = fx.to_u64()
+    let wxu = wx.to_u64()
+    let remu = rem.to_u64()
+    for row in 0..hei {
+        let base = (((fy + row) & 511) * 1024).to_u64()
+        std.slice.fill(mut g.vram.items.slice_mut(base + fxu, base + fxu + wxu), c)
+        if rem > 0 {
+            std.slice.fill(mut g.vram.items.slice_mut(base, base + remu), c)
         }
-        row += 1
     }
 }
 
@@ -512,12 +514,23 @@ priv fn gpu_do_copy(mut g: Gpu) -> () {
     let dy = ((dst >> 16) & 0x1ff).to_i32()
     let wid: i32 = (((sz & 0x3ff).to_i32() - 1) & 0x3ff) + 1
     let hei: i32 = ((((sz >> 16) & 0x1ff).to_i32() - 1) & 0x1ff) + 1
-    let rev_x: bool = (dx & 1023) > (sx & 1023)
     g.cost += (wid * hei).to_u64() * 1338 / 1000
     if g.hr.on {
         hires_copy(mut g, sx, sy, dx, dy, wid, hei)
         return
     }
+    if !g.mask_check && !g.mask_set && sx + wid <= 1024 && dx + wid <= 1024 {
+        let wu = wid.to_u64()
+        let sxu = sx.to_u64()
+        let dxu = dx.to_u64()
+        for row in 0..hei {
+            let sbase = (((sy + row) & 511) * 1024).to_u64() + sxu
+            let dbase = (((dy + row) & 511) * 1024).to_u64() + dxu
+            std.slice.copy_within(mut g.vram.items.slice_mut(0, 524288), dbase, sbase, wu)
+        }
+        return
+    }
+    let rev_x: bool = dx > sx
     let row: i32 = 0
     while row < hei {
         let y: i32 = row
@@ -562,6 +575,8 @@ priv fn gpu_do_cpu_to_vram(mut g: Gpu) -> () {
     g.xfer_w = wid
     g.xfer_total = (wid * hei).to_u32()
     g.xfer_done = 0
+    g.xfer_col = 0
+    g.xfer_row = 0
     g.hr.sent = 0
 }
 
@@ -578,6 +593,8 @@ priv fn gpu_do_vram_to_cpu(mut g: Gpu) -> () {
     g.read_w = wid
     g.read_total = (wid * hei).to_u32()
     g.read_pos = 0
+    g.read_col = 0
+    g.read_row = 0
     g.read_left = (g.read_total + 1) / 2
     // Only the GPU has what was drawn: the host fetches it before the program can read.
     if g.hr.on { hires_want(mut g, x, y, wid, hei) }
@@ -617,52 +634,35 @@ priv fn gpu_do_e6(mut g: Gpu, v: u32) -> () {
 @overflow(wrap)
 priv fn gpu_execute(mut g: Gpu) -> () {
     let cmd = (g.cmd >> 24) & 0xff
-    let op = cmd >> 5
-    if op == 0 {
-        if cmd == 0x01 {
-            g.clut_valid = 0
-        } else if cmd == 0x02 {
-            gpu_do_fill(mut g)
-        } else if cmd == 0x1f {
-            g.irq = true
+    match cmd >> 5 {
+        0 => match cmd {
+            0x01 => { g.clut_valid = 0 }
+            0x02 => gpu_do_fill(mut g),
+            0x1f => { g.irq = true }
+            _ => {}
         }
-    } else if op == 1 {
-        gpu_do_polygon(mut g, cmd)
-    } else if op == 2 {
-        let gouraud = (cmd & 0x10) != 0
-        let c0 = g.cmd & 0xffffff
-        let w0 = g.buf[0]
-        let c1: u32 = c0
-        let w1: u32 = 0
-        if gouraud {
-            c1 = g.buf[1] & 0xffffff
-            w1 = g.buf[2]
-        } else {
-            w1 = g.buf[1]
+        1 => gpu_do_polygon(mut g, cmd),
+        2 => {
+            let gouraud = (cmd & 0x10) != 0
+            let c0 = g.cmd & 0xffffff
+            let w0 = g.buf[0]
+            let c1: u32 = if gouraud { g.buf[1] & 0xffffff } else { c0 }
+            let w1: u32 = if gouraud { g.buf[2] } else { g.buf[1] }
+            let lcmd = (cmd & 0x13) | 4
+            gpu_do_line_params(mut g, lcmd, gouraud, (cmd & 2) != 0, w0, c0, w1, c1)
         }
-        let lcmd = (cmd & 0x13) | 4
-        gpu_do_line_params(mut g, lcmd, gouraud, (cmd & 2) != 0, w0, c0, w1, c1)
-    } else if op == 3 {
-        gpu_do_rect(mut g, cmd)
-    } else if op == 4 {
-        gpu_do_copy(mut g)
-    } else if op == 5 {
-        gpu_do_cpu_to_vram(mut g)
-    } else if op == 6 {
-        gpu_do_vram_to_cpu(mut g)
-    } else {
-        if cmd == 0xe1 {
-            gpu_do_e1(mut g, g.cmd)
-        } else if cmd == 0xe2 {
-            gpu_do_e2(mut g, g.cmd)
-        } else if cmd == 0xe3 {
-            gpu_do_e3(mut g, g.cmd)
-        } else if cmd == 0xe4 {
-            gpu_do_e4(mut g, g.cmd)
-        } else if cmd == 0xe5 {
-            gpu_do_e5(mut g, g.cmd)
-        } else if cmd == 0xe6 {
-            gpu_do_e6(mut g, g.cmd)
+        3 => gpu_do_rect(mut g, cmd),
+        4 => gpu_do_copy(mut g),
+        5 => gpu_do_cpu_to_vram(mut g),
+        6 => gpu_do_vram_to_cpu(mut g),
+        _ => match cmd {
+            0xe1 => gpu_do_e1(mut g, g.cmd),
+            0xe2 => gpu_do_e2(mut g, g.cmd),
+            0xe3 => gpu_do_e3(mut g, g.cmd),
+            0xe4 => gpu_do_e4(mut g, g.cmd),
+            0xe5 => gpu_do_e5(mut g, g.cmd),
+            0xe6 => gpu_do_e6(mut g, g.cmd),
+            _ => {}
         }
     }
 }
@@ -671,38 +671,27 @@ priv fn gpu_execute(mut g: Gpu) -> () {
 priv fn gpu_decode_cmd(w: u32) -> (bool, u32, bool) {
     // returns (buffered, need_params, polyline)
     let cmd = (w >> 24) & 0xff
-    let op = cmd >> 5
-    if op == 0 {
-        if cmd == 0x02 { return (true, 2, false) }
-        return (false, 0, false)
-    } else if op == 1 {
-        let nverts: u32 = if (cmd & 8) != 0 { 4 } else { 3 }
-        let g: u32 = if (cmd & 0x10) != 0 { 1 } else { 0 }
-        let t: u32 = if (cmd & 4) != 0 { 1 } else { 0 }
-        let total: u32 = 1 + nverts * (1 + g + t) - g
-        return (true, total - 1, false)
-    } else if op == 2 {
-        if (cmd & 8) != 0 {
-            return (false, 0, true)
+    match cmd >> 5 {
+        0 => if cmd == 0x02 { (true, 2, false) } else { (false, 0, false) }
+        1 => {
+            let nverts: u32 = if (cmd & 8) != 0 { 4 } else { 3 }
+            let g: u32 = if (cmd & 0x10) != 0 { 1 } else { 0 }
+            let t: u32 = if (cmd & 4) != 0 { 1 } else { 0 }
+            (true, nverts * (1 + g + t) - g, false)
         }
-        let g: u32 = if (cmd & 0x10) != 0 { 1 } else { 0 }
-        let total: u32 = 1 + 1 + (if g != 0 { 2 } else { 1 })
-        return (true, total - 1, false)
-    } else if op == 3 {
-        let textured: u32 = if (cmd & 4) != 0 { 1 } else { 0 }
-        let siz = (cmd >> 3) & 3
-        let v: u32 = if siz == 0 { 1 } else { 0 }
-        let total: u32 = 1 + 1 + textured + v
-        return (true, total - 1, false)
-    } else if op == 4 {
-        return (true, 3, false)
-    } else if op == 5 {
-        return (true, 2, false)
-    } else if op == 6 {
-        return (true, 2, false)
-    } else {
-        if cmd >= 0xe1 && cmd <= 0xe6 { return (false, 0, false) }
-        return (false, 0, false)
+        2 => {
+            if (cmd & 8) != 0 { return (false, 0, true) }
+            let g: u32 = if (cmd & 0x10) != 0 { 1 } else { 0 }
+            (true, 1 + (if g != 0 { 2 } else { 1 }), false)
+        }
+        3 => {
+            let textured: u32 = if (cmd & 4) != 0 { 1 } else { 0 }
+            let v: u32 = if ((cmd >> 3) & 3) == 0 { 1 } else { 0 }
+            (true, 1 + textured + v, false)
+        }
+        4 => (true, 3, false),
+        5 | 6 => (true, 2, false),
+        _ => (false, 0, false),
     }
 }
 
@@ -759,32 +748,26 @@ priv fn gpu_polyline_word(mut g: Gpu, w: u32) -> () {
 
 @overflow(wrap)
 priv fn gpu_xfer_word(mut g: Gpu, w: u32) -> () {
+    let check = g.mask_check && !g.hr.on
     let lo = w & 0xffff
     if g.xfer_done < g.xfer_total {
-        let k = g.xfer_done
-        let row: i32 = (k / g.xfer_w.to_u32()).to_i32()
-        let col: i32 = (k % g.xfer_w.to_u32()).to_i32()
-        let idx = gpu_vidx(g.xfer_x + col, g.xfer_y + row)
-        let old = g.vram[idx].to_u32()
-        // The hardware renderer tests the mask itself: the CPU does not know what was drawn.
-        if !(g.mask_check && !g.hr.on && (old & 0x8000) != 0) {
-            let v: u32 = if g.mask_set { lo | 0x8000 } else { lo }
-            g.vram[idx] = (v & 0xffff).to_u16()
+        let idx = gpu_vidx(g.xfer_x + g.xfer_col, g.xfer_y + g.xfer_row)
+        if !check || (g.vram[idx].to_u32() & 0x8000) == 0 {
+            g.vram[idx] = (if g.mask_set { lo | 0x8000 } else { lo }).to_u16()
         }
         g.xfer_done += 1
+        g.xfer_col += 1
+        if g.xfer_col >= g.xfer_w { g.xfer_col = 0; g.xfer_row += 1 }
     }
     if g.xfer_done < g.xfer_total {
         let hi = (w >> 16) & 0xffff
-        let k = g.xfer_done
-        let row: i32 = (k / g.xfer_w.to_u32()).to_i32()
-        let col: i32 = (k % g.xfer_w.to_u32()).to_i32()
-        let idx = gpu_vidx(g.xfer_x + col, g.xfer_y + row)
-        let old = g.vram[idx].to_u32()
-        if !(g.mask_check && !g.hr.on && (old & 0x8000) != 0) {
-            let v: u32 = if g.mask_set { hi | 0x8000 } else { hi }
-            g.vram[idx] = (v & 0xffff).to_u16()
+        let idx = gpu_vidx(g.xfer_x + g.xfer_col, g.xfer_y + g.xfer_row)
+        if !check || (g.vram[idx].to_u32() & 0x8000) == 0 {
+            g.vram[idx] = (if g.mask_set { hi | 0x8000 } else { hi }).to_u16()
         }
         g.xfer_done += 1
+        g.xfer_col += 1
+        if g.xfer_col >= g.xfer_w { g.xfer_col = 0; g.xfer_row += 1 }
     }
     if g.xfer_done >= g.xfer_total {
         g.xfer_active = false
@@ -829,10 +812,9 @@ pub fn gpu_gp0(mut g: Gpu, w: u32) -> () {
         g.active = true
         g.need = need
         g.clen = 0
-        g.buf.clear()
         return
     }
-    g.buf.push(w)
+    g.buf[(g.clen & 15).to_u64()] = w
     g.clen += 1
     if g.clen >= g.need {
         g.active = false
@@ -845,16 +827,14 @@ pub fn gpu_gp0(mut g: Gpu, w: u32) -> () {
 @overflow(wrap)
 pub fn gpu_read(mut g: Gpu) -> u32 {
     if g.read_left > 0 {
-        let k = g.read_pos
-        let row: i32 = (k / g.read_w.to_u32()).to_i32()
-        let col: i32 = (k % g.read_w.to_u32()).to_i32()
-        let lo = g.vram[gpu_vidx(g.read_x + col, g.read_y + row)].to_u32()
+        let lo = g.vram[gpu_vidx(g.read_x + g.read_col, g.read_y + g.read_row)].to_u32()
+        g.read_col += 1
+        if g.read_col >= g.read_w { g.read_col = 0; g.read_row += 1 }
         let hi: u32 = 0
-        if k + 1 < g.read_total {
-            let k2 = k + 1
-            let row2: i32 = (k2 / g.read_w.to_u32()).to_i32()
-            let col2: i32 = (k2 % g.read_w.to_u32()).to_i32()
-            hi = g.vram[gpu_vidx(g.read_x + col2, g.read_y + row2)].to_u32()
+        if g.read_pos + 1 < g.read_total {
+            hi = g.vram[gpu_vidx(g.read_x + g.read_col, g.read_y + g.read_row)].to_u32()
+            g.read_col += 1
+            if g.read_col >= g.read_w { g.read_col = 0; g.read_row += 1 }
         }
         g.read_pos += 2
         g.read_left -= 1
@@ -866,81 +846,77 @@ pub fn gpu_read(mut g: Gpu) -> u32 {
 
 @overflow(wrap)
 pub fn gpu_gp1(mut g: Gpu, w: u32) -> () {
-    let cmd = ((w >> 24) & 0xff) & 0x3f
+    let cmd = (w >> 24) & 0x3f
     let v = w & 0xffffff
     // A transfer that is cut short leaves what it has written.
     if cmd <= 0x01 && g.xfer_active && g.hr.on { hires_upload(mut g) }
-    if cmd == 0x00 {
-        g.active = false
-        g.pl_active = false
-        g.xfer_active = false
-        g.read_left = 0
-        g.buf.clear()
-        g.irq = false
-        g.irq_reported = false
-        g.dma_dir = 0
-        g.display_off = true
-        g.disp_x = 0
-        g.disp_y = 0
-        g.disp_x1 = 0x200
-        g.disp_x2 = 0xc00
-        g.disp_y1 = 0x10
-        g.disp_y2 = 0x100
-        g.dispmode = 0
-        g.texpage = 0
-        g.texwin = 0
-        g.draw_x1 = 0
-        g.draw_y1 = 0
-        g.draw_x2 = 0
-        g.draw_y2 = 0
-        g.off_x = 0
-        g.off_y = 0
-        g.mask_set = false
-        g.mask_check = false
-        g.clut_valid = 0
-    } else if cmd == 0x01 {
-        g.active = false
-        g.pl_active = false
-        // A transfer cut short is over too.
-        g.xfer_active = false
-        g.read_left = 0
-        g.clut_valid = 0
-        g.buf.clear()
-    } else if cmd == 0x02 {
-        g.irq = false
-        g.irq_reported = false
-    } else if cmd == 0x03 {
-        g.display_off = (v & 1) != 0
-    } else if cmd == 0x04 {
-        g.dma_dir = v & 3
-    } else if cmd == 0x05 {
-        g.disp_x = (v & 0x3ff).to_i32()
-        g.disp_y = ((v >> 10) & 0x1ff).to_i32()
-    } else if cmd == 0x06 {
-        g.disp_x1 = v & 0xfff
-        g.disp_x2 = (v >> 12) & 0xfff
-    } else if cmd == 0x07 {
-        g.disp_y1 = v & 0x3ff
-        g.disp_y2 = (v >> 10) & 0x3ff
-    } else if cmd == 0x08 {
-        g.dispmode = v & 0xff
-    } else if cmd == 0x09 {
-        g.allow_tex_off = (v & 1) != 0
-    } else if cmd == 0x10 {
-        let idx = v & 0x0f
-        if idx == 2 {
-            g.read_latch = g.texwin & 0xfffff
-        } else if idx == 3 {
-            g.read_latch = ((g.draw_x1 & 0x3ff) | ((g.draw_y1 & 0x3ff) << 10)).to_u32()
-        } else if idx == 4 {
-            g.read_latch = ((g.draw_x2 & 0x3ff) | ((g.draw_y2 & 0x3ff) << 10)).to_u32()
-        } else if idx == 5 {
-            g.read_latch = ((g.off_x & 0x7ff) | ((g.off_y & 0x7ff) << 11)).to_u32()
-        } else if idx == 7 {
-            g.read_latch = 2
-        } else if idx == 8 {
-            g.read_latch = 0
+    match cmd {
+        0x00 => {
+            g.active = false
+            g.pl_active = false
+            g.xfer_active = false
+            g.read_left = 0
+            g.irq = false
+            g.irq_reported = false
+            g.dma_dir = 0
+            g.display_off = true
+            g.disp_x = 0
+            g.disp_y = 0
+            g.disp_x1 = 0x200
+            g.disp_x2 = 0xc00
+            g.disp_y1 = 0x10
+            g.disp_y2 = 0x100
+            g.dispmode = 0
+            g.texpage = 0
+            g.texwin = 0
+            g.draw_x1 = 0
+            g.draw_y1 = 0
+            g.draw_x2 = 0
+            g.draw_y2 = 0
+            g.off_x = 0
+            g.off_y = 0
+            g.mask_set = false
+            g.mask_check = false
+            g.clut_valid = 0
         }
+        0x01 => {
+            g.active = false
+            g.pl_active = false
+            // A transfer cut short is over too.
+            g.xfer_active = false
+            g.read_left = 0
+            g.clut_valid = 0
+        }
+        0x02 => {
+            g.irq = false
+            g.irq_reported = false
+        }
+        0x03 => { g.display_off = (v & 1) != 0 }
+        0x04 => { g.dma_dir = v & 3 }
+        0x05 => {
+            g.disp_x = (v & 0x3ff).to_i32()
+            g.disp_y = ((v >> 10) & 0x1ff).to_i32()
+        }
+        0x06 => {
+            g.disp_x1 = v & 0xfff
+            g.disp_x2 = (v >> 12) & 0xfff
+        }
+        0x07 => {
+            g.disp_y1 = v & 0x3ff
+            g.disp_y2 = (v >> 10) & 0x3ff
+        }
+        0x08 => { g.dispmode = v & 0xff }
+        0x09 => { g.allow_tex_off = (v & 1) != 0 }
+        0x10 => match v & 0x0f {
+            2 => { g.read_latch = g.texwin & 0xfffff }
+            3 => { g.read_latch = ((g.draw_x1 & 0x3ff) | ((g.draw_y1 & 0x3ff) << 10)).to_u32() }
+            4 => { g.read_latch = ((g.draw_x2 & 0x3ff) | ((g.draw_y2 & 0x3ff) << 10)).to_u32() }
+            5 => { g.read_latch = ((g.off_x & 0x7ff) | ((g.off_y & 0x7ff) << 11)).to_u32() }
+            7 => { g.read_latch = 2 }
+            8 => { g.read_latch = 0 }
+            _ => {}
+        }
+        _ => {}
     }
 }
 
@@ -1114,7 +1090,7 @@ pub fn gpu_frame(g: Gpu, mut out: [u32]) -> u32 {
     let n = wid * hei
     if out.len() < n { return 0 }
     if g.display_off {
-        for i in 0..n { out[i] = 0xff000000 }
+        std.slice.fill(mut out[0..n], 0xff000000u32)
         return w | (h << 16)
     }
     let is24 = (g.dispmode & 0x10) != 0
@@ -1123,9 +1099,17 @@ pub fn gpu_frame(g: Gpu, mut out: [u32]) -> u32 {
         let base = ((g.disp_y.to_u64() + row) & 511) * 1024
         let at0 = row * wid
         if !is24 {
-            for col in 0..wid {
-                let v = g.vram[base + ((dx + col) & 1023)].to_u32()
-                out[at0 + col] = 0xff000000 | ((v & 0x7c00) << 9) | ((v & 0x03e0) << 6) | ((v & 31) << 3)
+            if dx + wid <= 1024 {
+                let vbase = base + dx
+                for col in 0..wid {
+                    let v = g.vram[vbase + col].to_u32()
+                    out[at0 + col] = 0xff000000 | ((v & 0x7c00) << 9) | ((v & 0x03e0) << 6) | ((v & 31) << 3)
+                }
+            } else {
+                for col in 0..wid {
+                    let v = g.vram[base + ((dx + col) & 1023)].to_u32()
+                    out[at0 + col] = 0xff000000 | ((v & 0x7c00) << 9) | ((v & 0x03e0) << 6) | ((v & 31) << 3)
+                }
             }
         } else {
             let at: i64 = (base + dx).to_i64() * 2
