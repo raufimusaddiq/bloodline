@@ -51,11 +51,6 @@ pub fn tim_write16(mut t: Timers, addr: u32, v: u16) {
     }
 }
 
-pub fn tim_write32(mut t: Timers, addr: u32, v: u32) {
-    tim_write16(mut t, addr, (v & 0xFFFF).to_u16())
-    tim_write16(mut t, addr + 2, (v >> 16).to_u16())
-}
-
 @overflow(wrap)
 pub fn tim_tick(mut t: Timers, cycles: i32) -> u32 {
     if cycles <= 0 { return 0 }

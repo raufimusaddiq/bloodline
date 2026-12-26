@@ -66,6 +66,8 @@ test "page is revalidated, versioned files are kept, old versions are gone" {
         let again: http.Response = http.call(http.Method.Get, "/", "If-None-Match: ${tag}")
         assert again.status == 304
         assert server_test_body(again).len() == 0
+        let weak: http.Response = http.call(http.Method.Get, "/", "If-None-Match: W/${tag}")
+        assert weak.status == 304
 
         let core: http.Response = http.call(http.Method.Get, "/v/${version}/psx.wasm")
         assert core.status == 200

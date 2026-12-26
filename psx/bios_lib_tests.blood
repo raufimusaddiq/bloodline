@@ -507,7 +507,7 @@ test "bios lib krom system and setmem" {
         d.push(bios_r32(mut ours, 0x1F80_1060))
         d.push(bios_r32(mut ours, 0x60))
     }
-    // Retail only supports 2 and 8 MB (kernelbios.md); 4 and 16 are arcade-only.
+    // Retail only supports 2 and 8 MB; 4 and 16 are arcade-only.
     for mb in [4u32, 16u32, 1u32, 3u32, 0u32, 0xFFFF_FFFFu32] {
         bios_w32(mut ours, 0x1F80_1060, 0xB88)
         bios_w32(mut ours, 0x60, 2)
@@ -1067,7 +1067,7 @@ test "bios lib strtok doc" {
     let m = bios_test_ours()
     let src = 0x8002_0000u32
     let dl = 0x8002_0100u32
-    // Example from kernelbios.md: ",,TEXT,,,END" with "," -> "", "TEXT", "END"
+    // The documented example: ",,TEXT,,,END" with "," -> "", "TEXT", "END"
     bios_test_str(mut m, src, ",,TEXT,,,END")
     bios_test_str(mut m, dl, ",")
     let p0 = bios_test_call(mut m, 0, 0x23, [src, dl])

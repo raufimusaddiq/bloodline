@@ -347,3 +347,14 @@ test "the analog button switches the pads unless the game locked it" {
     sio_analog_press(mut s)
     assert sio_pad_type(s, 0) == 0x73
 }
+
+test "every sector of a fresh card's first block has a right checksum" {
+    let v = sio_blank_card()
+    for f in 0u64..64 {
+        let sum: u8 = 0
+        for j in 0u64..128 { sum = sum ^ v[f * 128 + j] }
+        assert sum == 0
+    }
+    assert v[0] == 'M' && v[1] == 'C' && v[127] == 0x0E
+    assert v[128] == 0xA0 && v[136] == 0xFF && v[255] == 0xA0
+}

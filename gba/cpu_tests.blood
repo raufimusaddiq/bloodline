@@ -79,12 +79,12 @@ test "double division and sqrt swi" {
 
 test "arm register shift by zero preserves carry" {
     let m = Machine.new()
-    // msr cpsr_f,#0x20000000 (encoded 0xE328F202? try known) not needed: set via mov+orr? use msr cpsr_f, FLAG_C
+    // Carry is set first; none of the shifts by a register holding zero may change it.
     // mov r0,#1; mov r1,#0; movs r0,r0,lsl r1; movs r0,r0,lsr r1; movs r0,r0,asr r1; movs r0,r0,ror r1; b .
     let ok = cpu_test_load(mut m, [
         0xE3A00001,
         0xE3A01000,
-        0xE328F202, // msr cpsr_f, #0x20000000 (placeholder checked below)
+        0xE328F202, // msr cpsr_f, #0x20000000
         0xE1B00110,
         0xE1B00130,
         0xE1B00150,

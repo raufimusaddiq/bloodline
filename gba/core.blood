@@ -95,7 +95,8 @@ pub fn Core.run_frame(mut c: Core) -> u32 {
     }
     sys_run_frame(mut c.m)
     c.frames += 1
-    if c.m.has_rtc && c.frames % 60 == 0 { c.m.cart.rtc_unix += 1 }
+    // A frame is 280896 steps of a 16777216 Hz clock, so a second is a little under 60 frames.
+    if c.m.has_rtc && c.frames * 280896 % 16777216 < 280896 { c.m.cart.rtc_unix += 1 }
     core_collect_audio(mut c)
     core_FRAME_DONE
 }

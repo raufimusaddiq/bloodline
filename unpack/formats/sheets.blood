@@ -222,6 +222,7 @@ pub fn mds_tracks(d: [u8]) -> Vec<MdsTrack> fails { Bad } {
         if step != 2048 && step != 2352 && step != 2448 { fail bad("This .mds has sectors of a size that is not supported.") }
         if interleaved != (step == 2448) { fail damaged() }
         if sectors * step > DISC_MAX * 2 || sectors == 0 || start > DISC_MAX * 2 || lba > 450_000 { fail damaged() }
+        if kind == 1 && step == 2048 { fail damaged() }
         let mode = if kind == 1 {
             "AUDIO"
         } else if kind == 2 {

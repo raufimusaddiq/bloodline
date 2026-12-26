@@ -355,3 +355,16 @@ test "cart rtc force reset and irq" {
     assert !cart_rtc_take_irq(mut c)
 }
 
+
+test "a lone F0 ends the flash chip's own name" {
+    let c = Cart.new()
+    cart_set_type(mut c, CART_SAVE_FLASH64)
+    cart_t_flash_cmd(mut c, 0x90)
+    assert cart_read8(c, 0x0E000000) == 0xBF
+    cart_write8(mut c, 0x0E000000, 0xF0)
+    assert cart_read8(c, 0x0E000000) == 0xFF
+    // As data it is written like any other byte.
+    cart_t_flash_cmd(mut c, 0xA0)
+    cart_write8(mut c, 0x0E000000, 0xF0)
+    assert cart_read8(c, 0x0E000000) == 0xF0
+}

@@ -78,6 +78,13 @@ priv fn read_sheet(u: Unpack, i: u64) -> str needs { Source } fails { Bad } {
 priv fn add_image(mut u: Unpack, i: u64, name: str) needs { Source } fails { Bad } {
     let size = u.inputs[i].size
     if extension(u.inputs[i].name) == "ecm" {
+        // A sheet may name one file many times, and its index is large.
+        for k in 0..u.ecm.len() {
+            if u.ecm[k].file == i.to_u32() {
+                u.files.push(VFile { name: name.clone(), size: u.ecm[k].size, body: Body.Ecm { which: k } })
+                return
+            }
+        }
         if u.ecm.len() >= 99 { fail damaged() }
         let e = Ecm.open(i.to_u32(), size)?
         u.files.push(VFile { name: name.clone(), size: e.size, body: Body.Ecm { which: u.ecm.len() } })
@@ -198,7 +205,7 @@ priv fn open_pbp(mut u: Unpack, main: u64) needs { Source } fails { Bad } {
     u.files.push(VFile { name: "disc.bin", size: p.sectors * SECTOR, body: Body.Pbp })
     u.cue = cue_text(u.files, p.tracks)
     u.kind = KIND_CUE
-    if p.discs > 1 { u.note = "This game has ${p.discs} discs. Opened disc 1. For another one, pause and choose Change disc." }
+    if p.discs > 1 { u.note = "This file holds ${p.discs} discs. Only the first can be played." }
     u.pbp.push(move p)
 }
 

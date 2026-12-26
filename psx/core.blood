@@ -9,7 +9,6 @@ pub const FRAME_NEED_VRAM: u32 = 3
 
 pub const BIOS_BYTES: u64 = 524_288
 pub const SECTOR_RUN: u32 = 16
-pub const SHELL_ENTRY: u32 = 0x3_0000
 
 pub struct Core {
     pub m: Machine
@@ -101,6 +100,10 @@ priv fn core_load_program(mut c: Core, data: [u8]) -> bool {
     let size = core_u32(data, 0x1C).to_u64()
     let at = core_u32(data, 0x18) & 0x1FFF_FFFF
     if size > data.len() - 0x800 || at.to_u64() + size > 0x20_0000 {
+        return core_refuse(mut c, "This PSX program is damaged.")
+    }
+    let blank = core_u32(data, 0x2C).to_u64()
+    if blank > 0 && (core_u32(data, 0x28) & 0x1FFF_FFFF).to_u64() + blank > 0x20_0000 {
         return core_refuse(mut c, "This PSX program is damaged.")
     }
     c.program = core_copy(data)

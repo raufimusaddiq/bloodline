@@ -34,6 +34,8 @@ pub struct State {
     /// Where BACK on the saves screen and OK on a message return to.
     pub saves_from: u32 = 1
     pub message_from: u32 = 1
+    /// What was chosen when the message came up.
+    pub message_focus: u64 = 0
     pub console: u32 = 1
     pub flags: u32 = 2
     pub focus: u64 = 0
@@ -120,8 +122,8 @@ pub fn show(mut s: State, screen: u32) {
         }
         return
     }
-    if screen == SAVES { s.saves_from = s.at }
-    if screen == MESSAGE { s.message_from = s.at }
+    if screen == SAVES && s.at != MESSAGE { s.saves_from = s.at }
+    if screen == MESSAGE { s.message_from = s.at; s.message_focus = s.focus }
     if screen == PS1 { s.console = 1 }
     if screen == GBA { s.console = 2 }
     let from = s.at
@@ -140,6 +142,7 @@ pub fn show(mut s: State, screen: u32) {
     if from == SAVES {
         for i in 0..s.plan.n { if s.items[i].action == A_SAVES { s.focus = i } }
     }
+    if from == MESSAGE && screen == s.message_from { s.focus = std.num.min(s.message_focus, std.num.max(s.plan.n, 1) - 1) }
     skip_disabled(mut s)
     if s.reduced() {
         s.flow1 = if chosen(s) == 1 { 1.0 } else { 0.0 }

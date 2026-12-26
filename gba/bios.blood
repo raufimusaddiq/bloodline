@@ -3,21 +3,6 @@ namespace gba
 pub const bios_ATAN: [i64; 16] = [8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1, 0, 0]
 
 @overflow(wrap)
-priv fn bios_rd8(m: Machine, addr: u32) -> u8 { bus_read8(m, addr) }
-
-@overflow(wrap)
-priv fn bios_rd16(m: Machine, addr: u32) -> u16 { bus_read16(m, addr) }
-
-@overflow(wrap)
-priv fn bios_rd32(m: Machine, addr: u32) -> u32 { bus_read32(m, addr) }
-
-priv fn bios_wr8(mut m: Machine, addr: u32, v: u8) { bus_write8(mut m, addr, v) }
-
-priv fn bios_wr16(mut m: Machine, addr: u32, v: u16) { bus_write16(mut m, addr, v) }
-
-priv fn bios_wr32(mut m: Machine, addr: u32, v: u32) { bus_write32(mut m, addr, v) }
-
-@overflow(wrap)
 priv fn bios_wr8_vram(mut m: Machine, addr: u32, v: u8) {
     let a: u32 = addr & 0xFFFFFFFE
     let old: u16 = bus_read16(m, a)

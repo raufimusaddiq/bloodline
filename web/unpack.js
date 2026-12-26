@@ -10,14 +10,14 @@ const KINDS = { 1: "cue", 2: "image", 3: "exe", 5: "extract" };
 self.makeUnpacker = async (code, inputs) => {
   let x = null;
   const view = (p, n) => new Uint8Array(x.memory.buffer, p, n);
-  let waiting = false;
+  let waiting = false, broke = "";
   const hostRead = (file, at, ptr, length) => {
     try {
       const data = inputs[file >>> 0].read(at, length >>> 0);
       if (data === null) { waiting = true; return 0; }
       view(ptr >>> 0, data.length).set(data);
       return data.length;
-    } catch (e) { return 0; }
+    } catch (e) { broke = "This file could not be read. Pick it again."; return 0; }
   };
   const { instance } = await WebAssembly.instantiate(code, { env: { host_read: hostRead } });
   x = instance.exports;
@@ -30,7 +30,7 @@ self.makeUnpacker = async (code, inputs) => {
   };
   const buf = alloc(BUF);
   const text = n => new TextDecoder().decode(view(buf, n >>> 0).slice());
-  const lastError = () => text(x.unpack_text(h, 0, buf, BUF)) || "This file could not be opened.";
+  const lastError = () => broke || text(x.unpack_text(h, 0, buf, BUF)) || "This file could not be opened.";
   const give = (data, call) => {
     const n = data.length, p = alloc(Math.max(1, n));
     try { view(p, n).set(data); return call(p, n); }
