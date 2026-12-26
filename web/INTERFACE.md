@@ -212,6 +212,21 @@ picked file or of one copied out of an archive. The exports are in `unpack/wasm/
   only when that is cheap (any zip, or the first 8 MB of a `.7z` folder), and otherwise picks the
   likely disc files and checks them in `settle`, so a solid folder is normally decoded once.
 - `card(bytes)` returns the 128 KB PSX card inside an emulator's save file, or null.
+- `piece(i)` returns a view of the next bytes of member `i`, valid until the next call into Wasm.
+  Keep calling until it returns null: the last call checks the stream and checksum. `extract(i, sink)`
+  does this for a whole member.
+
+On first boot, a large plain image, with or without a cue, can start after the first part.
+A second worker runs the same `worker.js` with `{t:"copy", files, scratch, round}`. It writes the cue
+first, then closes each part of about 8 MiB in OPFS before sending its File in `{t:"part", i, blob}`.
+The emulator worker joins the parts as Blobs. A read beyond the available bytes returns null;
+the core stays at code 1 and the next tick retries the read. The page shows `wait` progress until
+the read succeeds. `complete` ends the copy. A late `failed` flushes saves and stops the game
+with the error. Leaving stops both workers.
+
+Without nested workers, for a late cue in a solid archive, or when another format needs random
+access during opening, the emulator worker unpacks the files in full. Change disc also checks
+the replacement in full before it lets go of the old disc.
 
 The worker messages for opening and changing games, besides `boot` (the rest are at the end of `worker.js`): `{t:"probe", console, files}` answers `probed` (and, for GBA, the
 file from the archive) and `{t:"card", data}` answers `card`; either may answer `failed`. A running

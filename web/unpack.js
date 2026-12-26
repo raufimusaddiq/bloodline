@@ -6,13 +6,15 @@ const BUF = 1 << 20;
 const CONSOLE = { psx: 1, gba: 2 };
 const KINDS = { 1: "cue", 2: "image", 3: "exe", 5: "extract" };
 
-// inputs: [{ name, size, read(at, length) -> Uint8Array }]
+// inputs: [{ name, size, read(at, length) -> Uint8Array (null while the disc is filling) }]
 self.makeUnpacker = async (code, inputs) => {
   let x = null;
   const view = (p, n) => new Uint8Array(x.memory.buffer, p, n);
+  let waiting = false;
   const hostRead = (file, at, ptr, length) => {
     try {
       const data = inputs[file >>> 0].read(at, length >>> 0);
+      if (data === null) { waiting = true; return 0; }
       view(ptr >>> 0, data.length).set(data);
       return data.length;
     } catch (e) { return 0; }
@@ -40,11 +42,13 @@ self.makeUnpacker = async (code, inputs) => {
   inputs = [...inputs];
   inputs.forEach(add);
 
-  function read(i, at, length, name) {
+  function read(i, at, length) {
     const out = new Uint8Array(length);
     let got = 0;
+    waiting = false;
     while (got < length) {
       const n = x.unpack_read(h, i, at + got, buf, Math.min(BUF, length - got)) >>> 0;
+      if (waiting) return null;
       if (n === 0xffffffff) throw new Error(lastError());
       if (!n) break;
       out.set(view(buf, n), got);
@@ -58,7 +62,7 @@ self.makeUnpacker = async (code, inputs) => {
     const files = [];
     for (let i = 0, n = x.unpack_count(h) >>> 0; i < n; i++) {
       const name = text(x.unpack_name(h, i, buf, BUF)), size = x.unpack_size(h, i);
-      files.push({ name, size, read: (at, length) => read(i, at, Math.max(0, Math.min(length, size - at)), name) });
+      files.push({ name, size, read: (at, length) => read(i, at, Math.max(0, Math.min(length, size - at))) });
     }
     return { kind, files, cue: text(x.unpack_text(h, 1, buf, BUF)), note: text(x.unpack_text(h, 2, buf, BUF)) };
   }
@@ -74,15 +78,19 @@ self.makeUnpacker = async (code, inputs) => {
       if (!x.unpack_settle(h)) throw new Error(lastError());
       return found();
     },
-    // Takes member i out of an archive, handing each piece to sink(bytes, offset). Returns its size.
+    // Each view lasts until the next call into Wasm.
+    piece(i) {
+      const n = x.unpack_extract(h, i, buf, BUF) >>> 0;
+      if (n === 0xffffffff) throw new Error(lastError());
+      return n ? view(buf, n) : null;
+    },
     extract(i, sink) {
       let at = 0;
       for (;;) {
-        const n = x.unpack_extract(h, i, buf, BUF) >>> 0;
-        if (n === 0xffffffff) throw new Error(lastError());
-        if (!n) return at;
-        sink(view(buf, n), at);
-        at += n;
+        const piece = this.piece(i);
+        if (!piece) return at;
+        sink(piece, at);
+        at += piece.length;
       }
     },
     // The 128 KB card inside an emulator's save file, or null.

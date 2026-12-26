@@ -706,6 +706,8 @@ function fromWorker(s, m) {
     resume();
   } else if (m.t === "imported") {
     if (s.imported) s.imported(m);
+  } else if (m.t === "wait") {
+    if (s.ready) { $("loading").hidden = !m.text; $("loading").textContent = m.text; }
   } else if (m.t === "progress") {
     s.progressed = true;
     $("loading").textContent = m.text;

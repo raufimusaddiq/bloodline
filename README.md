@@ -38,7 +38,9 @@ Every console gets its own altar. What each accepts so far:
 | **GBA saves** | `.sav` of 512 bytes, or 8, 32, 64 or 128 KB |
 
 For PSX, `.chd` (version 5) is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
-is first unpacked into the browser's own storage, and removed when the game stops or at the next start.
+is unpacked into the browser's own storage. Many games start while the rest of the disc unpacks.
+If the game needs a part that isn't ready, it waits and shows progress. The browser removes the
+unpacked files when the game stops or at the next start.
 
 An `.m3u` is picked together with the discs it lists. A game on several discs starts with the first. When it asks for the next one, pause and choose Change disc.
 

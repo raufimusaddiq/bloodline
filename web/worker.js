@@ -73,7 +73,7 @@ const mega = n => Math.ceil(n / 1048576) + " MB";
 
 // Takes a disc out of an archive into the browser's own storage, a piece at a time.
 let round = 0;             // discs unpacked for this game; the one playing keeps its files until the next is in
-async function takeOut(u, list, scratch, first = 0) {
+async function takeOut(u, list, scratch, first = 0, stream = false) {
   if (!navigator.storage || !navigator.storage.getDirectory || !scratch) throw new Error(NO_STORAGE);
   const total = list.reduce((n, f) => n + f.size, 0);
   const full = "There is not enough free space to unpack this disc (" + mega(total) + "). Free some space, or unpack it first.";
@@ -84,39 +84,112 @@ async function takeOut(u, list, scratch, first = 0) {
   if (room && room.quota && room.quota - room.usage < total) throw new Error(full);
   const out = [];
   let done = 0, told = 0;
-  for (let i = 0; i < list.length; i++) {
-    let file, access;
-    try {
-      // The names inside an archive are not to be trusted as file names.
-      file = await dir.getFileHandle("f" + round + "-" + (first + i), { create: true });
-      access = await file.createSyncAccessHandle();
-    } catch (e) { throw new Error(e.name === "QuotaExceededError" ? full : NO_STORAGE); }
-    try {
-      access.truncate(0);
-      u.extract(i, (piece, at) => {
-        let wrote = 0;
-        try { wrote = access.write(piece, { at }); } catch (e) {}
-        if (wrote !== piece.length) throw new Error(full);
-        done += piece.length;
-        const now = performance.now();
-        if (now - told > 200) { told = now; postMessage({ t: "progress", text: "Unpacking " + Math.floor(done * 100 / (total || 1)) + "%" }); }
-      });
-      access.flush();
-    } finally { access.close(); }
-    out.push(disk(await file.getFile(), list[i].name));
+  // In the background, send closed files. A snapshot of a file still being written can go stale.
+  const order = list.map((_, i) => i);
+  const cue = list.findIndex(f => /\.cue$/i.test(f.name));
+  if (stream && cue > 0) order.unshift(...order.splice(cue, 1));
+  for (const i of order) {
+    let start = 0;
+    do {
+      let file, access;
+      try {
+        // The names inside an archive are not to be trusted as file names.
+        const name = "f" + round + "-" + (first + i) + (stream ? "-" + start : "");
+        file = await dir.getFileHandle(name, { create: true });
+        access = await file.createSyncAccessHandle();
+      } catch (e) { throw new Error(e.name === "QuotaExceededError" ? full : NO_STORAGE); }
+      let at = 0;
+      try {
+        access.truncate(0);
+        for (;;) {
+          const piece = u.piece(i);
+          if (!piece) {
+            if (start + at !== list[i].size) throw new Error("This file is damaged.");
+            break;
+          }
+          let wrote = 0;
+          try { wrote = access.write(piece, { at }); } catch (e) {}
+          if (wrote !== piece.length) throw new Error(full);
+          done += wrote;
+          at += wrote;
+          const now = performance.now();
+          if (now - told > 200) { told = now; postMessage({ t: "progress", text: "Unpacking " + Math.floor(done * 100 / (total || 1)) + "%" }); }
+          // Always take the final step: that is where a bad checksum can be reported.
+          if (stream && at >= 8 * 1048576 && start + at < list[i].size) break;
+        }
+        try { access.flush(); } catch (e) { throw new Error(full); }
+      } finally { access.close(); }
+      const blob = await file.getFile();
+      if (stream) postMessage({ t: "part", i, blob });
+      else out.push(disk(blob, list[i].name));
+      start += at;
+    } while (start < list[i].size);
   }
   return out;
 }
 
+// The cue and the sizes suffice for a plain disc. Other formats can ask for any byte at open.
+let copying = null;
+function streamDisc(m, list) {
+  if (!self.Worker || m.files.length !== 1 || !list.some(f => f.size >= 16 * 1048576 && /\.(bin|img|iso)$/i.test(f.name))) return null;
+  if (!list.every(f => /\.(bin|img|iso|cue)$/i.test(f.name))) return null;
+  if (list.filter(f => /\.cue$/i.test(f.name)).length > 1) return null;
+  // A cue late in a solid folder has to wait for the rest of it anyway.
+  if (/\.7z$/i.test(m.files[0].name) && list.some((f, i) => i && /\.cue$/i.test(f.name))) return null;
+  let w;
+  try { w = new Worker("worker.js"); } catch (e) { return null; }
+  copying = w;
+  return new Promise((resolve, reject) => {
+    const out = list.map(({ name, size }) => ({
+      name, size, data: new Blob(),
+      read(at, n) { return at + n <= this.data.size ? readAll(this.data.slice(at, at + n)) : null; },
+    }));
+    let started = false;
+    const finish = err => {
+      w.terminate();
+      if (copying !== w) return;
+      copying = null;
+      if (err) {
+        if (started) { saves(performance.now(), true); fail(err); }
+        else reject(err);
+      }
+    };
+    w.onerror = w.onmessageerror = e => {
+      e.preventDefault();
+      if (!started) { finish(); resolve(null); }
+      else finish(new Error("Could not finish unpacking this disc."));
+    };
+    w.onmessage = ({ data: msg }) => {
+      if (copying !== w) return;
+      if (msg.t === "failed") return finish(new Error(msg.msg));
+      if (msg.t === "progress") {
+        progress = msg.text;
+        if (!started) postMessage(msg);
+        else if (waiting && !paused) postMessage({ t: "wait", text: progress });
+      } else if (msg.t === "part") {
+        const f = out[msg.i];
+        f.data = new Blob([f.data, msg.blob]);
+        if (!started && !/\.cue$/i.test(f.name)) { started = true; resolve(out); }
+      } else if (msg.t === "complete") {
+        if (!started || out.some(f => f.data.size !== f.size)) finish(new Error("This file is damaged."));
+        else finish();
+      }
+    };
+    try { w.postMessage({ t: "copy", files: m.files, scratch: m.scratch, round }); }
+    catch (e) { finish(); resolve(null); }
+  });
+}
+
 // Returns what the core should be fed: { kind, cue, files }, with any .sbi that was in an archive.
-async function unpackDisc(picked, scratch) {
-  const u = await unpacker(picked);
+async function unpackDisc(m, swap) {
+  const u = await unpacker(m.files.map(f => disk(f)));
   let disc = u.open("psx");
   const note = disc.note;
   let taken = [];
   // One round, unless a sheet inside turns out to name something else in the archive.
   while (disc.kind === "extract") {
-    const got = await takeOut(u, disc.files, scratch, taken.length);
+    const early = !swap && !taken.length && await streamDisc(m, disc.files);
+    const got = early || await takeOut(u, disc.files, m.scratch, taken.length);
     taken = taken.concat(got);
     disc = u.settle(got);
   }
@@ -155,7 +228,7 @@ async function insert(m, swap) {
   let sbi = m.sbi ? disk(m.sbi) : null;
   if (media === "pack") {
     round++;
-    const got = await unpackDisc(m.files.map(f => disk(f)), m.scratch);
+    const got = await unpackDisc(m, swap);
     next = got.files;
     media = got.kind;
     sbi = sbi || got.sbi;
@@ -184,7 +257,17 @@ async function insert(m, swap) {
 async function dropRound(scratch, old) {
   try {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(scratch);
-    for await (const name of dir.keys()) if (name.startsWith("f" + old + "-")) await dir.removeEntry(name);
+    // A just-terminated worker can still have the last part open.
+    for (let tries = 0; tries < 5; tries++) {
+      let busy = false;
+      for await (const name of dir.keys()) {
+        if (name.startsWith("f" + old + "-")) {
+          try { await dir.removeEntry(name); } catch (e) { busy = true; }
+        }
+      }
+      if (!busy) break;
+      await new Promise(done => setTimeout(done, 100));
+    }
   } catch (e) {}
 }
 async function swapDisc(m) {
@@ -194,7 +277,10 @@ async function swapDisc(m) {
     if (e instanceof WebAssembly.RuntimeError) throw e;
     ok = false; note = e.message || String(e);
   }
-  if (m.scratch && round !== before) await dropRound(m.scratch, ok ? before : round);
+  if (ok && copying) { copying.terminate(); copying = null; }
+  if (ok) waiting = false;
+  if (m.scratch && (ok || round !== before)) await dropRound(m.scratch, ok ? before : round);
+  if (!ok) round = before;
   postMessage({ t: "swapped", ok, msg: note });
 }
 
@@ -226,6 +312,7 @@ async function boot(m) {
   postMessage({ t: "ready", note: notes.filter(Boolean).join(" ") });
 }
 
+let waiting = false, progress = "Unpacking";
 function supplyDisc() {
   const lba = x.core_disc_wanted(h);
   if (lba < 0 || !x.core_disc_place(h, lba, smallPtr, 3)) throw new Error("The disc read failed. " + lastError());
@@ -233,8 +320,16 @@ function supplyDisc() {
   const f = files[file];
   if (!f) throw new Error("The game asked for a disc file that was not opened.");
   const data = f.read(offset, length);
+  if (!data) {
+    if (!copying) throw new Error("This file is damaged.");
+    if (!waiting) postMessage({ t: "wait", text: progress });
+    waiting = true;
+    return false;
+  }
+  if (waiting) { waiting = false; postMessage({ t: "wait", text: "" }); }
   if (!give(data, (p, n) => x.core_disc_supply(h, lba, p, n))) throw new Error(lastError() || "The disc file is shorter than the .cue says.");
   stats.sectors++;
+  return true;
 }
 
 function runOne() {
@@ -257,7 +352,7 @@ function runOne() {
     // The game reads back what the GPU drew.
     if (code === 3 && gl) { if (!gl.read()) sharpen(1, true); continue; }
     if (code !== 1) throw new Error(lastError() || "The game stopped.");
-    supplyDisc();
+    if (!supplyDisc()) return false;
   }
   return false;
 }
@@ -459,9 +554,16 @@ const handle = {
 onmessage = async e => {
   const m = e.data;
   if (dead) { if (m.t === "flush") postMessage({ t: "flushed", id: m.id }); return; }
-  if (m.t === "probe" || m.t === "card") {
-    try { await (m.t === "probe" ? probe(m) : card(m)); }
-    catch (err) { postMessage({ t: "failed", msg: err instanceof WebAssembly.RuntimeError ? "This file is damaged." : err.message || String(err) }); }
+  if (m.t === "probe" || m.t === "card" || m.t === "copy") {
+    try {
+      if (m.t !== "copy") return await (m.t === "probe" ? probe(m) : card(m));
+      round = m.round;
+      const u = await unpacker(m.files.map(f => disk(f)));
+      await takeOut(u, u.open("psx").files, m.scratch, 0, true);
+      postMessage({ t: "complete" });
+    } catch (err) {
+      postMessage({ t: "failed", msg: err instanceof WebAssembly.RuntimeError ? "This file is damaged." : err.message || String(err) });
+    }
     return;
   }
   try {
