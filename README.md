@@ -5,8 +5,8 @@
 <h1 align="center"><img src=".github/pad.svg" alt="" width="114"><br>Bloodline</h1>
 
 <p align="center">
-  <b>PSX and Game Boy Advance, resurrected in your browser.</b><br>
-  Two emulators, a menu, a file unpacker and a web server, all written in <a href="https://blood-lang.org">Blood</a>.
+  <b>Old consoles, resurrected in your browser.</b><br>
+  The PSX and Game Boy Advance have risen. More will follow. All written in <a href="https://blood-lang.org">Blood</a>.
 </p>
 
 <p align="center"><a href="https://games.musaddiqr.com"><b>Enter the crypt → games.musaddiqr.com</b></a></p>
@@ -14,7 +14,7 @@
 ---
 
 Lay your own game file on the altar and play. **It never leaves your device:** the server only sends
-the page, and your phone or computer does all the work. No games and no Sony or Nintendo BIOS files
+the page, and your phone or computer does all the work. No games and no console makers' BIOS files
 are included or linked.
 
 - **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
@@ -24,7 +24,7 @@ are included or linked.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Blood types
 
-What each altar accepts:
+Every console gets its own altar. What each accepts so far:
 
 | Console | Files |
 | --- | --- |
@@ -50,7 +50,7 @@ A game on several discs starts with the first. When it asks for the next one, pa
 | [`menu/`](menu) | Draws the altars, the signs, the blood and the share pictures |
 | [`server/`](server) | The small web server |
 | [`standin/`](standin) | A fake console for testing the page without an emulator |
-| [`web/`](web) | The thin skin of HTML, CSS and JavaScript. [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
+| [`web/`](web) | The thin skin of HTML, CSS and JavaScript. [`INTERFACE.md`](web/INTERFACE.md) is the pact every console follows, the next ones too |
 
 The emulators, unpacker and menu are built to WebAssembly. The server is a native program.
 
@@ -94,7 +94,7 @@ on; tap one twice and hold it for L3 or R3.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Open wounds
 
-Both consoles run free homebrew at full speed, but this is young blood:
+The PSX and GBA run free homebrew at full speed, but this is young blood:
 
 - **Only a handful of commercial games have been tried,** and only their opening parts. Others may not start, or may show glitches.
 - **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists every hardware test, passed and failed.
@@ -106,5 +106,9 @@ Both consoles run free homebrew at full speed, but this is young blood:
 - **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
 - **Shinonome**, a public domain font by Yasuyuki Furukawa after a design by Toshihiro Takada, kept by /efont/, gives the PSX BIOS its Japanese characters.
 - **[Blood](https://blood-lang.org)** runs through all of it.
+
+## <img src=".github/pad.svg" alt="" height="16"> Blood oath
+
+Bloodline is free under the [MIT licence](LICENSE). The donors above keep their own terms.
 
 PlayStation and Game Boy Advance are trademarks of Sony and Nintendo. This project has no connection to either.
