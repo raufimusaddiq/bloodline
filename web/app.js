@@ -609,6 +609,7 @@ async function play() {
   $("loading").textContent = "Loading";
   if (game.media === "pack") claimScratch(s);
   buildPads();
+  showSticks();
   const screen = $("screen");
   screen.width = kind === "gba" ? 240 : 320; screen.height = kind === "gba" ? 160 : 240;
   s.ctx = screen.getContext("2d", { alpha: false });
@@ -661,6 +662,7 @@ function fromWorker(s, m) {
     if (done) { s.flushes.delete(m.id); done(); }
   } else if (m.t === "pads") {
     s.analog = m.analog;
+    showSticks();
     s.rumble = m.rumble;
     if (s.paused) sync();
     shake(performance.now(), true);
@@ -780,7 +782,7 @@ function toggleFull() {
 
 /* ---------- controls ---------- */
 const held = new Set();             // key codes
-const pointers = new Map();         // pointerId -> { dpad, names }
+const pointers = new Map();         // pointerId -> { dpad, stick, names, at: where the stick leans }
 let tapped = 0;                     // pressed since the last tick
 const padTaps = [0, 0], padMasks = [0, 0];  // the same for controllers, and what they held last
 
@@ -799,9 +801,33 @@ function paint() {
   const down = new Set();
   for (const p of pointers.values()) for (const n of p.names) down.add(n);
   for (const el of all("#pads [data-btn]")) el.classList.toggle("on", down.has(el.dataset.btn));
+  for (const el of all("#pads .stick")) {
+    const p = [...pointers.values()].find(p => p.stick === el), r = el.clientWidth * 0.24;
+    el.classList.toggle("held", !!p);
+    el.classList.toggle("deep", !!p && p.names.length > 0);
+    el.firstChild.style.transform = p ? `translate(${p.at[0] * r}px,${p.at[1] * r}px)` : "";
+  }
 }
 function clearInput() {
   held.clear(); pointers.clear(); tapped = 0; padTaps.fill(0); paint();
+}
+
+/* The sticks on the screen, there once the game or the player has switched them on. */
+const lastStick = { l: 0, r: 0 };   // when each was last let go; a quick second press is L3 or R3
+function showSticks() {
+  const on = !!session && session.kind === "psx" && session.analog[0];
+  if (root.classList.contains("sticks") === on) return;
+  root.classList.toggle("sticks", on);
+  if (!on) for (const [id, p] of pointers) if (p.stick) pointers.delete(id);
+  paint(); layout();
+}
+function stickAt(el, x, y) {
+  const r = el.getBoundingClientRect(), reach = r.width * 0.36;
+  let dx = (x - r.left - r.width / 2) / reach, dy = (y - r.top - r.height / 2) / reach;
+  const far = Math.hypot(dx, dy);
+  if (far < 0.12) return [0, 0];
+  if (far > 1) { dx /= far; dy /= far; }
+  return [dx, dy];
 }
 
 function buildPads() {
@@ -829,6 +855,7 @@ function buttonsAt(x, y) {
 function track(e) {
   const p = pointers.get(e.pointerId);
   if (!p) return;
+  if (p.stick) { p.at = stickAt(p.stick, e.clientX, e.clientY); paint(); return; }
   const before = bitsOf(p.names);
   p.names = p.dpad ? dpadNames(p.dpad.getBoundingClientRect(), e.clientX, e.clientY) : buttonsAt(e.clientX, e.clientY);
   tapped |= bitsOf(p.names) & ~before;
@@ -839,14 +866,21 @@ $("pads").addEventListener("pointerdown", e => {
   if (!session) return;
   e.preventDefault();
   unlockAudio();
-  const dpad = e.target.closest(".dpad");
-  pointers.set(e.pointerId, { dpad, names: [] });
+  const dpad = e.target.closest(".dpad"), stick = e.target.closest(".stick");
+  const names = stick && e.timeStamp - lastStick[stick.dataset.stick] < 250 ? [stick.dataset.stick + "3"] : [];
+  tapped |= bitsOf(names);
+  pointers.set(e.pointerId, { dpad, stick, names, at: [0, 0] });
   if (e.target.releasePointerCapture && e.target.hasPointerCapture(e.pointerId)) e.target.releasePointerCapture(e.pointerId);
   track(e);
 });
 window.addEventListener("pointermove", track);
 for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, e => {
-  if (pointers.delete(e.pointerId)) paint();
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  // Only a short tap in the middle starts a double tap, so steering never presses L3.
+  if (p.stick) lastStick[p.stick.dataset.stick] = !p.names.length && !p.at[0] && !p.at[1] ? e.timeStamp : 0;
+  pointers.delete(e.pointerId);
+  paint();
 });
 for (const type of ["touchstart", "touchmove", "touchend", "gesturestart", "dblclick"]) {
   $("play").addEventListener(type, e => {
@@ -912,25 +946,29 @@ function holdBack() {
   for (const g of padList()) seen(g).block = pressed(g);
 }
 
+const stickByte = v => Math.max(0, Math.min(255, Math.round(128 + v * 127)));
 // What the game sees.
 function gamepads() {
   const out = { masks: [0, 0], lean: [0, 0], sticks: [[128, 128, 128, 128], [128, 128, 128, 128]] };
   const c = CONSOLES[session.kind];
   padList().forEach((g, i) => {
-    const byte = v => Math.max(0, Math.min(255, Math.round(128 + v * 127)));
     const down = pressed(g), block = seen(g).block;
     for (const n of block) if (!down.has(n)) block.delete(n);
     const names = [];
     for (const n of down) if (c.pad[n] && !block.has(n)) names.push(c.pad[n]);
     // Until the game reads the sticks, the left one works as the arrows.
     out.lean[i] = bitsOf(stickNames(g));
-    if (session.kind === "psx") out.sticks[i] = [2, 3, 0, 1].map(n => byte(axisOf(g, n)));
+    if (session.kind === "psx") out.sticks[i] = [2, 3, 0, 1].map(n => stickByte(axisOf(g, n)));
     out.masks[i] = bitsOf(names);
   });
+  for (const p of pointers.values()) if (p.stick) {
+    const n = p.stick.dataset.stick === "l" ? 2 : 0;
+    p.at.forEach((v, k) => { out.sticks[0][n + k] = stickByte(v); });
+  }
   return out;
 }
 
-const withSticks = () => !!session && session.kind === "psx" && padList().some(g => g.axes.length >= 4);
+const withSticks = () => !!session && session.kind === "psx" && (root.classList.contains("touch") || padList().some(g => g.axes.length >= 4));
 // Controllers shake for a moment at a time, so a long shake is asked for again and again.
 function shake(now, fresh) {
   const s = session;
@@ -1171,7 +1209,7 @@ function placeCredit() {
   if (document.body.dataset.screen !== "play") return;
   const c = credit.getBoundingClientRect();
   // With the menu over the game, only the menu's own items matter.
-  const over = $("mui").hidden ? "#screen, #pads [data-btn], #pads .dpad, #bar button" : "#mui-items button";
+  const over = $("mui").hidden ? "#screen, #pads [data-btn], #pads .dpad, #pads .stick, #bar button" : "#mui-items button";
   const covered = all(over).some(el => {
     const r = el.getBoundingClientRect();
     return r.width && c.left < r.right && c.right > r.left && c.top < r.bottom && c.bottom > r.top;

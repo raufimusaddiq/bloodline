@@ -152,6 +152,16 @@ body[data-screen=play] #credit{position:fixed;left:50%;bottom:calc(2px + env(saf
 .ab .a{right:2px;top:26px}.ab .b{left:2px;top:68px}
 .sh{display:flex;gap:10px}
 
+/* sticks share the bottom row with Select and Start */
+.stick{display:none;position:relative;flex:none;width:var(--stick);height:var(--stick);touch-action:none}
+.stick i{position:absolute;left:24%;top:24%;width:52%;height:52%;background-size:100% 100%}
+.stick.held i{background-color:var(--accent);border-radius:50%}
+.stick.deep{background-color:var(--accent);border-radius:50%}
+.stick.deep i{background-color:var(--bg)}
+html.sticks .stick{display:block}
+html.sticks .sys{--stick:clamp(84px,27vw,112px);display:flex;align-items:center;justify-content:space-between;justify-self:stretch;margin:0}
+html.sticks .sys .pill{width:clamp(56px,19vw,78px);font-size:14px;letter-spacing:.02em}
+
 html.touch #pads{display:grid;gap:12px 8px;padding:6px 10px 8px;flex:none;grid-template:"shl shr" auto "move act" auto "sysl sysr" auto / 1fr 1fr;align-items:center;width:100%;max-width:640px;margin:0 auto}
 .sh.l{grid-area:shl;justify-self:start}.sh.r{grid-area:shr;justify-self:end}
 .move{grid-area:move;justify-self:start}.act{grid-area:act;justify-self:end}
@@ -166,6 +176,11 @@ html.touch #bar .btn{pointer-events:auto;padding:0 3px;letter-spacing:.01em;font
 html.touch #bar .btn::after{left:3px;right:3px}
 html.touch #bar{gap:8px}
 html.touch #stage{margin:0 var(--side)}
+/* a third row has to fit in the height of a phone */
+html.touch.sticks #pads{padding:50px 4px 4px;gap:4px 0}
+html.touch.sticks .sys{--stick:clamp(76px,24vh,104px);justify-self:stretch;justify-content:center;gap:8px}
+html.touch.sticks .sys .pill{width:62px;font-size:13px;letter-spacing:0}
+html.touch.sticks .move,html.touch.sticks .act{zoom:.8}
 }
 /* a sideways phone with a controller: the whole height for the picture; Sound and Full screen are in Menu */
 @media (orientation:landscape) and (max-height:500px){
@@ -174,4 +189,5 @@ html:not(.touch) #bar .btn:not(#pause),html:not(.touch) #bar .grow{display:none}
 html:not(.touch) #stage{margin:0 56px}
 }
 @media (orientation:portrait) and (max-width:360px){.dpad{width:144px;height:144px;grid-template:repeat(3,48px)/repeat(3,48px)}.sq{width:58px}}
+@media (orientation:portrait) and (max-width:340px){html.touch #pads{zoom:.9}html.sticks .sys .pill{font-size:12px;letter-spacing:0}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

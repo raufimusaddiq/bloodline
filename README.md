@@ -17,7 +17,7 @@ Lay your own game file on the altar and play. **It never leaves your device:** t
 the page, and your phone or computer does all the work. No games and no Sony or Nintendo BIOS files
 are included or linked.
 
-- **Phone, keyboard or controller.** Touch buttons, keys you can change, and gamepads with sticks and rumble that work the menus too.
+- **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
 - **Two can play.** A second controller is player 2 on PSX.
 - **Saves stay with you.** They are kept in the browser. Export them, or bring PSX memory cards and GBA saves from other emulators.
 - **Share the kill.** A story or post picture with your paused game hung in the hall.
@@ -89,7 +89,8 @@ change that to your own.
 P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
 
 PSX games that know the sticks turn them on by themselves. For the others, the left stick works as the
-arrows, and Analog in the pause menu switches the sticks on.
+arrows, and Analog in the pause menu switches the sticks on. On a touch screen both sticks appear once they are
+on; tap one twice and hold it for L3 or R3.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Open wounds
 
@@ -97,7 +98,6 @@ Both consoles run free homebrew at full speed, but this is young blood:
 
 - **Only a handful of commercial games have been tried,** and only their opening parts. Others may not start, or may show glitches.
 - **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists every hardware test, passed and failed.
-- **No sticks on the touch screen.** Games that need them want a controller.
 - **GBA has no link cable.**
 
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
