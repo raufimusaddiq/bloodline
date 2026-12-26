@@ -899,6 +899,38 @@ test "bios files cd subdirectory" {
     assert files_ft_call(mut m, 1, 0x54, [], image.view_of()) == 2
 }
 
+test "bios open yields before asking for the first disc sector" {
+    let m = bios_test_ours()
+    let image = files_ft_make_iso(b"", b"", b"")
+    cd_insert(mut m.cd, disc_from_size(image.len(), image))
+    let sp: u32 = 0x801F_0000
+    m.cpu.r[29] = sp
+    bios_put_text(mut m, 0x8002_0000, b"cdrom:SYSTEM.CNF;1")
+    bios_w32(mut m, sp + 0x40, 0x8002_0000)
+    bios_w32(mut m, sp + 0x44, 1)
+    assert files_trap(mut m, 0x500) is .Again
+    assert m.bios_want < 0
+    assert files_trap(mut m, 0x500) is .Again
+    assert m.bios_want == 166
+}
+
+test "bios file calls yield before completing a write" {
+    let m = bios_test_ours()
+    // The driver saved write(1, buf, 1) in its stack frame.
+    let sp: u32 = 0x801F_0000
+    m.cpu.r[29] = sp
+    m.cpu.r[17] = 0
+    bios_w32(mut m, sp + 0x40, 1)
+    bios_w32(mut m, sp + 0x44, 0x8002_0000)
+    bios_w32(mut m, sp + 0x48, 1)
+    bios_w8(mut m, 0x8002_0000, 'x')
+    let before = m.tty.len()
+    assert files_trap(mut m, 0x502) is .Again
+    assert m.tty.len() == before + 1
+    assert files_trap(mut m, 0x502) is .Done
+    assert m.tty.len() == before + 1
+}
+
 test "bios files cd init and misc" {
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
     let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)

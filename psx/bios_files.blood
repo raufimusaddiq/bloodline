@@ -1175,7 +1175,7 @@ priv fn files_open_run(mut m: Machine, state: u32) -> BiosStep {
         }
         if kind == 2 {
             files_st_set(mut m, state, 2, 1)
-            phase = 1
+            return .Again
         } else if kind == 3 {
             let pbuf = files_read_cstr_stack(mut m, path)
             let r = card_open(mut m, fcb, pbuf, mode)
@@ -1194,7 +1194,7 @@ priv fn files_open_run(mut m: Machine, state: u32) -> BiosStep {
         } else {
             // custom device
             let op = bios_r32(mut m, dcb + 0x14)
-            files_st_set(mut m, state, 2, 21)
+            files_st_set(mut m, state, 2, 20)
             m.cpu.r[6] = mode
             bios_call(mut m, op, fcb, filename)
             return .Other
@@ -1233,6 +1233,10 @@ priv fn files_open_run(mut m: Machine, state: u32) -> BiosStep {
         }
         files_st_set(mut m, state, 0, 0)
         return .Done
+    }
+    if phase == 20 {
+        files_st_set(mut m, state, 2, 21)
+        return .Again
     }
     if phase == 21 {
         let fcb = files_st_get(mut m, state, 3)
@@ -1329,7 +1333,6 @@ priv fn files_rw_run(mut m: Machine, state: u32, is_write: bool) -> BiosStep {
                     files_st_get(mut m, files_S_CDREAD, 1)
                 }
                 files_st_set(mut m, state, 6, ret)
-                phase = 9
             } else if kind == 3 {
                 let ret = if is_write {
                     card_write(mut m, fcb, buf, size)
@@ -1337,7 +1340,6 @@ priv fn files_rw_run(mut m: Machine, state: u32, is_write: bool) -> BiosStep {
                     card_read(mut m, fcb, buf, size)
                 }
                 files_st_set(mut m, state, 6, ret)
-                phase = 9
             } else {
                 let fp = bios_r32(mut m, dcb + (if is_write { 0x28u32 } else { 0x24u32 }))
                 files_st_set(mut m, state, 2, 4)
@@ -1354,9 +1356,9 @@ priv fn files_rw_run(mut m: Machine, state: u32, is_write: bool) -> BiosStep {
                 let off = bios_r32(mut m, fcb + 0x10)
                 if bs != 0 && (off % bs) != 0 {
                     bios_log(mut m, "offset not on block boundary")
-                    files_st_set(mut m, state, 1, 0xFFFF_FFFF)
-                    files_st_set(mut m, state, 0, 0)
-                    return .Done
+                    files_st_set(mut m, state, 6, 0xFFFF_FFFF)
+                    files_st_set(mut m, state, 2, 10)
+                    return .Again
                 }
                 if bs != 0 { bios_w32(mut m, fcb + 0x0C, size / bs) }
             }
@@ -1364,7 +1366,6 @@ priv fn files_rw_run(mut m: Machine, state: u32, is_write: bool) -> BiosStep {
             if kind == 1 {
                 let ret = files_tty_action(mut m, fcb, act)
                 files_st_set(mut m, state, 6, ret)
-                phase = 9
             } else {
                 let ap = bios_r32(mut m, dcb + 0x18)
                 files_st_set(mut m, state, 2, 6)
@@ -1374,7 +1375,17 @@ priv fn files_rw_run(mut m: Machine, state: u32, is_write: bool) -> BiosStep {
         }
     } else if phase == 4 || phase == 6 {
         files_st_set(mut m, state, 6, m.cpu.r[16])
-        phase = 9
+    }
+    // Completing an I/O request takes a separate trap. The CPU charges it and
+    // can take an interrupt before returning the result to the caller.
+    if phase == 2 || phase == 4 || phase == 6 {
+        files_st_set(mut m, state, 2, 9)
+        return .Again
+    }
+    if phase == 10 {
+        files_st_set(mut m, state, 1, files_st_get(mut m, state, 6))
+        files_st_set(mut m, state, 0, 0)
+        return .Done
     }
     if phase == 9 {
         let fcb = files_st_get(mut m, state, 3)
@@ -1626,7 +1637,7 @@ priv fn files_path_run(mut m: Machine, state: u32, mode: u32) -> BiosStep {
             }
             bios_w8(mut m, files_F_CWD + n, 0)
             files_st_set(mut m, state, 2, 1)
-            phase = 1
+            return .Again
         } else if (mode == 2 || mode == 3 || mode == 4) && kind == 3 {
             let pbuf = files_read_cstr_stack(mut m, path)
             let res: u32 = if mode == 2 { card_format(mut m, pbuf) } else if mode == 3 { card_erase(mut m, pbuf) } else { card_undelete(mut m, pbuf) }
@@ -3110,46 +3121,43 @@ priv fn files_exit_trap(mut m: Machine) -> BiosStep {
         files_st_set(mut m, st, 1, 0)
         files_st_set(mut m, st, 2, 0)
     }
-    while true {
-        let phase = files_st_get(mut m, st, 2)
-        if phase == 1 {
-            let i = files_st_get(mut m, st, 1)
-            bios_w32(mut m, files_F_FCB + i * 0x2C, 0)
-            files_st_set(mut m, st, 1, i + 1)
-            files_st_set(mut m, st, 2, 0)
-            continue
-        }
-        if phase == 0 {
-            let i = files_st_get(mut m, st, 1)
-            while i < 16 {
-                let fcb = files_F_FCB + i * 0x2C
-                if bios_r32(mut m, fcb + 0) != 0 {
-                    let dcb = bios_r32(mut m, fcb + 0x1C)
-                    let kind = files_kind(mut m, dcb)
-                    if kind == 0 {
-                        let cp = bios_r32(mut m, dcb + 0x1C)
-                        files_st_set(mut m, st, 1, i)
-                        files_st_set(mut m, st, 2, 1)
-                        bios_call(mut m, cp, fcb, 0)
-                        return .Done
-                    }
-                    if kind == 3 { let _ = card_close(mut m, fcb) }
-                    bios_w32(mut m, fcb + 0, 0)
+    let phase = files_st_get(mut m, st, 2)
+    if phase == 1 {
+        let i = files_st_get(mut m, st, 1)
+        bios_w32(mut m, files_F_FCB + i * 0x2C, 0)
+        files_st_set(mut m, st, 1, i + 1)
+        files_st_set(mut m, st, 2, 0)
+        return .Again
+    }
+    if phase == 0 {
+        let i = files_st_get(mut m, st, 1)
+        while i < 16 {
+            let fcb = files_F_FCB + i * 0x2C
+            if bios_r32(mut m, fcb + 0) != 0 {
+                let dcb = bios_r32(mut m, fcb + 0x1C)
+                let kind = files_kind(mut m, dcb)
+                if kind == 0 {
+                    let cp = bios_r32(mut m, dcb + 0x1C)
+                    files_st_set(mut m, st, 1, i)
+                    files_st_set(mut m, st, 2, 1)
+                    bios_call(mut m, cp, fcb, 0)
+                    return .Done
                 }
-                i += 1
-                files_st_set(mut m, st, 1, i)
+                if kind == 3 { let _ = card_close(mut m, fcb) }
+                bios_w32(mut m, fcb + 0, 0)
             }
-            files_install_stdio(mut m, bios_r32(mut m, files_F_CACHED_TTY))
-            files_st_set(mut m, st, 2, 2)
+            i += 1
+            files_st_set(mut m, st, 1, i)
         }
-        if files_st_get(mut m, st, 2) == 2 {
-            let code = bios_home(mut m, 0)
-            files_st_set(mut m, st, 2, 3)
-            m.cpu.r[9] = 0x3A
-            bios_call(mut m, 0xA0, code, 0)
-            return .Done
-        }
-        break
+        files_install_stdio(mut m, bios_r32(mut m, files_F_CACHED_TTY))
+        files_st_set(mut m, st, 2, 2)
+    }
+    if files_st_get(mut m, st, 2) == 2 {
+        let code = bios_home(mut m, 0)
+        files_st_set(mut m, st, 2, 3)
+        m.cpu.r[9] = 0x3A
+        bios_call(mut m, 0xA0, code, 0)
+        return .Done
     }
     files_st_set(mut m, st, 0, 0)
     bios_finish(mut m, 0)
