@@ -89,7 +89,6 @@ pub struct Hires {
     // The last palette upload in the stream, for the next one to join.
     pub palette_at: u64
     pub palette_end: u64
-    pub clut_from_gpu: bool
     pub want: bool
     pub want_x: i32
     pub want_y: i32
@@ -120,7 +119,6 @@ pub fn Hires.new() -> Hires {
         batch_id: 1
         palette_at: 0
         palette_end: 0
-        clut_from_gpu: false
         want: false
         want_x: 0
         want_y: 0
@@ -701,6 +699,24 @@ priv fn hr_row(mut g: Gpu) -> u32 {
     row
 }
 
+/// Restore the guest's cached palette before leaving the hardware renderer. Rows uploaded from
+/// CPU VRAM have their colours in the host cache; direct palettes are read from native instead.
+@overflow(wrap)
+priv fn hr_save_palette(mut g: Gpu) {
+    if g.clut_valid == 0 { return }
+    let row = g.hr.row.to_u64()
+    let key = g.clut_key & 0x7fff
+    let n = g.clut_valid.to_u64()
+    if !g.hr.direct && row < g.hr.row_key.len()
+        && g.hr.row_key[row] == key && g.hr.row_size[row] >= g.clut_valid
+        && row * 256 + n <= g.hr.colours.len() {
+        let cbase = row * 256
+        for i in 0..n { g.clut_cache[i] = g.hr.colours[cbase + i] }
+    } else {
+        g.clut_valid = 0
+    }
+}
+
 /// The row that holds this palette with the colours VRAM has now, or HR_PALETTE_ROWS.
 @overflow(wrap)
 priv fn hr_known(g: Gpu, key: u32, cx: i32, cy: i32, need: u32) -> u32 {
@@ -736,7 +752,6 @@ pub fn hires_clut(mut g: Gpu, ctx: RasCtx) {
     g.hr.direct = hr_overlap(g.hr.stale, at)
     if g.hr.direct {
         hr_need(mut g, at)
-        g.hr.clut_from_gpu = true
     } else {
         let row = hr_known(g, key, cx, cy, need)
         if row == HR_PALETTE_ROWS {
@@ -858,6 +873,9 @@ pub fn hires_reload(mut g: Gpu) {
 
 /// Switch the hardware renderer on. VRAM and the loaded palette move to the GPU.
 pub fn hires_on(mut g: Gpu) {
+    if g.hr.on { hr_save_palette(mut g) }
+    let valid = g.clut_valid
+    let key = g.clut_key & 0x7fff
     g.hr = Hires.new()
     g.hr.on = true
     g.hr.row_key = Vec.filled(HR_PALETTE_ROWS.to_u64(), HR_NO_KEY)
@@ -867,12 +885,19 @@ pub fn hires_on(mut g: Gpu) {
     g.hr.row_of = Vec.filled(32768, 0u16)
     hires_reload(mut g)
     hr_palette(mut g, 0, 256)
+    // Row 0 holds the palette software had cached, so hardware can use and return it too.
+    if valid > 0 {
+        for i in 0..valid.to_u64() { g.hr.colours[i] = g.clut_cache[i] }
+        g.hr.row_key[0] = key
+        g.hr.row_size[0] = valid
+        g.hr.row_of[key.to_u64()] = 0
+    }
     if g.xfer_active { g.hr.sent = g.xfer_done }
 }
 
 /// Switch it off. The host reads VRAM back first, unless the GPU is gone.
 pub fn hires_off(mut g: Gpu) {
-    g.clut_valid = 0
+    if g.hr.on { hr_save_palette(mut g) }
     g.hr = Hires.new()
 }
 
@@ -934,6 +959,8 @@ pub fn hires_take(mut g: Gpu, mut out: [u32]) -> u64 {
     if out.len() < n { return 0 }
     let _ = std.slice.copy_from(mut out[0..n], g.hr.cmd.view_of())
     g.hr.cmd.clear()
+    g.hr.palette_at = 0
+    g.hr.palette_end = 0
     n
 }
 

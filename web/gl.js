@@ -180,6 +180,8 @@ self.makeGl = function (canvas, x, h, opts) {
   }
 
   function replay(words, halves, base, len, most) {
+    // Code outside this file may have bound another READ_FRAMEBUFFER since the last call.
+    curReadFb = null;
     const end = base + len;
     for (let i = base; i < end;) {
       const op = words[i++];
@@ -246,6 +248,8 @@ self.makeGl = function (canvas, x, h, opts) {
 
   // Hands the core the VRAM it asks for, when it asks. False when it wants nothing, or the GPU is gone.
   function read() {
+    // An empty stream skips replay(), so this read also needs a fresh binding.
+    curReadFb = null;
     const at = buffer("wanted", 16);
     if (gone || lost || gl.isContextLost() || !x.core_gpu_wanted(h, at, 4)) return false;
     views();
@@ -273,6 +277,8 @@ self.makeGl = function (canvas, x, h, opts) {
       }
       row += rows;
     }
+    // A lost context makes readPixels a no-op, leaving the previous request's pixels in readBuf.
+    if (lost || gl.isContextLost()) return false;
     bound = false;
     x.core_gpu_supply(h, out, w * hgt);
     return true;
