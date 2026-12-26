@@ -83,6 +83,28 @@ test "CHD with each CD codec gives back the sectors" {
     assert chd_ok(CHD_NONE)?
 }
 
+test "CHD checksum includes the bytes after the last group of eight" {
+    let t = crc16_table()
+    assert crc16(t, b"") == 0xFFFF
+    assert crc16(t, b"123456789") == 0x29B1
+}
+
+test "CHD reads ahead on adjacent hunks and can still seek back" {
+    let d = unhex(CHD_CDZL)
+    let n = d.len()
+    provide { Memory([move d]) } {
+        let c = Chd.open(0, n)?
+        let first = chd_bytes(mut c, 10, 20)?
+        assert c.buffer.len() == 0
+        let _ = chd_bytes(mut c, 30, 20)?
+        assert c.buffer_at == 30 && c.buffer.len() == n - 30
+        let inside = chd_bytes(mut c, 50, 20)?
+        assert std.slice.cmp(inside, c.buffer[20..40]) == .Equal
+        let back = chd_bytes(mut c, 10, 20)?
+        assert std.slice.cmp(back, first) == .Equal
+    }
+}
+
 priv fn archive_ok(name: str, hex: str) -> bool fails { Bad } {
     let found = run([name.clone()], [unhex(hex)], CONSOLE_PSX)?
     found.len() == 1 && holds_pattern(found[0], 6000)

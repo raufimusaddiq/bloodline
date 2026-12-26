@@ -45,6 +45,10 @@ pub struct Chd {
     pub hunk_bytes: u64
     pub codecs: [u64; 4]
     pub map: Vec<Entry>
+    pub buffer: Vec<u8>
+    pub buffer_at: u64
+    pub next_offset: u64
+    pub checks: Vec<u16>
     pub cache: Vec<Hunk>
     pub clock: u64
     pub lzma: Lzma
@@ -132,18 +136,43 @@ priv fn map_symbol(mut b: BitStream, d: [u8], table: Vec<(u64, u64)>) -> u64 fai
     code
 }
 
+/// CRC-16/CCITT, eight bytes at a time. Each row includes one more trailing zero byte.
 @overflow(wrap)
-priv fn crc16(data: [u8]) -> u64 {
+priv fn crc16_table() -> Vec<u16> {
+    let table = Vec.filled(2048, 0u16)
+    for i in 0u64..256 {
+        let c = i.to_u16() << 8
+        for row in 0u64..8 {
+            let x = c >> 8
+            let y = x ^ (x >> 4)
+            c = (c << 8) ^ (y << 12) ^ (y << 5) ^ y
+            table[row * 256 + i] = c
+        }
+    }
+    table
+}
+
+@overflow(wrap)
+priv fn crc16(t: [u16], data: [u8]) -> u64 {
     let c: u16 = 0xFFFF
-    for byte in data {
-        let x = (c >> 8) ^ byte.to_u16()
-        let y = x ^ (x >> 4)
-        c = (c << 8) ^ (y << 12) ^ (y << 5) ^ y
+    let i: u64 = 0
+    while i + 8 <= data.len() {
+        let a = (c >> 8) ^ data[i].to_u16()
+        let b = (c & 255) ^ data[i + 1].to_u16()
+        c = t[1792 + a.to_u64()] ^ t[1536 + b.to_u64()]
+            ^ t[1280 + data[i + 2].to_u64()] ^ t[1024 + data[i + 3].to_u64()]
+            ^ t[768 + data[i + 4].to_u64()] ^ t[512 + data[i + 5].to_u64()]
+            ^ t[256 + data[i + 6].to_u64()] ^ t[data[i + 7].to_u64()]
+        i += 8
+    }
+    while i < data.len() {
+        c = (c << 8) ^ t[((c >> 8) ^ data[i].to_u16()).to_u64()]
+        i += 1
     }
     c.to_u64()
 }
 
-priv fn read_map(file: u32, size: u64, at: u64, hunks: u64, hunk_bytes: u64, unit: u64) -> Vec<Entry> needs { Source } fails { Bad } {
+priv fn read_map(checks: [u16], file: u32, size: u64, at: u64, hunks: u64, hunk_bytes: u64, unit: u64) -> Vec<Entry> needs { Source } fails { Bad } {
     let head = fetch(file, at, 16)?
     let bytes = be(head, 0, 4)?
     let first = be(head, 4, 6)?
@@ -221,7 +250,7 @@ priv fn read_map(file: u32, size: u64, at: u64, hunks: u64, hunk_bytes: u64, uni
         raw.push((check >> 8).to_u8())
         raw.push((check & 0xFF).to_u8())
     }
-    if b.at > data.len() * 8 || crc16(raw) != crc { fail damaged() }
+    if b.at > data.len() * 8 || crc16(checks, raw) != crc { fail damaged() }
     map
 }
 
@@ -346,6 +375,7 @@ pub fn Chd.open(file: u32, size: u64) -> Chd needs { Source } fails { Bad } {
     let hunks = (logical + hunk_bytes - 1) / hunk_bytes
     if hunks == 0 || hunks > 400_000 { fail damaged() }
     let map: Vec<Entry> = []
+    let checks = crc16_table()
     if codecs[0] == 0 {
         let raw = fetch(file, map_at, hunks * 4)?
         for n in 0..hunks {
@@ -359,7 +389,7 @@ pub fn Chd.open(file: u32, size: u64) -> Chd needs { Source } fails { Bad } {
                 fail bad("This CHD uses a compression that is not for CDs.")
             }
         }
-        map = read_map(file, size, map_at, hunks, hunk_bytes, unit)?
+        map = read_map(checks, file, size, map_at, hunks, hunk_bytes, unit)?
     }
     let tracks = read_tracks(file, size, meta_at)?
     let room = hunks * (hunk_bytes / FRAME)
@@ -376,6 +406,10 @@ pub fn Chd.open(file: u32, size: u64) -> Chd needs { Source } fails { Bad } {
         hunk_bytes,
         codecs,
         map,
+        buffer: [],
+        buffer_at: 0,
+        next_offset: 0,
+        checks,
         cache: [],
         clock: 0,
         lzma: Lzma.new(hunk_bytes, hunk_bytes)?,
@@ -451,6 +485,20 @@ priv fn chd_cd(mut c: Chd, codec: u64, move comp: Vec<u8>) -> Vec<u8> needs { So
     out
 }
 
+/// On the second consecutive hunk, bring several more across the worker boundary in one read.
+/// A seek still costs just the hunk asked for.
+priv fn chd_bytes(mut c: Chd, at: u64, len: u64) -> Vec<u8> needs { Source } fails { Bad } {
+    let sequential = at == c.next_offset
+    c.next_offset = at + len
+    if at >= c.buffer_at && at + len <= c.buffer_at + c.buffer.len() {
+        return c.buffer.slice(at - c.buffer_at, at - c.buffer_at + len)
+    }
+    if !sequential || len >= 131072 { return fetch(c.file, at, len)? }
+    c.buffer = fetch(c.file, at, std.num.min(131072, c.size - at))?
+    c.buffer_at = at
+    c.buffer.slice(0, len)
+}
+
 priv fn chd_decode(mut c: Chd, hunk: u64) -> Vec<u8> needs { Source } fails { Bad } {
     if hunk >= c.map.len() { fail damaged() }
     let n = hunk
@@ -465,14 +513,14 @@ priv fn chd_decode(mut c: Chd, hunk: u64) -> Vec<u8> needs { Source } fails { Ba
     let data: Vec<u8> = []
     if e.kind == KIND_NONE {
         // In an uncompressed CHD a hunk at offset 0 was never written.
-        data = if c.codecs[0] == 0 && e.offset == 0 { Vec.filled(c.hunk_bytes, 0u8) } else { fetch(c.file, e.offset, c.hunk_bytes)? }
+        data = if c.codecs[0] == 0 && e.offset == 0 { Vec.filled(c.hunk_bytes, 0u8) } else { chd_bytes(mut c, e.offset, c.hunk_bytes)? }
     } else {
         let codec = c.codecs[e.kind]
         if codec == 0 { fail damaged() }
-        let comp = fetch(c.file, e.offset, e.len)?
+        let comp = chd_bytes(mut c, e.offset, e.len)?
         data = chd_cd(mut c, codec, move comp)?
     }
-    if e.crc < 0x1_0000 && crc16(data) != e.crc { fail damaged() }
+    if e.crc < 0x1_0000 && crc16(c.checks, data) != e.crc { fail damaged() }
     data
 }
 
