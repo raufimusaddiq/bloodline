@@ -52,6 +52,10 @@ priv fn run(names: Vec<str>, move files: Vec<Vec<u8>>, console: u64) -> Vec<Vec<
                 if n == 0 || n > want { fail damaged() }
                 at += n
             }
+            if u.kind == KIND_EXTRACT {
+                // As in the worker, ask once more for the final check.
+                if u.extract(i, mut all.slice_mut(size, size))? != 0 { fail damaged() }
+            }
             out.push(move all)
         }
     }
@@ -90,6 +94,53 @@ test "zip and 7z give back the member" {
     assert archive_ok("g.7z", SEVEN_COPY)?
     assert archive_ok("g.zip", ZIP_STORED)?
     assert archive_ok("g.zip", ZIP_DEFLATED)?
+}
+
+/// A local ZIP header with one deflated member. Read in steps smaller than the decoder's window.
+priv fn deflated(data: [u8], size: u64, crc: u32) -> Vec<u8> fails { Bad } {
+    let file = Vec.filled(30, 0u8)
+    let _ = std.slice.copy_bytes(mut file.slice_mut(0, 4), b"PK\x03\x04")
+    for b in data { file.push(b) }
+    let a = Archive { file: 0, bytes: file.len(), members: [], zip: [], seven: [] }
+    a.members.push(Member { name: "x.bin", size, encrypted: false })
+    a.zip.push(ZipMember { name: "x.bin", size, packed: data.len(), method: 8, crc: crc.to_u64(), encrypted: false, at: 0 })
+    let t = Taking.new()
+    let out = Vec.filled(size, 0u8)
+    provide { Memory([move file]) } {
+        t.start(a, 0)?
+        let at: u64 = 0
+        while true {
+            let n = t.read(a, mut out.slice_mut(at, std.num.min(size, at + 997)))?
+            if n == 0 { break }
+            at += n
+        }
+        if at != size { fail damaged() }
+    }
+    out
+}
+
+test "zip drains matches across pieces and checks the trailer even at an exact boundary" {
+    let plain = image(PIECE)
+    let packed = std.compress.deflate.deflate(plain)
+    let crc = std.hash.crc32(plain)
+    assert holds_pattern(deflated(packed, PIECE, crc)?, PIECE)
+    let why_bad = try {
+        let _ = deflated(packed, PIECE, crc ^ 1)?
+        ""
+    } catch { e => e.why.clone() }
+    assert why_bad == "The archive is damaged: a file inside fails its check."
+    assert (try deflated(packed, PIECE - 1, crc)).is_err()
+    assert (try deflated(packed, PIECE + 1, crc)).is_err()
+    // Stored blocks span an input refill, too.
+    assert holds_pattern(deflated(std.compress.deflate.deflate_level(plain, 0), PIECE, crc)?, PIECE)
+}
+
+test "zip requires the deflate end marker, even when the data fits" {
+    assert deflated(b"\x03\0", 0, 0)?.len() == 0
+    assert (try deflated(b"\x03", 0, 0)).is_err()
+    // A non-final stored block, complete data, no next block.
+    assert (try deflated(b"\0\x03\0\xFC\xFFabc", 3, std.hash.crc32(b"abc"))).is_err()
+    assert (try deflated(b"\x07", 0, 0)).is_err()
 }
 
 priv fn why(names: Vec<str>, move files: Vec<Vec<u8>>, console: u64) -> str {

@@ -84,6 +84,8 @@ pub struct Feed {
 }
 
 pub const FEED_CHUNK: u64 = 65536
+/// Long archive streams amortise FileReaderSync over larger pieces.
+pub const PIECE: u64 = 1_048_576
 
 pub fn Feed.memory(move data: Vec<u8>) -> Feed {
     Feed { file: 0, next: 0, end: 0, buf: data, at: 0 }
@@ -129,7 +131,7 @@ pub fn Feed.take(mut f: Feed, mut out: [u8]) needs { Source } fails { Bad } {
 pub fn Feed.ahead(mut f: Feed, n: u64) -> u64 needs { Source } fails { Bad } {
     let held = f.buf.len() - f.at
     if held >= n || f.next >= f.end { return held }
-    let more = std.num.min(FEED_CHUNK, f.end - f.next)
+    let more = std.num.min(PIECE, f.end - f.next)
     // What is left is under `n`, a few bytes: it moves to the front of a fresh buffer.
     let next = Vec.filled(held + more, 0u8)
     let _ = std.slice.copy_bytes(mut next.slice_mut(0, held), f.buf[f.at..f.buf.len()])

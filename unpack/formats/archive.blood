@@ -74,8 +74,6 @@ pub fn Taking.new() -> Taking {
     Taking { member: 0xFFFF_FFFF, done: 0, crc: 0, feed: Feed.memory([]), inflate: [], held: [], held_at: 0, closed: false, stream: [], folder: 0 }
 }
 
-pub const PIECE: u64 = 65536
-
 pub fn Taking.start(mut t: Taking, a: Archive, member: u64) needs { Source } fails { Bad } {
     if member >= a.members.len() { fail damaged() }
     t.member = member
@@ -94,7 +92,7 @@ pub fn Taking.start(mut t: Taking, a: Archive, member: u64) needs { Source } fai
             let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: a.members[member].size })
             // The inflater reads gzip, which is deflate behind a ten byte header.
             let head: [u8; 10] = [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF]
-            try { let _ = z.push_bounded(head, PIECE, mut t.held)? } catch { _ => fail damaged() }
+            try { let _ = z.push_bounded(head, PIECE, mut t.held)? } catch { e => fail inflate_error(e) }
             t.inflate.push(move z)
         }
         return
@@ -111,65 +109,74 @@ pub fn Taking.start(mut t: Taking, a: Archive, member: u64) needs { Source } fai
         return
     }
     // A solid folder has to be decoded from its start to reach a later member.
-    let waste = Vec.filled(PIECE, 0u8)
+    let waste = Vec.filled(std.num.min(PIECE, offset - t.stream[0].at), 0u8)
     while t.stream[0].at < offset {
         let n = std.num.min(PIECE, offset - t.stream[0].at)
         t.stream[0].read(mut waste.slice_mut(0, n))?
     }
 }
 
-priv fn take_inflated(mut t: Taking, crc: u64, size: u64, mut out: [u8]) -> u64 needs { Source } fails { Bad } {
-    let dry: u64 = 0
-    while t.held_at >= t.held.len() {
-        t.held.clear()
-        t.held_at = 0
-        let made: u64 = 0
-        try { made = t.inflate[0].push_bounded(b"", PIECE, mut t.held)?.1 } catch { _ => fail damaged() }
-        if made > 0 { break }
-        let n = std.num.min(PIECE, t.feed.left())
-        if n == 0 {
-            if t.closed {
-                let last: u64 = 0
-                try { last = t.inflate[0].finish_bounded(PIECE, mut t.held)? } catch { _ => fail damaged() }
-                if last == 0 { dry += 1 }
-                if dry > 2 { fail damaged() }
-                continue
-            }
-            t.closed = true
-            // The last bytes come out once the gzip trailer follows: checksum and length.
-            let trailer: [u8; 8] = [0; 8]
-            put_le32(mut trailer, 0, (crc & 0xFFFF_FFFF).to_u32())
-            put_le32(mut trailer, 4, (size & 0xFFFF_FFFF).to_u32())
-            try { let _ = t.inflate[0].push_bounded(trailer, PIECE, mut t.held)? } catch { _ => fail damaged() }
-            continue
+priv const BAD_CHECK: str = "The archive is damaged: a file inside fails its check."
+
+priv fn inflate_error(e: std.compress.gzip.Error) -> Bad {
+    if e == .ChecksumMismatch { return bad(BAD_CHECK) }
+    damaged()
+}
+
+/// Drain before reading again, even after reaching the advertised size. The gzip decoder checks
+/// the trailer and can report a bad stream on the call after its last output.
+priv fn inflate_more(mut t: Taking, crc: u64, size: u64) needs { Source } fails { Bad } {
+    t.held.clear()
+    t.held_at = 0
+    while t.held.len() == 0 {
+        if t.closed {
+            try { let _ = t.inflate[0].finish_bounded(PIECE, mut t.held)? } catch { e => fail inflate_error(e) }
+            if t.held.len() == 0 && (!t.inflate[0].is_finished() || t.inflate[0].members() != 1) { fail damaged() }
+            return
         }
-        let piece = Vec.filled(n, 0u8)
-        t.feed.take(mut piece.slice_mut(0, n))?
-        try { let _ = t.inflate[0].push_bounded(piece, PIECE, mut t.held)? } catch { _ => fail damaged() }
+        try { let _ = t.inflate[0].push_bounded(b"", PIECE, mut t.held)? } catch { e => fail inflate_error(e) }
+        if t.held.len() > 0 { return }
+        let n = t.feed.ahead(1)?
+        if n > 0 {
+            try { let _ = t.inflate[0].push_bounded(t.feed.held(), PIECE, mut t.held)? } catch { e => fail inflate_error(e) }
+            t.feed.skip(n)?
+        } else {
+            // A ZIP member is one stream. Only the directory can supply its checksum.
+            if t.inflate[0].members() != 0 { fail damaged() }
+            t.closed = true
+            let trailer: [u8; 8] = [0; 8]
+            put_le32(mut trailer, 0, crc.to_u32())
+            put_le32(mut trailer, 4, (size & 0xFFFF_FFFF).to_u32())
+            try { let _ = t.inflate[0].push_bounded(trailer, PIECE, mut t.held)? } catch { e => fail inflate_error(e) }
+        }
     }
-    let n = std.num.min(out.len(), t.held.len() - t.held_at)
-    let _ = std.slice.copy_bytes(mut out[0..n], t.held[t.held_at..t.held_at + n])
-    t.held_at += n
-    n
 }
 
 /// The next bytes of the member into `out`; 0 once it is complete and its checksum holds.
 pub fn Taking.read(mut t: Taking, a: Archive, mut out: [u8]) -> u64 needs { Source } fails { Bad } {
     let size = a.members[t.member].size
     let n = std.num.min(out.len(), size - t.done)
+    if t.inflate.len() > 0 {
+        if t.held_at == t.held.len() { inflate_more(mut t, a.zip[t.member].crc, size)? }
+        let have = t.held.len() - t.held_at
+        if have > size - t.done || (have == 0 && t.done != size) { fail damaged() }
+        n = std.num.min(have, n)
+        let _ = std.slice.copy_bytes(mut out[0..n], t.held[t.held_at..t.held_at + n])
+        t.held_at += n
+        t.done += n
+        return n
+    }
     if n == 0 {
         let want: Option<u64> = if a.seven.len() == 0 { .Some(a.zip[t.member].crc) } else { a.seven[0].members[t.member].crc }
         if want is .Some(crc) {
-            if t.crc.to_u64() != crc { fail bad("The archive is damaged: a file inside fails its check.") }
+            if t.crc.to_u64() != crc { fail bad(BAD_CHECK) }
         }
         return 0
     }
     if a.seven.len() > 0 {
         t.stream[0].read(mut out[0..n])?
-    } else if t.inflate.len() == 0 {
-        t.feed.take(mut out[0..n])?
     } else {
-        n = take_inflated(mut t, a.zip[t.member].crc, size, mut out[0..n])?
+        t.feed.take(mut out[0..n])?
     }
     t.crc = std.hash.crc32_from(t.crc, out[0..n])
     t.done += n
