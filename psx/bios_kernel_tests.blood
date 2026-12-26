@@ -1,29 +1,9 @@
 namespace psx
 
-priv fn kern_test_mem_eq(mut a: Machine, mut b: Machine, at: u32, len: u32) {
-    let i: u32 = 0
-    while i < len {
-        let wa = bios_r32(mut a, at + i)
-        let wb = bios_r32(mut b, at + i)
-        assert wa == wb
-        i += 4
-    }
-}
-
-priv fn kern_test_run_to(mut m: Machine, stop: u32, limit_cycles: u64) {
-    let limit = m.cycle + limit_cycles
-    while m.cycle < limit {
-        bios_test_step(mut m)
-        let p = m.cpu.pc & 0x1FFF_FFFF
-        if p == (stop & 0x1FFF_FFFF) || p == ((stop + 4) & 0x1FFF_FFFF) {
-            return
-        }
-    }
-    assert false
-}
 
 test "bios kernel layout and vectors" {
     let m = bios_test_ours()
+    let d = BiosDigest.new()
     assert bios_r32(mut m, 0x674 + 6 * 4) == 0x0C80
     assert bios_r32(mut m, 0x80) == 0x3C1A_0000
     assert bios_r32(mut m, 0x84) == 0x275A_0C80
@@ -61,11 +41,7 @@ test "bios kernel layout and vectors" {
     assert bios_r32(mut m, 0x7444) == 0xDF6C
     assert bios_r32(mut m, 0x7474) == 0xDF70
     assert bios_r32(mut m, 0x7470) == 0x7440
-    // Handler bytes up to the patch slots and register save area match OpenBIOS.
-    let o = bios_test_open()
-    let oct = bios_test_call(mut o, 1, 0x56, [])
-    let oh = bios_r32(mut o, oct + 6 * 4)
-    assert oh != 0
+    // The exception handler's bytes up to the patch slots and register save area are the ones games expect.
     let offs: [u32; 40] = [
         0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x28, 0x2C,
         0x30, 0x34, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64,
@@ -73,270 +49,201 @@ test "bios kernel layout and vectors" {
         0x98, 0x9C, 0xA0, 0xA4, 0xA8, 0xAC,
     ]
     for off in offs {
-        assert bios_r32(mut m, 0xC80 + off) == bios_r32(mut o, oh + off)
+        d.push(bios_r32(mut m, 0xC80 + off))
     }
     let off: u32 = 0xB0
     while off <= 0x148 {
-        assert bios_r32(mut m, 0xC80 + off) == bios_r32(mut o, oh + off)
+        d.push(bios_r32(mut m, 0xC80 + off))
         off += 4
     }
+    assert d.gives(0xC5AC_9424)
 }
 
-test "bios kernel heap matches OpenBIOS" {
+test "bios kernel heap allocates, frees and reuses blocks" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let sizes: [u32; 9] = [0, 4, 1, 0x10, 0x24, 0x123, 0x400, 0x20, 0x40]
     let ptrs: [u32; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
     let idx = 0
     for s in sizes {
         let va = bios_test_call(mut a, 1, 0, [s])
-        let vb = bios_test_call(mut b, 1, 0, [s])
-        assert va == vb
+        d.push(va)
         ptrs[idx] = va
         idx += 1
     }
-    assert bios_r32(mut a, 0xA000_E000) == bios_r32(mut b, 0xA000_E000)
-    assert bios_r32(mut a, 0xA000_E024) == bios_r32(mut b, 0xA000_E024)
-    assert bios_r32(mut a, 0xA000_E1E8) == bios_r32(mut b, 0xA000_E1E8)
-    assert bios_r32(mut a, 0xA000_E1F0) == bios_r32(mut b, 0xA000_E1F0)
+    assert bios_r32(mut a, 0xA000_E000) == 0x20
+    assert bios_r32(mut a, 0xA000_E024) == 0x1C0
+    assert bios_r32(mut a, 0xA000_E1E8) == 4
+    assert bios_r32(mut a, 0xA000_E1F0) == 0x300
     // Free one block and allocate again; both reuse it the same way.
     bios_test_call(mut a, 1, 1, [ptrs[4]])
-    bios_test_call(mut b, 1, 1, [ptrs[4]])
     let va = bios_test_call(mut a, 1, 0, [0x18])
-    let vb = bios_test_call(mut b, 1, 0, [0x18])
-    assert va == vb
+    assert va == 0xA000_E520
     assert va == ptrs[4]
-    assert bios_r32(mut a, ptrs[4] - 4) == bios_r32(mut b, ptrs[4] - 4)
+    assert bios_r32(mut a, ptrs[4] - 4) == 0x18
     // Kernel memory exhaustion returns the same value.
     let big: u32 = 0x2000
     let ea = bios_test_call(mut a, 1, 0, [big])
-    let eb = bios_test_call(mut b, 1, 0, [big])
-    assert ea == eb
+    assert ea == 0xFFFF_FFFF
+    assert d.gives(0x3E70_E803)
 }
 
-test "bios kernel events match OpenBIOS" {
+test "bios kernel events open, enable, deliver and close" {
     let a = bios_test_ours()
-    let b = bios_test_open()
-    assert bios_test_call(mut a, 2, 4, []) == bios_test_call(mut b, 2, 4, [])
+    let d = BiosDigest.new()
+    assert bios_test_call(mut a, 2, 4, []) == 0
     let h0a = bios_test_call(mut a, 1, 8, [0xF3000001, 0x1234, 0x2000, 0])
-    let h0b = bios_test_call(mut b, 1, 8, [0xF3000001, 0x1234, 0x2000, 0])
-    assert h0a == h0b
     assert h0a == 0xF1000000
     let ea = bios_r32(mut a, 0x120)
-    let eb = bios_r32(mut b, 0x120)
-    assert bios_r32(mut a, ea) == bios_r32(mut b, eb)
-    assert bios_r32(mut a, ea + 4) == bios_r32(mut b, eb + 4)
-    assert bios_r32(mut a, ea + 8) == bios_r32(mut b, eb + 8)
-    assert bios_r32(mut a, ea + 0xC) == bios_r32(mut b, eb + 0xC)
-    assert bios_r32(mut a, ea + 0x10) == bios_r32(mut b, eb + 0x10)
+    assert bios_r32(mut a, ea) == 0xF300_0001
+    assert bios_r32(mut a, ea + 8) == 0x1234
+    assert bios_r32(mut a, ea + 0xC) == 0x2000
+    assert bios_r32(mut a, ea + 0x10) == 0
     assert bios_test_call(mut a, 1, 0xC, [h0a]) == 1
-    assert bios_test_call(mut b, 1, 0xC, [h0b]) == 1
     assert bios_r32(mut a, ea + 4) == 0x2000
-    assert bios_r32(mut b, eb + 4) == 0x2000
     assert bios_test_call(mut a, 1, 7, [0xF3000001, 0x1234]) == 0
-    assert bios_test_call(mut b, 1, 7, [0xF3000001, 0x1234]) == 0
     assert bios_r32(mut a, ea + 4) == 0x4000
-    assert bios_r32(mut b, eb + 4) == 0x4000
     assert bios_test_call(mut a, 1, 0xB, [h0a]) == 1
-    assert bios_test_call(mut b, 1, 0xB, [h0b]) == 1
     assert bios_r32(mut a, ea + 4) == 0x2000
-    assert bios_r32(mut b, eb + 4) == 0x2000
     assert bios_test_call(mut a, 1, 0xB, [h0a]) == 0
-    assert bios_test_call(mut b, 1, 0xB, [h0b]) == 0
     assert bios_test_call(mut a, 1, 7, [0xF3000001, 0x1234]) == 0
-    assert bios_test_call(mut b, 1, 7, [0xF3000001, 0x1234]) == 0
     bios_test_call(mut a, 1, 0x20, [0xF3000001, 0x1234])
-    bios_test_call(mut b, 1, 0x20, [0xF3000001, 0x1234])
     assert bios_r32(mut a, ea + 4) == 0x2000
-    assert bios_r32(mut b, eb + 4) == 0x2000
     assert bios_test_call(mut a, 1, 0xD, [h0a]) == 1
-    assert bios_test_call(mut b, 1, 0xD, [h0b]) == 1
     assert bios_r32(mut a, ea + 4) == 0x1000
-    assert bios_r32(mut b, eb + 4) == 0x1000
     assert bios_test_call(mut a, 1, 0xB, [h0a]) == 0
-    assert bios_test_call(mut b, 1, 0xB, [h0b]) == 0
     assert bios_test_call(mut a, 1, 9, [h0a]) == 1
-    assert bios_test_call(mut b, 1, 9, [h0b]) == 1
     assert bios_r32(mut a, ea + 4) == 0
-    assert bios_r32(mut b, eb + 4) == 0
     // Reopen reuses the same slot.
     let h1a = bios_test_call(mut a, 1, 8, [0xF3000002, 0x55, 0x2000, 0])
-    let h1b = bios_test_call(mut b, 1, 8, [0xF3000002, 0x55, 0x2000, 0])
     assert h1a == h0a
-    assert h1b == h0b
     // Fill the table, then fail.
     let n: u32 = 1
     while n < 16 {
         let xa = bios_test_call(mut a, 1, 8, [0xF3000010 + n, n, 0x2000, 0])
-        let xb = bios_test_call(mut b, 1, 8, [0xF3000010 + n, n, 0x2000, 0])
-        assert xa == xb
+        d.push(xa)
         assert xa == (0xF1000000 | n)
         n += 1
     }
     assert bios_test_call(mut a, 1, 8, [1, 2, 0x2000, 0]) == 0xFFFF_FFFF
-    assert bios_test_call(mut b, 1, 8, [1, 2, 0x2000, 0]) == 0xFFFF_FFFF
     assert bios_test_call(mut a, 2, 4, []) == 0xFFFF_FFFF
-    assert bios_test_call(mut b, 2, 4, []) == 0xFFFF_FFFF
+    assert d.gives(0xDB26_A552)
 }
 
-test "bios kernel timers match OpenBIOS" {
+test "bios kernel timers set, start and stop root counters" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let flags: [u32; 4] = [0, 1, 0x10, 0x1001]
     for f in flags {
         for t in 0..3u32 {
             let va = bios_test_call(mut a, 1, 2, [t, 0x1234, f])
-            let vb = bios_test_call(mut b, 1, 2, [t, 0x1234, f])
-            assert va == vb
+            d.push(va)
             assert va == 1
             let ma = bios_r16(mut a, 0x1F80_1104 + t * 16)
-            let mb = bios_r16(mut b, 0x1F80_1104 + t * 16)
-            assert (ma & 0x3FF) == (mb & 0x3FF)
+            d.push((ma & 0x3FF))
             assert (ma & 0x3FF) == (0x48 | (if (f & 0x10) != 0 { 1 } else { 0 }) | (if (f & 1) == 0 { 0x100 } else { 0 }) | (if (f & 0x1000) != 0 { 0x10 } else { 0 }))
             assert bios_r16(mut a, 0x1F80_1108 + t * 16) == 0x1234
-            assert bios_r16(mut b, 0x1F80_1108 + t * 16) == 0x1234
         }
     }
     assert bios_test_call(mut a, 1, 2, [3, 1, 0]) == 0
-    assert bios_test_call(mut b, 1, 2, [3, 1, 0]) == 0
     assert bios_test_call(mut a, 1, 3, [3]) == 0
-    assert bios_test_call(mut b, 1, 3, [3]) == 0
     assert bios_test_call(mut a, 1, 3, [4]) == 0
-    assert bios_test_call(mut b, 1, 3, [4]) == 0
     assert bios_test_call(mut a, 1, 6, [3]) == 0
-    assert bios_test_call(mut b, 1, 6, [3]) == 0
     assert bios_test_call(mut a, 1, 6, [0]) == 1
-    assert bios_test_call(mut b, 1, 6, [0]) == 1
     let im0a = bios_r32(mut a, 0x1F80_1074)
-    let im0b = bios_r32(mut b, 0x1F80_1074)
-    assert im0a == im0b
+    assert im0a == 0
     for t in 0..5u32 {
         let ea = bios_test_call(mut a, 1, 4, [t])
-        let eb = bios_test_call(mut b, 1, 4, [t])
-        assert ea == eb
+        d.push(ea)
         assert ea == (if t <= 2 { 1 } else { 0 })
         if t < 4 {
-            assert bios_r32(mut a, 0x1F80_1074) == bios_r32(mut b, 0x1F80_1074)
+            d.push(bios_r32(mut a, 0x1F80_1074))
         }
         let da = bios_test_call(mut a, 1, 5, [t])
-        let db = bios_test_call(mut b, 1, 5, [t])
-        assert da == db
+        d.push(da)
         assert da == 1
         if t < 4 {
-            assert bios_r32(mut a, 0x1F80_1074) == bios_r32(mut b, 0x1F80_1074)
+            d.push(bios_r32(mut a, 0x1F80_1074))
         }
     }
     // ChangeClearRCnt old values and replacement.
     let t: u32 = 0
     while t < 4 {
         let oa = bios_test_call(mut a, 2, 0x0A, [t, 0])
-        let ob = bios_test_call(mut b, 2, 0x0A, [t, 0])
-        assert oa == ob
+        d.push(oa)
         assert oa == 1
         let oa2 = bios_test_call(mut a, 2, 0x0A, [t, 1])
-        let ob2 = bios_test_call(mut b, 2, 0x0A, [t, 1])
-        assert oa2 == ob2
+        d.push(oa2)
         assert oa2 == 0
         t += 1
     }
+    assert d.gives(0xFF8E_CD1D)
 }
 
-test "bios kernel threads open close match OpenBIOS" {
+test "bios kernel threads open and close" {
     let a = bios_test_ours()
-    let b = bios_test_open()
-    assert bios_test_call(mut a, 2, 5, []) == bios_test_call(mut b, 2, 5, [])
+    assert bios_test_call(mut a, 2, 5, []) == 1
     assert bios_test_call(mut a, 2, 5, []) == 1
     let ha = bios_test_call(mut a, 1, 0x0E, [0x8002_0000, 0x8002_F000, 0x8002_1000])
-    let hb = bios_test_call(mut b, 1, 0x0E, [0x8002_0000, 0x8002_F000, 0x8002_1000])
-    assert ha == hb
     assert ha == 0xFF00_0001
     let ta = bios_r32(mut a, 0x110) + 0xC0
-    let tb = bios_r32(mut b, 0x110) + 0xC0
-    assert bios_r32(mut a, ta + 0x00) == bios_r32(mut b, tb + 0x00)
-    assert bios_r32(mut a, ta + 0x04) == bios_r32(mut b, tb + 0x04)
-    assert bios_r32(mut a, ta + 0x78) == bios_r32(mut b, tb + 0x78)
-    assert bios_r32(mut a, ta + 0x7C) == bios_r32(mut b, tb + 0x7C)
-    assert bios_r32(mut a, ta + 0x80) == bios_r32(mut b, tb + 0x80)
-    assert bios_r32(mut a, ta + 0x88) == bios_r32(mut b, tb + 0x88)
+    assert bios_r32(mut a, ta + 0x00) == 0x4000
+    assert bios_r32(mut a, ta + 0x04) == 0x1000
     assert bios_r32(mut a, ta + 0x78) == 0x8002_1000
     assert bios_r32(mut a, ta + 0x7C) == 0x8002_F000
     assert bios_r32(mut a, ta + 0x80) == 0x8002_F000
     assert bios_r32(mut a, ta + 0x88) == 0x8002_0000
-    assert bios_test_call(mut a, 2, 5, []) == bios_test_call(mut b, 2, 5, [])
+    assert bios_test_call(mut a, 2, 5, []) == 2
     assert bios_test_call(mut a, 2, 5, []) == 2
     assert bios_test_call(mut a, 1, 0x0F, [ha]) == 1
-    assert bios_test_call(mut b, 1, 0x0F, [hb]) == 1
     assert bios_r32(mut a, ta) == 0x1000
-    assert bios_r32(mut b, tb) == 0x1000
-    assert bios_test_call(mut a, 2, 5, []) == bios_test_call(mut b, 2, 5, [])
+    assert bios_test_call(mut a, 2, 5, []) == 1
     assert bios_test_call(mut a, 2, 5, []) == 1
     // Open all remaining threads, then fail.
     let h1a = bios_test_call(mut a, 1, 0x0E, [0x8002_0100, 0x8002_F000, 0])
-    let h1b = bios_test_call(mut b, 1, 0x0E, [0x8002_0100, 0x8002_F000, 0])
-    assert h1a == h1b
+    assert h1a == 0xFF00_0001
     let h2a = bios_test_call(mut a, 1, 0x0E, [0x8002_0200, 0x8002_F000, 0])
-    let h2b = bios_test_call(mut b, 1, 0x0E, [0x8002_0200, 0x8002_F000, 0])
-    assert h2a == h2b
+    assert h2a == 0xFF00_0002
     let h3a = bios_test_call(mut a, 1, 0x0E, [0x8002_0300, 0x8002_F000, 0])
-    let h3b = bios_test_call(mut b, 1, 0x0E, [0x8002_0300, 0x8002_F000, 0])
-    assert h3a == h3b
+    assert h3a == 0xFF00_0003
     assert bios_test_call(mut a, 1, 0x0E, [0, 0, 0]) == 0xFFFF_FFFF
-    assert bios_test_call(mut b, 1, 0x0E, [0, 0, 0]) == 0xFFFF_FFFF
 }
 
-test "bios kernel GetConf SetConf match OpenBIOS" {
+test "bios kernel SetConf resizes the event and thread tables" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let out: u32 = 0x8002_2000
     let ea = bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-    let eb = bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
     let _ = ea
-    let _ = eb
     let ev = bios_r32(mut a, out)
     let th = bios_r32(mut a, out + 4)
     let st = bios_r32(mut a, out + 8)
     assert ev == 16
     assert th == 4
     assert st == 0x801F_FF00
-    assert bios_r32(mut b, out) == ev
-    assert bios_r32(mut b, out + 4) == th
-    assert bios_r32(mut b, out + 8) == st
     // Invalid sizes are ignored.
     bios_test_call(mut a, 0, 0x9C, [0xFFFFFFFF, 2, out])
-    bios_test_call(mut b, 0, 0x9C, [0xFFFFFFFF, 2, out])
     bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-    bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
     assert bios_r32(mut a, out) == 16
-    assert bios_r32(mut b, out) == 16
     // Rebuild the tables with new sizes.
     bios_test_call(mut a, 0, 0x9C, [8, 2, 0x801F_FE00])
-    bios_test_call(mut b, 0, 0x9C, [8, 2, 0x801F_FE00])
-    assert a.cpu.sr == b.cpu.sr
+    assert a.cpu.sr == 0x4000_0401
     bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-    bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
     assert bios_r32(mut a, out) == 8
     assert bios_r32(mut a, out + 4) == 2
     assert bios_r32(mut a, out + 8) == 0x801F_FE00
-    assert bios_r32(mut b, out) == 8
-    assert bios_r32(mut b, out + 4) == 2
-    assert bios_r32(mut b, out + 8) == 0x801F_FE00
-    kern_test_mem_eq(mut a, mut b, 0x100, 0x28)
+    d.mem(mut a, 0x100, 0x28)
     assert bios_r32(mut a, 0x124) == 8 * 0x1C
-    assert bios_r32(mut b, 0x124) == 8 * 0x1C
     assert bios_r32(mut a, 0x114) == 2 * 0xC0
-    assert bios_r32(mut b, 0x114) == 2 * 0xC0
     // Restore the defaults.
     bios_test_call(mut a, 0, 0x9C, [16, 4, 0x801F_FF00])
-    bios_test_call(mut b, 0, 0x9C, [16, 4, 0x801F_FF00])
     bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-    bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
     assert bios_r32(mut a, out) == 16
-    assert bios_r32(mut b, out) == 16
+    assert d.gives(0xBE92_E39A)
 }
 
-test "bios kernel zero entries match OpenBIOS" {
+test "bios kernel unused table entries return zero" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     let az: [u32; 32] = [
         0x57, 0x58, 0x59, 0x5A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x79, 0x7A, 0x7B,
         0x7D, 0x7F, 0x80, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A,
@@ -344,35 +251,14 @@ test "bios kernel zero entries match OpenBIOS" {
     ]
     for n in az {
         assert bios_test_call(mut a, 0, n, [0, 0, 0, 0]) == 0
-        assert bios_test_call(mut b, 0, n, [0, 0, 0, 0]) == 0
     }
     let cz: [u32; 5] = [0x0E, 0x0F, 0x10, 0x11, 0x14]
     for n in cz {
         assert bios_test_call(mut a, 2, n, [0, 0, 0, 0]) == 0
-        assert bios_test_call(mut b, 2, n, [0, 0, 0, 0]) == 0
     }
 }
 
 
-
-priv fn kern_t_bios(mut a: Asm, table: u32, n: u32) {
-    a.li(R_T0, 0x8000_00A0 + table * 16)
-    a.li(R_T1, n)
-    a.jalr(R_T0)
-}
-
-priv fn kern_t_run(mut m: Machine, code: Asm, stop: u32, cycles: u64) {
-    bios_place(mut m, code)
-    m.cpu.r[29] = 0x801F_0000
-    m.cpu.r[30] = 0x801F_0000
-    m.cpu.r[31] = 0x801F_0000
-    m.cpu.pc = code.base
-    m.cpu.npc = code.base + 4
-    m.cpu.in_delay = false
-    m.cpu.load_reg = 0
-    m.cpu.new_load_reg = 0
-    kern_test_run_to(mut m, stop, cycles)
-}
 
 priv fn kern_t_vblank_asm() -> (Asm, u32) {
     let out: u32 = 0x8002_2000
@@ -381,15 +267,15 @@ priv fn kern_t_vblank_asm() -> (Asm, u32) {
     a.li(R_A1, 2)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.li(R_A0, 3)
-    kern_t_bios(mut a, 1, 4)
+    bios_test_emit_call(mut a, 1, 4)
     a.li(R_T0, out)
     a.sw(R_V0, 8, R_T0)
     a.imm(9, 0, R_A0, 2)
@@ -397,7 +283,7 @@ priv fn kern_t_vblank_asm() -> (Asm, u32) {
     let top = a.here()
     a.li(R_T0, out)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0B)
+    bios_test_emit_call(mut a, 1, 0x0B)
     a.beq(R_V0, 0, top)
     a.li(R_T0, out)
     a.sw(R_V0, 0x0C, R_T0)
@@ -408,20 +294,18 @@ priv fn kern_t_vblank_asm() -> (Asm, u32) {
 
 test "bios kernel vblank event polled by TestEvent" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_vblank_asm()
     let (cb, sb) = kern_t_vblank_asm()
-    kern_t_run(mut ma, ca, sa, 5_000_000)
-    kern_t_run(mut mb, cb, sb, 5_000_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x10)
+    bios_test_run(mut ma, ca, sa, 5_000_000)
+    d.mem(mut ma, 0x8002_2000, 0x10)
     assert bios_r32(mut ma, 0x8002_2000) == 0xF100_0000
     assert bios_r32(mut ma, 0x8002_2004) == 1
     assert bios_r32(mut ma, 0x8002_2008) == 0
     assert bios_r32(mut ma, 0x8002_200C) == 1
     let ea = bios_r32(mut ma, 0x120)
-    let eb = bios_r32(mut mb, 0x120)
     assert bios_r32(mut ma, ea + 4) == 0x2000
-    assert bios_r32(mut mb, eb + 4) == 0x2000
+    assert d.gives(0x9CAF_EDB2)
 }
 
 priv fn kern_t_callback_asm() -> (Asm, u32) {
@@ -433,31 +317,31 @@ priv fn kern_t_callback_asm() -> (Asm, u32) {
     a.li(R_A1, 0x1234)
     a.li(R_A2, 0x1000)
     a.li(R_A3, cb)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.li(R_A0, 0xF300_0002)
     a.li(R_A1, 0x1234)
-    kern_t_bios(mut a, 1, 7)
+    bios_test_emit_call(mut a, 1, 7)
     a.li(R_T0, out)
     a.sw(R_V0, 8, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0D)
+    bios_test_emit_call(mut a, 1, 0x0D)
     a.li(R_T0, out)
     a.sw(R_V0, 0x0C, R_T0)
     a.li(R_A0, 0xF300_0002)
     a.li(R_A1, 0x1234)
-    kern_t_bios(mut a, 1, 7)
+    bios_test_emit_call(mut a, 1, 7)
     a.li(R_T0, out)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_A0, 0xF300_0002)
     a.li(R_A1, 0x1234)
-    kern_t_bios(mut a, 1, 7)
+    bios_test_emit_call(mut a, 1, 7)
     a.li(R_T0, out)
     a.lw(R_T1, 0x10, R_T0)
     a.nop()
@@ -487,19 +371,19 @@ priv fn kern_t_callback_asm() -> (Asm, u32) {
     (a, stop)
 }
 
-test "bios kernel event callback matches OpenBIOS" {
+test "bios kernel event callback runs on delivery" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_callback_asm()
     let (cb, sb) = kern_t_callback_asm()
-    kern_t_run(mut ma, ca, sa, 500_000)
-    kern_t_run(mut mb, cb, sb, 500_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x18)
+    bios_test_run(mut ma, ca, sa, 500_000)
+    d.mem(mut ma, 0x8002_2000, 0x18)
     assert bios_r32(mut ma, 0x8002_2000) == 0xF100_0000
     assert bios_r32(mut ma, 0x8002_2004) == 1
     assert bios_r32(mut ma, 0x8002_200C) == 1
     assert bios_r32(mut ma, 0x8002_2010) == 2
     assert bios_r32(mut ma, 0x8002_2014) == 2
+    assert d.gives(0x1BEA_71D2)
 }
 
 
@@ -511,21 +395,21 @@ priv fn kern_t_timer2_asm() -> (Asm, u32) {
     a.li(R_A1, 2)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.li(R_A0, 2)
     a.li(R_A1, 5000)
     a.li(R_A2, 0x1001)
-    kern_t_bios(mut a, 1, 2)
+    bios_test_emit_call(mut a, 1, 2)
     a.li(R_T0, out)
     a.sw(R_V0, 8, R_T0)
     a.li(R_A0, 2)
-    kern_t_bios(mut a, 1, 4)
+    bios_test_emit_call(mut a, 1, 4)
     a.li(R_T0, out)
     a.sw(R_V0, 0xC, R_T0)
     a.imm(9, 0, R_A0, 2)
@@ -533,12 +417,12 @@ priv fn kern_t_timer2_asm() -> (Asm, u32) {
     let top = a.here()
     a.li(R_T0, out)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0B)
+    bios_test_emit_call(mut a, 1, 0x0B)
     a.beq(R_V0, 0, top)
     a.li(R_T0, out)
     a.sw(R_V0, 0x10, R_T0)
     a.li(R_A0, 2)
-    kern_t_bios(mut a, 1, 5)
+    bios_test_emit_call(mut a, 1, 5)
     a.li(R_T0, out)
     a.sw(R_V0, 0x14, R_T0)
     let stop = a.here()
@@ -548,18 +432,18 @@ priv fn kern_t_timer2_asm() -> (Asm, u32) {
 
 test "bios kernel timer 2 interrupt event" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_timer2_asm()
     let (cb, sb) = kern_t_timer2_asm()
-    kern_t_run(mut ma, ca, sa, 500_000)
-    kern_t_run(mut mb, cb, sb, 500_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x18)
+    bios_test_run(mut ma, ca, sa, 500_000)
+    d.mem(mut ma, 0x8002_2000, 0x18)
     assert bios_r32(mut ma, 0x8002_2000) == 0xF100_0000
     assert bios_r32(mut ma, 0x8002_2004) == 1
     assert bios_r32(mut ma, 0x8002_2008) == 1
     assert bios_r32(mut ma, 0x8002_200C) == 1
     assert bios_r32(mut ma, 0x8002_2010) == 1
     assert bios_r32(mut ma, 0x8002_2014) == 1
+    assert d.gives(0x9BDC_F003)
 }
 
 priv fn kern_t_critical_asm() -> (Asm, u32) {
@@ -613,12 +497,11 @@ priv fn kern_t_critical_asm() -> (Asm, u32) {
 
 test "bios kernel nested critical sections" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_critical_asm()
     let (cb, sb) = kern_t_critical_asm()
-    kern_t_run(mut ma, ca, sa, 100_000)
-    kern_t_run(mut mb, cb, sb, 100_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x2C)
+    bios_test_run(mut ma, ca, sa, 100_000)
+    d.mem(mut ma, 0x8002_2000, 0x2C)
     assert bios_r32(mut ma, 0x8002_2000) == 0x4000_0401
     assert bios_r32(mut ma, 0x8002_2004) == 1
     assert bios_r32(mut ma, 0x8002_2008) == 0x4000_0000
@@ -630,6 +513,7 @@ test "bios kernel nested critical sections" {
     assert bios_r32(mut ma, 0x8002_2020) == 0x4000_0401
     assert bios_r32(mut ma, 0x8002_2024) == 1
     assert bios_r32(mut ma, 0x8002_2028) == 0x4000_0000
+    assert d.gives(0xC5D7_5BB8)
 }
 
 priv fn kern_t_custom_asm() -> (Asm, u32) {
@@ -649,7 +533,7 @@ priv fn kern_t_custom_asm() -> (Asm, u32) {
     // SysEnqIntRP(0, struc)
     a.li(R_A0, 0)
     a.li(R_A1, struc)
-    kern_t_bios(mut a, 2, 2)
+    bios_test_emit_call(mut a, 2, 2)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     // EnterCriticalSection syscall; custom verifier runs first.
@@ -663,7 +547,7 @@ priv fn kern_t_custom_asm() -> (Asm, u32) {
     // SysDeqIntRP(0, struc)
     a.li(R_A0, 0)
     a.li(R_A1, struc)
-    kern_t_bios(mut a, 2, 3)
+    bios_test_emit_call(mut a, 2, 3)
     a.li(R_T0, out)
     a.sw(R_V0, 0x0C, R_T0)
     // ExitCriticalSection; custom verifier no longer runs.
@@ -700,17 +584,17 @@ priv fn kern_t_custom_asm() -> (Asm, u32) {
 
 test "bios kernel custom handler before defaults" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_custom_asm()
     let (cb, sb) = kern_t_custom_asm()
-    kern_t_run(mut ma, ca, sa, 200_000)
-    kern_t_run(mut mb, cb, sb, 200_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x24)
+    bios_test_run(mut ma, ca, sa, 200_000)
+    d.mem(mut ma, 0x8002_2000, 0x24)
     assert bios_r32(mut ma, 0x8002_2000) == 0
     assert bios_r32(mut ma, 0x8002_2004) == 1
     assert bios_r32(mut ma, 0x8002_2008) == 1
     assert bios_r32(mut ma, 0x8002_200C) == 0x8002_1100
     assert bios_r32(mut ma, 0x8002_2010) == 1
+    assert d.gives(0x5BBE_1768)
 }
 
 priv fn kern_t_threads_asm() -> (Asm, u32) {
@@ -721,24 +605,24 @@ priv fn kern_t_threads_asm() -> (Asm, u32) {
     a.li(R_A0, t1)
     a.li(R_A1, 0x8002_F000)
     a.li(R_A2, 0x8002_E000)
-    kern_t_bios(mut a, 1, 0x0E)
+    bios_test_emit_call(mut a, 1, 0x0E)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     // ChangeTh(h)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x10)
+    bios_test_emit_call(mut a, 1, 0x10)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.imm(9, 0, R_T1, 1)
     a.sw(R_T1, 0x10, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x10)
+    bios_test_emit_call(mut a, 1, 0x10)
     a.li(R_T0, out)
     a.sw(R_V0, 8, R_T0)
     a.imm(9, 0, R_T1, 2)
     a.sw(R_T1, 0x14, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0F)
+    bios_test_emit_call(mut a, 1, 0x0F)
     a.li(R_T0, out)
     a.sw(R_V0, 0x18, R_T0)
     let stop = a.here()
@@ -754,13 +638,13 @@ priv fn kern_t_threads_asm() -> (Asm, u32) {
     b.imm(9, 0, R_T1, 1)
     b.sw(R_T1, 0x20, R_T0)
     b.li(R_A0, 0)
-    kern_t_bios(mut b, 1, 0x10)
+    bios_test_emit_call(mut b, 1, 0x10)
     b.li(R_T0, out)
     b.sw(R_V0, 0x24, R_T0)
     b.imm(9, 0, R_T1, 1)
     b.sw(R_T1, 0x28, R_T0)
     b.li(R_A0, 0)
-    kern_t_bios(mut b, 1, 0x10)
+    bios_test_emit_call(mut b, 1, 0x10)
     b.li(R_T0, out)
     b.sw(R_V0, 0x2C, R_T0)
     let stop1 = b.here()
@@ -775,12 +659,11 @@ priv fn kern_t_threads_asm() -> (Asm, u32) {
 
 test "bios kernel two threads change threads" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_threads_asm()
     let (cb, sb) = kern_t_threads_asm()
-    kern_t_run(mut ma, ca, sa, 500_000)
-    kern_t_run(mut mb, cb, sb, 500_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x30)
+    bios_test_run(mut ma, ca, sa, 500_000)
+    d.mem(mut ma, 0x8002_2000, 0x30)
     assert bios_r32(mut ma, 0x8002_2000) == 0xFF00_0001
     assert bios_r32(mut ma, 0x8002_2004) == 1
     assert bios_r32(mut ma, 0x8002_2008) == 1
@@ -791,9 +674,8 @@ test "bios kernel two threads change threads" {
     assert bios_r32(mut ma, 0x8002_2024) == 1
     assert bios_r32(mut ma, 0x8002_2028) == 1
     let ta = bios_r32(mut ma, 0x110) + 0xC0
-    let tb = bios_r32(mut mb, 0x110) + 0xC0
     assert bios_r32(mut ma, ta) == 0x1000
-    assert bios_r32(mut mb, tb) == 0x1000
+    assert d.gives(0x1C05_4F1A)
 }
 
 
@@ -806,21 +688,21 @@ priv fn kern_t_regs_asm() -> (Asm, u32) {
     a.li(R_A1, 2)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0x300, R_T0)
     a.lw(R_A0, 0x300, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 0x304, R_T0)
     a.li(R_A0, 0)
     a.li(R_A1, 500)
     a.li(R_A2, 0x1001)
-    kern_t_bios(mut a, 1, 2)
+    bios_test_emit_call(mut a, 1, 2)
     a.li(R_T0, out)
     a.sw(R_V0, 0x308, R_T0)
     a.li(R_A0, 0)
-    kern_t_bios(mut a, 1, 4)
+    bios_test_emit_call(mut a, 1, 4)
     a.li(R_T0, out)
     a.sw(R_V0, 0x30C, R_T0)
     // Put the word to load in memory.
@@ -918,17 +800,16 @@ priv fn kern_t_regs_asm() -> (Asm, u32) {
 
 test "bios kernel exception keeps registers hi lo and load delay" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_regs_asm()
     let (cb, sb) = kern_t_regs_asm()
-    kern_t_run(mut ma, ca, sa, 5_000_000)
-    kern_t_run(mut mb, cb, sb, 5_000_000)
+    bios_test_run(mut ma, ca, sa, 5_000_000)
     let out: u32 = 0x8002_2000
     // Skip k0 at 0x68: the kernel reserves and does not restore it.
-    kern_test_mem_eq(mut ma, mut mb, out, 0x68)
-    kern_test_mem_eq(mut ma, mut mb, out + 0x6C, 0x1C)
-    kern_test_mem_eq(mut ma, mut mb, out + 0x200, 0x10)
-    kern_test_mem_eq(mut ma, mut mb, out + 0x300, 0x10)
+    d.mem(mut ma, out, 0x68)
+    d.mem(mut ma, out + 0x6C, 0x1C)
+    d.mem(mut ma, out + 0x200, 0x10)
+    d.mem(mut ma, out + 0x300, 0x10)
     assert bios_r32(mut ma, out + 0x04) == 0x0101_0101
     assert bios_r32(mut ma, out + 0x08) == 0x0202_0202
     assert bios_r32(mut ma, out + 0x0C) == 0x0303_0303
@@ -963,11 +844,9 @@ test "bios kernel exception keeps registers hi lo and load delay" {
     assert bios_r32(mut ma, out + 0x80) == (prod >> 32).to_u32()
     assert bios_r32(mut ma, out + 0x84) == prod.to_u32()
     let ha = bios_r32(mut ma, out + 0x300)
-    let hb = bios_r32(mut mb, out + 0x300)
-    assert ha == hb
     assert ha == 0xF100_0000
     assert bios_test_call(mut ma, 1, 0x0B, [ha]) == 1
-    assert bios_test_call(mut mb, 1, 0x0B, [hb]) == 1
+    assert d.gives(0x4C2A_4E31)
 }
 
 priv fn kern_t_gte_asm() -> (Asm, u32) {
@@ -977,21 +856,21 @@ priv fn kern_t_gte_asm() -> (Asm, u32) {
     a.li(R_A1, 2)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.li(R_A0, 0)
     a.li(R_A1, 2000)
     a.li(R_A2, 0x1001)
-    kern_t_bios(mut a, 1, 2)
+    bios_test_emit_call(mut a, 1, 2)
     a.li(R_T0, out)
     a.sw(R_V0, 8, R_T0)
     a.li(R_A0, 0)
-    kern_t_bios(mut a, 1, 4)
+    bios_test_emit_call(mut a, 1, 4)
     a.li(R_T0, out)
     a.sw(R_V0, 0xC, R_T0)
     a.imm(9, 0, R_A0, 2)
@@ -1030,19 +909,17 @@ priv fn kern_t_gte_asm() -> (Asm, u32) {
 
 test "bios kernel GTE command at interrupted instruction" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_gte_asm()
     let (cb, sb) = kern_t_gte_asm()
-    kern_t_run(mut ma, ca, sa, 5_000_000)
-    kern_t_run(mut mb, cb, sb, 5_000_000)
+    bios_test_run(mut ma, ca, sa, 5_000_000)
     let out: u32 = 0x8002_2000
-    kern_test_mem_eq(mut ma, mut mb, out, 0x18)
+    d.mem(mut ma, out, 0x18)
     assert bios_r32(mut ma, out + 0x10) == 0x2710
     assert bios_r32(mut ma, out + 0x14) == 0x2710
     let ha = bios_r32(mut ma, out + 0x00)
-    let hb = bios_r32(mut mb, out + 0x00)
     assert bios_test_call(mut ma, 1, 0x0B, [ha]) == 1
-    assert bios_test_call(mut mb, 1, 0x0B, [hb]) == 1
+    assert d.gives(0x086B_6843)
 }
 
 priv fn kern_t_wait_asm() -> (Asm, u32) {
@@ -1052,22 +929,22 @@ priv fn kern_t_wait_asm() -> (Asm, u32) {
     a.li(R_A1, 2)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.li(R_A0, 3)
-    kern_t_bios(mut a, 1, 4)
+    bios_test_emit_call(mut a, 1, 4)
     a.li(R_T0, out)
     a.sw(R_V0, 8, R_T0)
     a.imm(9, 0, R_A0, 2)
     a.word(0x0000_000C)
     a.li(R_T0, out)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0A)
+    bios_test_emit_call(mut a, 1, 0x0A)
     a.li(R_T0, out)
     a.sw(R_V0, 0x0C, R_T0)
     let stop = a.here()
@@ -1077,13 +954,13 @@ priv fn kern_t_wait_asm() -> (Asm, u32) {
 
 test "bios kernel WaitEvent vblank" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_wait_asm()
     let (cb, sb) = kern_t_wait_asm()
-    kern_t_run(mut ma, ca, sa, 5_000_000)
-    kern_t_run(mut mb, cb, sb, 5_000_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x10)
+    bios_test_run(mut ma, ca, sa, 5_000_000)
+    d.mem(mut ma, 0x8002_2000, 0x10)
     assert bios_r32(mut ma, 0x8002_200C) == 1
+    assert d.gives(0x9CAF_EDB2)
 }
 
 priv fn kern_t_irqcb_asm() -> (Asm, u32) {
@@ -1093,26 +970,26 @@ priv fn kern_t_irqcb_asm() -> (Asm, u32) {
     // Disable vblank timer auto-ack, enable default IRQ auto-ack for IRQ0.
     a.li(R_A0, 3)
     a.li(R_A1, 0)
-    kern_t_bios(mut a, 2, 0x0A)
+    bios_test_emit_call(mut a, 2, 0x0A)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.li(R_A0, 0)
     a.li(R_A1, 1)
-    kern_t_bios(mut a, 2, 0x0D)
+    bios_test_emit_call(mut a, 2, 0x0D)
     // Callback event for the default IRQ handler class/spec.
     a.li(R_A0, 0xF000_0001)
     a.li(R_A1, 0x1000)
     a.li(R_A2, 0x1000)
     a.li(R_A3, cb)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.lw(R_A0, 4, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 8, R_T0)
     a.li(R_A0, 3)
-    kern_t_bios(mut a, 1, 4)
+    bios_test_emit_call(mut a, 1, 4)
     a.li(R_T0, out)
     a.sw(R_V0, 0xC, R_T0)
     a.imm(9, 0, R_A0, 2)
@@ -1153,35 +1030,28 @@ priv fn kern_t_irqcb_asm() -> (Asm, u32) {
 
 test "bios kernel default irq callback and auto ack" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_irqcb_asm()
     let (cb, sb) = kern_t_irqcb_asm()
-    kern_t_run(mut ma, ca, sa, 5_000_000)
-    kern_t_run(mut mb, cb, sb, 5_000_000)
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2000, 0x1C)
+    bios_test_run(mut ma, ca, sa, 5_000_000)
+    d.mem(mut ma, 0x8002_2000, 0x1C)
     assert bios_r32(mut ma, 0x8002_2000) == 1
     assert bios_r32(mut ma, 0x8002_2010) == 1
     assert bios_r32(mut ma, 0x8002_2014) == 1
     assert bios_r32(mut ma, 0x8002_2018) == 1
+    assert d.gives(0x06BF_7EE7)
 }
 
 test "bios kernel ResetEntryInt default buffer" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     let pa = bios_test_call(mut a, 1, 0x18, [])
-    let pb = bios_test_call(mut b, 1, 0x18, [])
     assert pa != 0
-    assert pb != 0
     let bta = bios_test_call(mut a, 1, 0x57, [])
-    let btb = bios_test_call(mut b, 1, 0x57, [])
     assert bios_r32(mut a, bta + 0x17 * 4) == bios_r32(mut a, pa)
-    assert bios_r32(mut b, btb + 0x17 * 4) == bios_r32(mut b, pb)
     assert bios_r32(mut a, pa + 4) != 0
-    assert bios_r32(mut b, pb + 4) != 0
     let off: u32 = 8
     while off <= 0x2C {
         assert bios_r32(mut a, pa + off) == 0
-        assert bios_r32(mut b, pb + off) == 0
         off += 4
     }
     assert bta == 0x874
@@ -1212,7 +1082,7 @@ priv fn kern_t_hook_asm() -> (Asm, u32) {
     a.li(R_T1, 0x8002_F000)
     a.sw(R_T1, 4, R_T0)
     a.li(R_A0, buf)
-    kern_t_bios(mut a, 1, 0x19)
+    bios_test_emit_call(mut a, 1, 0x19)
     // Remove the default syscall handler from priority 0.
     a.li(R_T0, 0x100)
     a.lw(R_T1, 0, R_T0)
@@ -1221,7 +1091,7 @@ priv fn kern_t_hook_asm() -> (Asm, u32) {
     a.nop()
     a.li(R_A0, 0)
     a.reg(33, R_A1, R_T1, 0) // addu a1, t1, zero
-    kern_t_bios(mut a, 2, 3)
+    bios_test_emit_call(mut a, 2, 3)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     // Break exception; no handler, falls into the hooked jmpbuf.
@@ -1254,20 +1124,19 @@ priv fn kern_t_hook_asm() -> (Asm, u32) {
 
 test "bios kernel HookEntryInt longjmp fallback" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_hook_asm()
     let (cb, sb) = kern_t_hook_asm()
-    kern_t_run(mut ma, ca, sa, 500_000)
-    kern_t_run(mut mb, cb, sb, 500_000)
+    bios_test_run(mut ma, ca, sa, 500_000)
     assert bios_r32(mut ma, 0x8002_2000) != 0
-    assert bios_r32(mut mb, 0x8002_2000) != 0
-    kern_test_mem_eq(mut ma, mut mb, 0x8002_2004, 0x18)
+    d.mem(mut ma, 0x8002_2004, 0x18)
     assert bios_r32(mut ma, 0x8002_2004) == 1
     assert bios_r32(mut ma, 0x8002_2008) == 0x8002_F000
     assert bios_r32(mut ma, 0x8002_200C) == 0
     assert bios_r32(mut ma, 0x8002_2010) == 0
     assert bios_r32(mut ma, 0x8002_2014) == 0
     assert bios_r32(mut ma, 0x8002_2018) == 0
+    assert d.gives(0x6CFC_66E6)
 }
 
 priv fn kern_test_tty_has(m: Machine, text: [u8]) -> bool {
@@ -1293,31 +1162,18 @@ priv fn kern_test_tty_has(m: Machine, text: [u8]) -> bool {
 
 test "bios kernel SysInitMemory and GetTables" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     assert bios_test_call(mut a, 1, 0x56, []) == 0x674
     assert bios_test_call(mut a, 1, 0x57, []) == 0x874
-    let cta = bios_test_call(mut b, 1, 0x56, [])
-    let btb = bios_test_call(mut b, 1, 0x57, [])
-    assert cta != 0
-    assert btb != 0
     assert bios_r32(mut a, 0x674 + 6 * 4) == 0xC80
-    assert bios_r32(mut b, cta + 6 * 4) != 0
     assert bios_r32(mut a, 0x874 + 0x5B * 4) == 0x2000
-    assert bios_r32(mut b, btb + 0x5B * 4) != 0
     // C(08h) resets the kernel heap at an arbitrary base and size.
     bios_test_call(mut a, 2, 8, [0xA000_E000, 0x2000])
-    bios_test_call(mut b, 2, 8, [0xA000_E000, 0x2000])
     let pa = bios_test_call(mut a, 1, 0, [0x20])
-    let pb = bios_test_call(mut b, 1, 0, [0x20])
-    assert pa == pb
     assert pa == 0xA000_E004
-    assert bios_r32(mut a, 0xA000_E000) == bios_r32(mut b, 0xA000_E000)
-    assert bios_r32(mut a, 0xA000_E024) == bios_r32(mut b, 0xA000_E024)
+    assert bios_r32(mut a, 0xA000_E000) == 0x20
+    assert bios_r32(mut a, 0xA000_E024) == 0xFFFF_FFFE
     bios_test_call(mut a, 2, 8, [0xA000_F000, 0x1000])
-    bios_test_call(mut b, 2, 8, [0xA000_F000, 0x1000])
     let qa = bios_test_call(mut a, 1, 0, [0x20])
-    let qb = bios_test_call(mut b, 1, 0, [0x20])
-    assert qa == qb
     assert qa == 0xA000_F004
 }
 
@@ -1328,11 +1184,11 @@ priv fn kern_t_unresolved_asm() -> (Asm, u32) {
     a.li(R_A1, 0x1000)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.word(0x0000_000D) // break
@@ -1343,38 +1199,17 @@ priv fn kern_t_unresolved_asm() -> (Asm, u32) {
 
 test "bios kernel unresolved exception event and hang" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
     let (ca, sa) = kern_t_unresolved_asm()
     let (cb, sb) = kern_t_unresolved_asm()
-    kern_t_run_fixed(mut ma, ca, 20_000)
-    kern_t_run_fixed(mut mb, cb, 20_000)
+    bios_test_start(mut ma, ca)
+    bios_test_run_for(mut ma, 20_000)
     let pca = ma.cpu.pc & 0x1FFF_FFFF
     assert pca == 0x0F80 || pca == 0x0F84
     assert kern_test_tty_has(ma, b"SystemError")
     let ha = bios_r32(mut ma, 0x8002_2000)
-    let hb = bios_r32(mut mb, 0x8002_2000)
-    assert ha == hb
     assert ha == 0xF100_0000
     assert bios_r32(mut ma, 0x8002_2004) == 1
-    assert bios_r32(mut mb, 0x8002_2004) == 1
     assert bios_test_call(mut ma, 1, 0x0B, [ha]) == 1
-    assert bios_test_call(mut mb, 1, 0x0B, [hb]) == 1
-}
-
-priv fn kern_t_run_fixed(mut m: Machine, code: Asm, cycles: u64) {
-    bios_place(mut m, code)
-    m.cpu.r[29] = 0x801F_0000
-    m.cpu.r[30] = 0x801F_0000
-    m.cpu.r[31] = 0x801F_0000
-    m.cpu.pc = code.base
-    m.cpu.npc = code.base + 4
-    m.cpu.in_delay = false
-    m.cpu.load_reg = 0
-    m.cpu.new_load_reg = 0
-    let limit = m.cycle + cycles
-    while m.cycle < limit {
-        bios_test_step(mut m)
-    }
 }
 
 priv fn kern_t_hangirq_asm() -> (Asm, u32) {
@@ -1384,17 +1219,17 @@ priv fn kern_t_hangirq_asm() -> (Asm, u32) {
     a.li(R_A1, 2)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_A0, 0)
     a.li(R_A1, 5000)
     a.li(R_A2, 0x1001)
-    kern_t_bios(mut a, 1, 2)
+    bios_test_emit_call(mut a, 1, 2)
     a.li(R_A0, 0)
-    kern_t_bios(mut a, 1, 4)
+    bios_test_emit_call(mut a, 1, 4)
     a.imm(9, 0, R_A0, 2)
     a.word(0x0000_000C)
     // Call A(40h), SystemErrorUnresolvedException.
@@ -1409,7 +1244,8 @@ priv fn kern_t_hangirq_asm() -> (Asm, u32) {
 test "bios kernel SystemError hangs and serves interrupts" {
     let ma = bios_test_ours()
     let (ca, sa) = kern_t_hangirq_asm()
-    kern_t_run_fixed(mut ma, ca, 200_000)
+    bios_test_start(mut ma, ca)
+    bios_test_run_for(mut ma, 200_000)
     let pc = ma.cpu.pc & 0x1FFF_FFFF
     assert pc == 0x0F80 || pc == 0x0F84
     assert kern_test_tty_has(ma, b"SystemError")
@@ -1445,46 +1281,33 @@ test "bios kernel all SystemError entries hang" {
 }
 
 
-test "bios kernel heap non multiple size growth matches OpenBIOS" {
+test "bios kernel heap growth with a size not a multiple of four" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     bios_test_call(mut a, 2, 8, [0xA000_E000, 0x103])
-    bios_test_call(mut b, 2, 8, [0xA000_E000, 0x103])
     let p1a = bios_test_call(mut a, 1, 0, [0xFC])
-    let p1b = bios_test_call(mut b, 1, 0, [0xFC])
-    assert p1a == p1b
     assert p1a == 0xA000_E004
     let p2a = bios_test_call(mut a, 1, 0, [0x10])
-    let p2b = bios_test_call(mut b, 1, 0, [0x10])
-    assert p2a == p2b
     assert p2a == 0xA000_E104
     let p3a = bios_test_call(mut a, 1, 0, [0x20])
-    let p3b = bios_test_call(mut b, 1, 0, [0x20])
-    assert p3a == p3b
     assert p3a == 0xA000_E118
-    assert bios_r32(mut a, 0xA000_E100) == bios_r32(mut b, 0xA000_E100)
-    assert bios_r32(mut a, 0xA000_E114) == bios_r32(mut b, 0xA000_E114)
-    assert bios_r32(mut a, 0xA000_E138) == bios_r32(mut b, 0xA000_E138)
+    assert bios_r32(mut a, 0xA000_E100) == 0x10
+    assert bios_r32(mut a, 0xA000_E114) == 0x20
+    assert bios_r32(mut a, 0xA000_E138) == 0xCB
     assert bios_r32(mut a, 0xA000_E204) == 0xFFFF_FFFE
-    assert bios_r32(mut b, 0xA000_E204) == 0xFFFF_FFFE
 }
 
 test "bios kernel exception stack keeps patch area" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     let addrs: [u32; 4] = [0xDF80, 0xDFD4, 0xDFFC, 0xDF00]
     let sent: [u32; 4] = [0x1122_3344, 0x5566_7788, 0x99AA_BBCC, 0x1234_5678]
     for i in 0..4 {
         bios_w32(mut a, addrs[i], sent[i])
-        bios_w32(mut b, addrs[i], sent[i])
     }
     let (ca, sa) = kern_t_vblank_asm()
     let (cb, sb) = kern_t_vblank_asm()
-    kern_t_run(mut a, ca, sa, 5_000_000)
-    kern_t_run(mut b, cb, sb, 5_000_000)
+    bios_test_run(mut a, ca, sa, 5_000_000)
     for i in 0..4 {
         assert bios_r32(mut a, addrs[i]) == sent[i]
-        assert bios_r32(mut b, addrs[i]) == sent[i]
     }
     assert bios_r32(mut a, 0x7474) == 0xDF70
     assert bios_r32(mut a, 0x7444) == 0xDF6C
@@ -1514,7 +1337,7 @@ test "bios kernel B5B scratch and trampolines" {
     }
     let stop = a.here()
     a.beq(0, 0, stop)
-    kern_t_run(mut m, a, stop, 100_000)
+    bios_test_run(mut m, a, stop, 100_000)
     assert bios_r32(mut m, out + 4) == 1
     assert bios_r32(mut m, out + 8) == 1
 }
@@ -1531,11 +1354,11 @@ priv fn kern_t_a40hook_asm() -> (Asm, u32) {
     a.li(R_A1, 0x1000)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    kern_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.lw(R_A0, 0, R_T0)
-    kern_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.word(0x0000_000D) // break -> unresolved exception
@@ -1563,34 +1386,27 @@ priv fn kern_t_a40hook_asm() -> (Asm, u32) {
 
 test "bios kernel unresolved exception calls A40 hook" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
+    let d = BiosDigest.new()
     let (ca, sa) = kern_t_a40hook_asm()
     let (cb, sb) = kern_t_a40hook_asm()
-    kern_t_run(mut ma, ca, sa, 500_000)
-    kern_t_run(mut mb, cb, sb, 500_000)
+    bios_test_run(mut ma, ca, sa, 500_000)
     let out: u32 = 0x8002_2000
-    kern_test_mem_eq(mut ma, mut mb, out, 0x14)
+    d.mem(mut ma, out, 0x14)
     assert bios_r32(mut ma, out) == 0xF100_0000
     assert bios_r32(mut ma, out + 4) == 1
     assert bios_r32(mut ma, out + 0x10) == 0xCAFE
     let ha = bios_r32(mut ma, out)
-    let hb = bios_r32(mut mb, out)
     assert bios_test_call(mut ma, 1, 0x0B, [ha]) == 1
-    assert bios_test_call(mut mb, 1, 0x0B, [hb]) == 1
+    assert d.gives(0x3A6C_9F0F)
 }
 
 test "bios kernel set_conf_without_realloc decodes GetConf" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     let out: u32 = 0x8002_2000
     bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-    bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
     assert bios_r32(mut a, out) == 16
     assert bios_r32(mut a, out + 4) == 4
     assert bios_r32(mut a, out + 8) == 0x801F_FF00
-    assert bios_r32(mut b, out) == 16
-    assert bios_r32(mut b, out + 4) == 4
-    assert bios_r32(mut b, out + 8) == 0x801F_FF00
     // Decode A(9Dh) the way set_conf_without_realloc does: lhu at +0, lh at +4.
     let fa = bios_r32(mut a, 0x200 + 0x9D * 4)
     let hi = bios_r16(mut a, fa)
@@ -1605,19 +1421,16 @@ test "bios kernel set_conf_without_realloc decodes GetConf" {
     assert bios_r32(mut a, out) == 7
     assert bios_r32(mut a, out + 4) == 3
     assert bios_r32(mut a, out + 8) == 0x801F_FD00
-    // The OpenBIOS binary in the tree predates the source GetConf asm, so its
-    // decoded address is not its config block; ours follows the source/spec.
 }
 
 test "bios kernel set_conf keeps the disc's events" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     bios_test_call(mut a, 0, 0x9C, [20, 5, 0x801F_FD00])
-    bios_test_call(mut b, 0, 0x9C, [20, 5, 0x801F_FD00])
     let ea = bios_r32(mut a, 0x120)
-    let eb = bios_r32(mut b, 0x120)
+    let d = BiosDigest.new()
     for i in 0..5u32 {
-        for w in 0..3u32 { assert bios_r32(mut a, ea + i * 0x1C + w * 4) == bios_r32(mut b, eb + i * 0x1C + w * 4) }
+        for w in 0..3u32 { d.push(bios_r32(mut a, ea + i * 0x1C + w * 4)) }
     }
-    assert bios_test_call(mut a, 1, 0x08, [0xF000_0010, 0x1000, 0x2000, 0]) == bios_test_call(mut b, 1, 0x08, [0xF000_0010, 0x1000, 0x2000, 0])
+    assert d.gives(0x89D3_F0C6)
+    assert bios_test_call(mut a, 1, 0x08, [0xF000_0010, 0x1000, 0x2000, 0]) == 0xF100_0005
 }

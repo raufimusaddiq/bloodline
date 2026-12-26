@@ -271,40 +271,34 @@ test "bios pads pad handler and PAD_init" {
     assert bios_r32(mut m, 0x8003_0200) == 0xFE7F_E7FF
 }
 
-test "bios pads InitPAD matches OpenBIOS" {
+test "bios pads InitPAD and PAD_init set up the buffers" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let b1: u32 = 0x8003_0000
     let b2: u32 = 0x8003_0040
     let i: u32 = 0
     while i < 0x22 {
         bios_w8(mut ours, b1 + i, 0xAA)
         bios_w8(mut ours, b2 + i, 0xAA)
-        bios_w8(mut open, b1 + i, 0xAA)
-        bios_w8(mut open, b2 + i, 0xAA)
         i += 1
     }
     let ro = pads_t_call_tbl(mut ours, 1, 0x12, [b1, 0x22, b2, 0x22])
-    let rp = pads_t_call_tbl(mut open, 1, 0x12, [b1, 0x22, b2, 0x22])
-    assert ro == rp
+    assert ro == 1
     i = 0
     while i < 0x22 {
-        assert bios_r8(mut ours, b1 + i) == bios_r8(mut open, b1 + i)
-        assert bios_r8(mut ours, b2 + i) == bios_r8(mut open, b2 + i)
+        d.push(bios_r8(mut ours, b1 + i))
+        d.push(bios_r8(mut ours, b2 + i))
         i += 1
     }
     // PAD_init writes its arguments back on the stack; compare the frame.
     i = 0
     while i < 0x20 {
         bios_w8(mut ours, 0x801F_0000 + i, 0xAA)
-        bios_w8(mut open, 0x801F_0000 + i, 0xAA)
         i += 1
     }
     let po = pads_t_call_tbl(mut ours, 1, 0x15, [0x1234_5678, 0x8003_0200, 0x1111_2222, 0x3333_4444])
-    let pp = pads_t_call_tbl(mut open, 1, 0x15, [0x1234_5678, 0x8003_0200, 0x1111_2222, 0x3333_4444])
-    assert po == pp
     assert po == 0
-    assert pads_t_same_region(mut ours, mut open, 0x801F_0010, 0x10)
+    d.mem(mut ours, 0x801F_0010, 0x10)
     // PAD_init2's unused arguments land at [SP+8] and [SP+C], as the doc describes.
     assert bios_r32(mut ours, 0x801F_0008) == 0x1111_2222
     assert bios_r32(mut ours, 0x801F_000C) == 0x3333_4444
@@ -313,64 +307,23 @@ test "bios pads InitPAD matches OpenBIOS" {
     while i < 0x22 {
         bios_w8(mut ours, b1 + i, 0x55)
         bios_w8(mut ours, b2 + i, 0x55)
-        bios_w8(mut open, b1 + i, 0x55)
-        bios_w8(mut open, b2 + i, 0x55)
         i += 1
     }
     let no = pads_t_call_tbl(mut ours, 1, 0x12, [b1, 0xFFFFFFFF, b2, 0xFFFFFFFF])
-    let np = pads_t_call_tbl(mut open, 1, 0x12, [b1, 0xFFFFFFFF, b2, 0xFFFFFFFF])
-    assert no == np
     assert no == 1
     i = 0
     while i < 0x22 {
         assert bios_r8(mut ours, b1 + i) == 0x55
-        assert bios_r8(mut open, b1 + i) == 0x55
         i += 1
     }
+    assert d.gives(0x7E64_F685)
 }
 
-@overflow(wrap)
-priv fn pads_t_put(mut m: Machine, at: u32, s: str) {
-    let i: u64 = 0
-    while i < s.len() {
-        bios_w8(mut m, at + i.to_u32(), s.byte(i).to_u32())
-        i += 1
-    }
-    bios_w8(mut m, at + s.len().to_u32(), 0)
-}
 
-@overflow(wrap)
-priv fn pads_t_same_card(a: Machine, b: Machine, slot: u32) -> bool {
-    let i: u32 = 0
-    while i < 131072 {
-        if sio_card_peek(a.sio, slot, i) != sio_card_peek(b.sio, slot, i) { return false }
-        i += 1
-    }
-    true
-}
-
-@overflow(wrap)
-priv fn pads_t_same_region(mut a: Machine, mut b: Machine, at: u32, len: u32) -> bool {
-    let i: u32 = 0
-    while i < len {
-        if bios_r8(mut a, at + i) != bios_r8(mut b, at + i) { return false }
-        i += 1
-    }
-    true
-}
-
-@overflow(wrap)
-priv fn pads_t_zero(mut m: Machine, at: u32, len: u32) {
-    let i: u32 = 0
-    while i < len {
-        bios_w8(mut m, at + i, 0)
-        i += 1
-    }
-}
 
 @overflow(wrap)
 priv fn pads_t_fcb(mut m: Machine, fcb: u32, devid: u32, flags: u32) {
-    pads_t_zero(mut m, fcb, 0x2C)
+    bios_test_fill(mut m, fcb, 0, 0x2C)
     bios_w32(mut m, fcb, flags)
     bios_w32(mut m, fcb + 4, devid)
 }
@@ -386,205 +339,139 @@ priv fn pads_t_fill(mut m: Machine, at: u32, len: u32, seed: u32) {
     }
 }
 
-@overflow(wrap)
-priv fn pads_t_fcb_eq(mut a: Machine, mut b: Machine, fcb: u32) -> bool {
-    bios_r32(mut a, fcb + 0x10) == bios_r32(mut b, fcb + 0x10) &&
-    bios_r32(mut a, fcb + 0x18) == bios_r32(mut b, fcb + 0x18) &&
-    bios_r32(mut a, fcb + 0x20) == bios_r32(mut b, fcb + 0x20) &&
-    bios_r32(mut a, fcb + 0x24) == bios_r32(mut b, fcb + 0x24)
-}
 
-test "bios pads card image matches OpenBIOS" {
+test "bios pads card calls leave the expected card" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let fcb: u32 = 0x8002_0000
     let ent: u32 = 0x8002_0100
     let src: u32 = 0x8003_0000
     let dst: u32 = 0x8004_0000
-    let name_old: u32 = 0x8002_1000
-    let name_new: u32 = 0x8002_1040
 
-    assert pads_t_call_tbl(mut ours, 1, 0x4A, [0]) == pads_t_call_tbl(mut open, 1, 0x4A, [0])
-    assert pads_t_call_tbl(mut ours, 1, 0x4B, []) == pads_t_call_tbl(mut open, 1, 0x4B, [])
-    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == pads_t_call_tbl(mut open, 0, 0x55, [])
-    assert pads_t_same_card(ours, open, 0)
-    assert pads_t_same_card(ours, open, 1)
+    assert pads_t_call_tbl(mut ours, 1, 0x4A, [0]) == 0
+    assert pads_t_call_tbl(mut ours, 1, 0x4B, []) == 1
+    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == 0
+    d.card(ours, 0)
+    d.card(ours, 1)
 
     pads_t_fcb(mut ours, fcb, 0, 0)
-    pads_t_fcb(mut open, fcb, 0, 0)
     let fo = card_format(mut ours, b"bu00:")
-    let fp = pads_t_call_tbl(mut open, 0, 0x6D, [fcb])
-    assert fo == fp
     assert fo == 0
-    assert pads_t_same_card(ours, open, 0)
+    d.card(ours, 0)
 
     pads_t_fcb(mut ours, fcb, 0, 0x0001_0200)
-    pads_t_fcb(mut open, fcb, 0, 0x0001_0200)
+    assert d.gives(0x0FA3_91D4)
     let co = card_open(mut ours, fcb, b"bu00:FILE1", 0x0001_0200)
-    pads_t_put(mut open, name_old, "FILE1")
-    let cp = pads_t_call_tbl(mut open, 0, 0x65, [fcb, name_old, 0x0001_0200])
-    assert co == cp
     assert co == 0
-    assert pads_t_fcb_eq(mut ours, mut open, fcb)
-    assert pads_t_same_card(ours, open, 0)
+    d.fcb(mut ours, fcb)
+    d.card(ours, 0)
 
+    assert d.gives(0x7CD7_2444)
     pads_t_fill(mut ours, src, 0x2000, 1)
-    pads_t_fill(mut open, src, 0x2000, 1)
     bios_w32(mut ours, fcb, 2)
-    bios_w32(mut open, fcb, 2)
     let wo = card_write(mut ours, fcb, src, 0x2000)
-    let wp = pads_t_call_tbl(mut open, 0, 0x67, [fcb, src, 0x2000])
-    assert wo == wp
     assert wo == 0x2000
-    assert pads_t_fcb_eq(mut ours, mut open, fcb)
-    assert pads_t_same_card(ours, open, 0)
+    d.fcb(mut ours, fcb)
+    d.card(ours, 0)
 
     pads_t_fcb(mut ours, fcb, 0, 1)
-    pads_t_fcb(mut open, fcb, 0, 1)
+    assert d.gives(0x7F88_4F2C)
     let ro = card_open(mut ours, fcb, b"bu00:FILE1", 1)
-    let rp = pads_t_call_tbl(mut open, 0, 0x65, [fcb, name_old, 1])
-    assert ro == rp
     assert ro == 0
-    assert pads_t_fcb_eq(mut ours, mut open, fcb)
-    pads_t_zero(mut ours, dst, 0x2000)
-    pads_t_zero(mut open, dst, 0x2000)
+    d.fcb(mut ours, fcb)
+    bios_test_fill(mut ours, dst, 0, 0x2000)
     let r1 = card_read(mut ours, fcb, dst, 0x2000)
-    let r2 = pads_t_call_tbl(mut open, 0, 0x66, [fcb, dst, 0x2000])
-    assert r1 == r2
     assert r1 == 0x2000
-    assert pads_t_fcb_eq(mut ours, mut open, fcb)
-    assert pads_t_same_region(mut ours, mut open, dst, 0x2000)
+    d.fcb(mut ours, fcb)
+    d.mem(mut ours, dst, 0x2000)
 
     pads_t_fcb(mut ours, fcb, 0, 0x0002_0200)
-    pads_t_fcb(mut open, fcb, 0, 0x0002_0200)
-    pads_t_put(mut open, name_new, "FILE2")
-    assert card_open(mut ours, fcb, b"bu00:FILE2", 0x0002_0200) == pads_t_call_tbl(mut open, 0, 0x65, [fcb, name_new, 0x0002_0200])
-    assert pads_t_same_card(ours, open, 0)
+    assert card_open(mut ours, fcb, b"bu00:FILE2", 0x0002_0200) == 0
+    d.card(ours, 0)
 
     pads_t_fcb(mut ours, fcb, 0, 0)
-    pads_t_fcb(mut open, fcb, 0, 0)
-    pads_t_zero(mut ours, ent, 0x28)
-    pads_t_zero(mut open, ent, 0x28)
-    pads_t_put(mut open, name_new, "*")
+    bios_test_fill(mut ours, ent, 0, 0x28)
+    assert d.gives(0xBD9B_C9BE)
     let eo = card_first(mut ours, fcb, b"bu00:*", ent)
-    let ep = pads_t_call_tbl(mut open, 0, 0x69, [fcb, name_new, ent])
-    assert (eo != 0) == (ep != 0)
+    assert (eo != 0)
     assert eo != 0
-    assert pads_t_same_region(mut ours, mut open, ent, 0x28)
-    assert bios_r32(mut ours, fcb + 0x18) == bios_r32(mut open, fcb + 0x18)
-    pads_t_zero(mut ours, ent, 0x28)
-    pads_t_zero(mut open, ent, 0x28)
+    d.mem(mut ours, ent, 0x28)
+    assert bios_r32(mut ours, fcb + 0x18) == 0
+    bios_test_fill(mut ours, ent, 0, 0x28)
     let eo2 = card_next(mut ours, fcb, ent)
-    let ep2 = pads_t_call_tbl(mut open, 0, 0x6A, [fcb, ent])
-    assert (eo2 != 0) == (ep2 != 0)
+    assert (eo2 != 0)
     assert eo2 != 0
-    assert pads_t_same_region(mut ours, mut open, ent, 0x28)
-    pads_t_zero(mut ours, ent, 0x28)
-    pads_t_zero(mut open, ent, 0x28)
+    d.mem(mut ours, ent, 0x28)
+    bios_test_fill(mut ours, ent, 0, 0x28)
     let eo3 = card_next(mut ours, fcb, ent)
-    let ep3 = pads_t_call_tbl(mut open, 0, 0x6A, [fcb, ent])
-    assert eo3 == 0 && ep3 == 0
-    assert bios_r32(mut ours, fcb + 0x18) == bios_r32(mut open, fcb + 0x18)
+    assert eo3 == 0
+    assert bios_r32(mut ours, fcb + 0x18) == 2
 
     pads_t_fcb(mut ours, fcb, 0, 0)
-    pads_t_fcb(mut open, fcb, 0, 0)
-    pads_t_put(mut open, name_old, "FILE1")
-    // The embedded OpenBIOS image has dev_bu_undelete as an unimplemented
-    // stub; its source in card/device.c restores the erased frame. Keep the
-    // frame before erase and check ours restores it, then put it back on the
-    // OpenBIOS card through the low-level write so both images stay in step.
+    assert d.gives(0x14C2_EA26)
+    // Keep the directory frame before the erase, and check that undelete restores it.
     let saved: u32 = 0x8005_0000
     let i: u32 = 0
     while i < 128 {
         bios_w8(mut ours, saved + i, sio_card_peek(ours.sio, 0, 128 + i).to_u32())
         i += 1
     }
-    assert card_erase(mut ours, b"bu00:FILE1") == pads_t_call_tbl(mut open, 0, 0x6B, [fcb, name_old])
-    assert pads_t_same_card(ours, open, 0)
+    assert card_erase(mut ours, b"bu00:FILE1") == 0
+    d.card(ours, 0)
     assert card_undelete(mut ours, b"bu00:FILE1") == 0
     i = 0
     while i < 128 {
         assert sio_card_peek(ours.sio, 0, 128 + i).to_u32() == bios_r8(mut ours, saved + i)
-        bios_w8(mut open, saved + i, sio_card_peek(ours.sio, 0, 128 + i).to_u32())
         i += 1
     }
-    assert pads_t_call_tbl(mut open, 1, 0x4E, [0, 1, saved]) == 1
-    let st = pads_t_call_tbl(mut open, 1, 0x5D, [0])
-    assert st == 1
-    assert pads_t_same_card(ours, open, 0)
-    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == pads_t_call_tbl(mut open, 0, 0x55, [])
-    assert pads_t_same_card(ours, open, 0)
-    pads_t_put(mut open, name_old, "FILE2")
-    pads_t_put(mut open, name_new, "FILE3")
+    d.card(ours, 0)
+    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == 0
+    d.card(ours, 0)
     assert card_rename(mut ours, b"bu00:FILE2", b"bu00:FILE2") == 17
     assert card_erase(mut ours, b"bu00:NOFILE") == 2
-    assert card_rename(mut ours, b"bu00:FILE2", b"bu00:FILE3") == pads_t_call_tbl(mut open, 0, 0x6E, [fcb, name_old, fcb, name_new])
-    assert pads_t_same_card(ours, open, 0)
+    assert card_rename(mut ours, b"bu00:FILE2", b"bu00:FILE3") == 0
+    d.card(ours, 0)
 
     // A 20-character name: strcpy's terminator lands on the attribute byte.
     pads_t_fcb(mut ours, fcb, 0, 0x0001_0200)
-    pads_t_fcb(mut open, fcb, 0, 0x0001_0200)
-    pads_t_put(mut open, name_new, "BIMEMTEST-BIOS-20CHR")
-    assert card_open(mut ours, fcb, b"bu00:BIMEMTEST-BIOS-20CHR", 0x0001_0200) == pads_t_call_tbl(mut open, 0, 0x65, [fcb, name_new, 0x0001_0200])
-    assert pads_t_same_card(ours, open, 0)
+    assert card_open(mut ours, fcb, b"bu00:BIMEMTEST-BIOS-20CHR", 0x0001_0200) == 0
+    d.card(ours, 0)
     pads_t_fcb(mut ours, fcb, 0, 0)
-    pads_t_fcb(mut open, fcb, 0, 0)
-    pads_t_zero(mut ours, ent, 0x28)
-    pads_t_zero(mut open, ent, 0x28)
-    pads_t_put(mut open, name_new, "BIMEMTEST-BIOS-20CHR")
+    bios_test_fill(mut ours, ent, 0, 0x28)
     let eo20 = card_first(mut ours, fcb, b"bu00:BIMEMTEST-BIOS-20CHR", ent)
-    let ep20 = pads_t_call_tbl(mut open, 0, 0x69, [fcb, name_new, ent])
-    assert eo20 != 0 && ep20 != 0
+    assert eo20 != 0
     assert bios_r32(mut ours, ent + 0x14) == 0
-    assert pads_t_same_region(mut ours, mut open, ent, 0x28)
-    assert card_erase(mut ours, b"bu00:BIMEMTEST-BIOS-20CHR") == pads_t_call_tbl(mut open, 0, 0x6B, [fcb, name_new])
-    assert pads_t_same_card(ours, open, 0)
+    d.mem(mut ours, ent, 0x28)
+    assert card_erase(mut ours, b"bu00:BIMEMTEST-BIOS-20CHR") == 0
+    d.card(ours, 0)
 
     pads_t_fcb(mut ours, fcb, 0, 0)
-    pads_t_fcb(mut open, fcb, 0, 0)
-    pads_t_put(mut open, name_old, "FILE1")
-    pads_t_put(mut open, name_new, "FILE3")
-    assert card_erase(mut ours, b"bu00:FILE1") == pads_t_call_tbl(mut open, 0, 0x6B, [fcb, name_old])
-    assert card_erase(mut ours, b"bu00:FILE3") == pads_t_call_tbl(mut open, 0, 0x6B, [fcb, name_new])
-    assert pads_t_same_card(ours, open, 0)
+    assert card_erase(mut ours, b"bu00:FILE1") == 0
+    assert card_erase(mut ours, b"bu00:FILE3") == 0
+    d.card(ours, 0)
 
     pads_t_fcb(mut ours, fcb, 0, 0x000F_0200)
-    pads_t_fcb(mut open, fcb, 0, 0x000F_0200)
-    pads_t_put(mut open, name_new, "FULL15")
     let f1 = card_open(mut ours, fcb, b"bu00:FULL15", 0x000F_0200)
-    let f2 = pads_t_call_tbl(mut open, 0, 0x65, [fcb, name_new, 0x000F_0200])
-    assert f1 == f2
     assert f1 == 0
-    assert pads_t_same_card(ours, open, 0)
+    d.card(ours, 0)
     pads_t_fcb(mut ours, fcb, 0, 0x0001_0200)
-    pads_t_fcb(mut open, fcb, 0, 0x0001_0200)
-    pads_t_put(mut open, name_new, "NOPE")
     let n1 = card_open(mut ours, fcb, b"bu00:NOPE", 0x0001_0200)
-    let n2 = pads_t_call_tbl(mut open, 0, 0x65, [fcb, name_new, 0x0001_0200])
-    assert n1 == n2
     assert n1 == 1
     assert bios_r32(mut ours, fcb + 0x18) == 0x1C
-    assert bios_r32(mut open, fcb + 0x18) == 0x1C
-    assert pads_t_same_card(ours, open, 0)
+    d.card(ours, 0)
     pads_t_fcb(mut ours, fcb, 0, 0)
-    pads_t_fcb(mut open, fcb, 0, 0)
-    pads_t_put(mut open, name_new, "FULL15")
-    assert card_erase(mut ours, b"bu00:FULL15") == pads_t_call_tbl(mut open, 0, 0x6B, [fcb, name_new])
-    assert pads_t_same_card(ours, open, 0)
+    assert card_erase(mut ours, b"bu00:FULL15") == 0
+    d.card(ours, 0)
 
     let bad = sio_card_peek(ours.sio, 0, 128 + 0x7F)
     sio_card_poke(mut ours.sio, 0, 128 + 0x7F, bad ^ 0x55)
-    sio_card_poke(mut open.sio, 0, 128 + 0x7F, bad ^ 0x55)
-    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == pads_t_call_tbl(mut open, 0, 0x55, [])
-    assert pads_t_same_card(ours, open, 0)
+    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == 0
+    d.card(ours, 0)
     pads_t_fcb(mut ours, fcb, 0, 1)
-    pads_t_fcb(mut open, fcb, 0, 1)
-    pads_t_put(mut open, name_new, "FILE3")
     let o1 = card_open(mut ours, fcb, b"bu00:FILE3", 1)
-    let o2 = pads_t_call_tbl(mut open, 0, 0x65, [fcb, name_new, 1])
-    assert o1 == o2
     assert o1 == 1
-    assert bios_r32(mut ours, fcb + 0x18) == bios_r32(mut open, fcb + 0x18)
+    assert bios_r32(mut ours, fcb + 0x18) == 2
+    assert d.gives(0x8AA1_8183)
 }
 
 @overflow(wrap)
@@ -706,7 +593,7 @@ test "bios pads card async file and callbacks" {
     pads_t_fcb(mut m, fcb, 0, 0x8001)
     assert card_open(mut m, fcb, b"bu00:AFILE", 0x8001) == 0
     bios_w32(mut m, fcb + 0x28, 4)
-    pads_t_zero(mut m, dst, 0x200)
+    bios_test_fill(mut m, dst, 0, 0x200)
     bios_w32(mut m, log_d, 0)
     bios_w32(mut m, log_d + 4, log_d + 8)
     assert card_read(mut m, fcb, dst, 0x100) == 0
@@ -735,13 +622,13 @@ test "bios pads card async file and callbacks" {
     pads_t_fcb(mut m, fcb, 0, 0)
     assert pads_t_call_tbl(mut m, 2, 0x1A, [1]) == 0
     assert pads_t_call_tbl(mut m, 2, 0x1D, []) == 1
-    pads_t_zero(mut m, ent, 0x28)
+    bios_test_fill(mut m, ent, 0, 0x28)
     assert card_first(mut m, fcb, b"bu00:DELME", ent) == ent
     assert bios_r32(mut m, ent + 0x14) == 0xA0
     assert bios_r32(mut m, ent + 0x18) == 0x2000
     assert pads_t_call_tbl(mut m, 2, 0x1A, [0]) == 0
     assert pads_t_call_tbl(mut m, 2, 0x1D, []) == 0
-    pads_t_zero(mut m, ent, 0x28)
+    bios_test_fill(mut m, ent, 0, 0x28)
     assert card_first(mut m, fcb, b"bu00:DELME", ent) == 0
 
     // Async _card_load drops deleted entries from the cache (only 51h stays).
@@ -753,7 +640,7 @@ test "bios pads card async file and callbacks" {
     }
     assert pads_t_call_tbl(mut m, 1, 0x5C, [0]) == 1
     assert pads_t_call_tbl(mut m, 2, 0x1A, [1]) == 0
-    pads_t_zero(mut m, ent, 0x28)
+    bios_test_fill(mut m, ent, 0, 0x28)
     assert card_first(mut m, fcb, b"bu00:DELME", ent) == 0
     assert pads_t_call_tbl(mut m, 2, 0x1A, [0]) == 0
 
@@ -780,7 +667,7 @@ test "bios pads card async file and callbacks" {
     assert card_erase(mut m, b"bu00:NEGF") == 0
     pads_t_fcb(mut m, fcb, 0, 0)
     assert pads_t_call_tbl(mut m, 2, 0x1A, [1]) == 0
-    pads_t_zero(mut m, ent, 0x28)
+    bios_test_fill(mut m, ent, 0, 0x28)
     assert card_first(mut m, fcb, b"bu00:NEGF", ent) == ent
     let nidx = (bios_r32(mut m, ent + 0x20) >> 6) - 1
     assert pads_t_call_tbl(mut m, 2, 0x1A, [0]) == 0

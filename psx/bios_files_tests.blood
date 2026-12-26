@@ -2,29 +2,14 @@ namespace psx
 
 // Tests for the files module.
 
-priv fn files_ft_le32(mut v: Vec<u8>, at: u64, x: u32) {
-    v[at] = (x & 0xFF).to_u8()
-    v[at + 1] = ((x >> 8) & 0xFF).to_u8()
-    v[at + 2] = ((x >> 16) & 0xFF).to_u8()
-    v[at + 3] = ((x >> 24) & 0xFF).to_u8()
-}
-
-priv fn files_ft_put(mut v: Vec<u8>, at: u64, bytes: [u8]) {
-    let i: u64 = 0
-    while i < bytes.len() {
-        v[at + i] = bytes[i]
-        i += 1
-    }
-}
-
 @overflow(wrap)
 priv fn files_ft_dir_rec(mut v: Vec<u8>, at: u64, name: [u8], lba: u32, size: u32, is_dir: bool) -> u64 {
     let nl = name.len()
     let len = 33 + nl + (if (33 + nl) % 2 != 0 { 1 } else { 0 })
     v[at] = len.to_u8()
     v[at + 1] = 0
-    files_ft_le32(mut v, at + 2, lba)
-    files_ft_le32(mut v, at + 10, size)
+    bios_test_le32(mut v, at + 2, lba)
+    bios_test_le32(mut v, at + 10, size)
     v[at + 25] = if is_dir { 2 } else { 0 }
     v[at + 32] = nl.to_u8()
     let i: u64 = 0
@@ -41,21 +26,21 @@ priv fn files_ft_make_iso(cnf: [u8], exe: [u8], extra_name: [u8]) -> Vec<u8> {
     let v = Vec.filled(sectors * 2048, 0u8)
     let vd: u64 = 16 * 2048
     v[vd] = 1
-    files_ft_put(mut v, vd + 1, b"CD001")
+    bios_test_put(mut v, vd + 1, b"CD001")
     v[vd + 6] = 1
-    files_ft_le32(mut v, vd + 80, sectors.to_u32())
-    files_ft_le32(mut v, vd + 132, 10)
-    files_ft_le32(mut v, vd + 140, 18)
+    bios_test_le32(mut v, vd + 80, sectors.to_u32())
+    bios_test_le32(mut v, vd + 132, 10)
+    bios_test_le32(mut v, vd + 140, 18)
     let rd: u64 = vd + 156
     v[rd] = 34
-    files_ft_le32(mut v, rd + 2, 19)
-    files_ft_le32(mut v, rd + 10, 2048)
+    bios_test_le32(mut v, rd + 2, 19)
+    bios_test_le32(mut v, rd + 10, 2048)
     v[rd + 25] = 2
     v[rd + 32] = 1
     v[rd + 33] = 0
     let pt: u64 = 18 * 2048
     v[pt] = 1
-    files_ft_le32(mut v, pt + 2, 19)
+    bios_test_le32(mut v, pt + 2, 19)
     v[pt + 6] = 1
     v[pt + 8] = 0
     let d: u64 = 19 * 2048
@@ -91,13 +76,13 @@ priv fn files_ft_make_iso(cnf: [u8], exe: [u8], extra_name: [u8]) -> Vec<u8> {
 @overflow(wrap)
 priv fn files_ft_make_exe(entry: u32, gp: u32, t_addr: u32, t_size: u32, b_addr: u32, b_size: u32) -> Vec<u8> {
     let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
-    files_ft_put(mut v, 0, b"PS-X EXE")
-    files_ft_le32(mut v, 0x10, entry)
-    files_ft_le32(mut v, 0x14, gp)
-    files_ft_le32(mut v, 0x18, t_addr)
-    files_ft_le32(mut v, 0x1C, t_size)
-    files_ft_le32(mut v, 0x28, b_addr)
-    files_ft_le32(mut v, 0x2C, b_size)
+    bios_test_put(mut v, 0, b"PS-X EXE")
+    bios_test_le32(mut v, 0x10, entry)
+    bios_test_le32(mut v, 0x14, gp)
+    bios_test_le32(mut v, 0x18, t_addr)
+    bios_test_le32(mut v, 0x1C, t_size)
+    bios_test_le32(mut v, 0x28, b_addr)
+    bios_test_le32(mut v, 0x2C, b_size)
     let a = Asm.new(t_addr)
     a.li(R_T0, 0x0018_0000)
     a.li(R_T1, 0xCAFE_BABE)
@@ -115,27 +100,10 @@ priv fn files_ft_make_exe(entry: u32, gp: u32, t_addr: u32, t_size: u32, b_addr:
     a.beq(0, 0, lp)
     let i: u32 = 0
     while i < a.words.len().to_u32() {
-        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        bios_test_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
         i += 1
     }
     v
-}
-
-@overflow(wrap)
-priv fn files_ft_supply(mut m: Machine, image: [u8]) {
-    let lba = m.bios_want
-    if lba < 0 { return }
-    let raw = Vec.filled(2352, 0u8)
-    let sec = (lba - 150).to_u64()
-    if lba >= 150 && (sec + 1) * 2048 <= image.len() {
-        let i: u64 = 0
-        while i < 2048 {
-            raw[16 + i] = image[sec * 2048 + i]
-            i += 1
-        }
-    }
-    cd_supply(mut m.cd, lba, raw.view_of())
-    m.bios_want = -1
 }
 
 @overflow(wrap)
@@ -156,7 +124,7 @@ priv fn files_ft_call(mut m: Machine, table: u32, n: u32, args: [u32], image: [u
     m.cpu.new_load_reg = 0
     let limit = m.cycle + 100_000_000
     while m.cycle < limit {
-        if m.bios_want >= 0 { files_ft_supply(mut m, image) }
+        if m.bios_want >= 0 { bios_test_supply(mut m, image) }
         bios_test_step(mut m)
         let p = m.cpu.pc
         if p == home || p == home + 4 { return m.cpu.r[2] }
@@ -165,37 +133,13 @@ priv fn files_ft_call(mut m: Machine, table: u32, n: u32, args: [u32], image: [u
     0
 }
 
-@overflow(wrap)
-priv fn files_ft_boot(mut m: Machine, image: [u8]) -> bool {
-    let limit = m.cycle + 200_000_000
-    let guard: u32 = 0
-    while m.cycle < limit && guard < 200000 {
-        if m.bios_want >= 0 { files_ft_supply(mut m, image) }
-        bios_test_step(mut m)
-        if bios_r32(mut m, 0x0018_0000) == 0xCAFE_BABE { return true }
-        guard += 1
-    }
-    false
-}
-
-@overflow(wrap)
-priv fn files_ft_make_machine(image: [u8]) -> Machine {
-    let m = Machine.new()
-    let rom = bios_rom()
-    for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
-    m.blood_bios = true
-    let d = disc_from_size(image.len(), image)
-    cd_insert(mut m.cd, move d)
-    m
-}
-
 test "bios files boot disc program" {
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nTCB = 4\r\nEVENT = 16\r\nSTACK = 801FFE00\r\n"
     let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert files_ft_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180004) == 1
     assert bios_r32(mut m, 0x180008) == 0
     assert bios_r32(mut m, 0x18000C) == 0x1234_5678
@@ -232,11 +176,11 @@ test "bios files open read cd" {
 @overflow(wrap)
 priv fn files_ft_make_exe_ret(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
     let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
-    files_ft_put(mut v, 0, b"PS-X EXE")
-    files_ft_le32(mut v, 0x10, entry)
-    files_ft_le32(mut v, 0x14, gp)
-    files_ft_le32(mut v, 0x18, t_addr)
-    files_ft_le32(mut v, 0x1C, t_size)
+    bios_test_put(mut v, 0, b"PS-X EXE")
+    bios_test_le32(mut v, 0x10, entry)
+    bios_test_le32(mut v, 0x14, gp)
+    bios_test_le32(mut v, 0x18, t_addr)
+    bios_test_le32(mut v, 0x1C, t_size)
     let a = Asm.new(t_addr)
     a.li(R_T0, 0x0018_0000)
     a.sw(R_A0, 0, R_T0)
@@ -248,7 +192,7 @@ priv fn files_ft_make_exe_ret(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> 
     a.jr(R_RA)
     let i: u32 = 0
     while i < a.words.len().to_u32() {
-        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        bios_test_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
         i += 1
     }
     v
@@ -455,11 +399,11 @@ test "bios files load and exec" {
 @overflow(wrap)
 priv fn files_ft_make_exe_load_exec(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
     let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
-    files_ft_put(mut v, 0, b"PS-X EXE")
-    files_ft_le32(mut v, 0x10, entry)
-    files_ft_le32(mut v, 0x14, gp)
-    files_ft_le32(mut v, 0x18, t_addr)
-    files_ft_le32(mut v, 0x1C, t_size)
+    bios_test_put(mut v, 0, b"PS-X EXE")
+    bios_test_le32(mut v, 0x10, entry)
+    bios_test_le32(mut v, 0x14, gp)
+    bios_test_le32(mut v, 0x18, t_addr)
+    bios_test_le32(mut v, 0x1C, t_size)
     let a = Asm.new(t_addr)
     a.li(R_T0, 0x801F_FE00)
     let br = a.bne_later(R_SP, R_T0)
@@ -485,19 +429,19 @@ priv fn files_ft_make_exe_load_exec(entry: u32, gp: u32, t_addr: u32, t_size: u3
     a.beq(0, 0, lp2)
     let i: u32 = 0
     while i < a.words.len().to_u32() {
-        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        bios_test_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
         i += 1
     }
-    files_ft_put(mut v, 0x800 + 0x200, b"cdrom:\\MAIN.EXE;1")
+    bios_test_put(mut v, 0x800 + 0x200, b"cdrom:\\MAIN.EXE;1")
     v
 }
 
 test "bios files boot missing cnf" {
     let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
     let image = files_ft_make_iso(b"", exe.view_of(), b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert files_ft_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180004) == 1
     assert bios_r32(mut m, 0x180010) == 0x801F_FF00
     assert bios_r8(mut m, 0x180) == 0
@@ -507,9 +451,9 @@ test "bios files load exec" {
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
     let exe = files_ft_make_exe_load_exec(0x10000, 0x1234_5678, 0x10000, 0x800)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert files_ft_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180004) == 0x801F_FD00
     assert (bios_r32(mut m, 0x180008) & 0x405) == 0x401
     // The disc's events are open and its interrupts let through before any program starts.
@@ -525,11 +469,11 @@ test "bios files load exec" {
 @overflow(wrap)
 priv fn files_ft_make_exe_warm(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
     let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
-    files_ft_put(mut v, 0, b"PS-X EXE")
-    files_ft_le32(mut v, 0x10, entry)
-    files_ft_le32(mut v, 0x14, gp)
-    files_ft_le32(mut v, 0x18, t_addr)
-    files_ft_le32(mut v, 0x1C, t_size)
+    bios_test_put(mut v, 0, b"PS-X EXE")
+    bios_test_le32(mut v, 0x10, entry)
+    bios_test_le32(mut v, 0x14, gp)
+    bios_test_le32(mut v, 0x18, t_addr)
+    bios_test_le32(mut v, 0x1C, t_size)
     let a = Asm.new(t_addr)
     a.li(R_T0, 0x801F_FF80)
     a.lw(R_T1, 0, R_T0)
@@ -560,7 +504,7 @@ priv fn files_ft_make_exe_warm(entry: u32, gp: u32, t_addr: u32, t_size: u32) ->
     a.beq(0, 0, lp2)
     let i: u32 = 0
     while i < a.words.len().to_u32() {
-        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        bios_test_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
         i += 1
     }
     v
@@ -570,9 +514,9 @@ test "bios files warm boot" {
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
     let exe = files_ft_make_exe_warm(0x10000, 0x1234_5678, 0x10000, 0x800)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert files_ft_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180004) == 0x801F_FE00
     assert bios_r32(mut m, 0x1FFF80) == 1
     assert (bios_r32(mut m, 0x180008) & 0x405) == 0
@@ -869,29 +813,29 @@ priv fn files_ft_make_iso_nested(cnf: [u8], exe: [u8], file: [u8]) -> Vec<u8> {
     let v = Vec.filled(sectors * 2048, 0u8)
     let vd: u64 = 16 * 2048
     v[vd] = 1
-    files_ft_put(mut v, vd + 1, b"CD001")
+    bios_test_put(mut v, vd + 1, b"CD001")
     v[vd + 6] = 1
-    files_ft_le32(mut v, vd + 80, sectors.to_u32())
-    files_ft_le32(mut v, vd + 132, 22)
-    files_ft_le32(mut v, vd + 140, 18)
+    bios_test_le32(mut v, vd + 80, sectors.to_u32())
+    bios_test_le32(mut v, vd + 132, 22)
+    bios_test_le32(mut v, vd + 140, 18)
     let rd: u64 = vd + 156
     v[rd] = 34
-    files_ft_le32(mut v, rd + 2, 19)
-    files_ft_le32(mut v, rd + 10, 2048)
+    bios_test_le32(mut v, rd + 2, 19)
+    bios_test_le32(mut v, rd + 10, 2048)
     v[rd + 25] = 2
     v[rd + 32] = 1
     v[rd + 33] = 0
     // path table at 18: root and DATA
     let pt: u64 = 18 * 2048
     v[pt] = 1
-    files_ft_le32(mut v, pt + 2, 19)
+    bios_test_le32(mut v, pt + 2, 19)
     v[pt + 6] = 1
     v[pt + 8] = 0
     let p2: u64 = pt + 10
     v[p2] = 4
-    files_ft_le32(mut v, p2 + 2, 23)
+    bios_test_le32(mut v, p2 + 2, 23)
     v[p2 + 6] = 1
-    files_ft_put(mut v, p2 + 8, b"DATA")
+    bios_test_put(mut v, p2 + 8, b"DATA")
     // root dir
     let d: u64 = 19 * 2048
     let n0 = Vec.new<u8>(); n0.push(0u8)
@@ -1042,21 +986,21 @@ priv fn files_ft_make_iso_empty_cnf(exe: [u8]) -> Vec<u8> {
     let v = Vec.filled(sectors * 2048, 0u8)
     let vd: u64 = 16 * 2048
     v[vd] = 1
-    files_ft_put(mut v, vd + 1, b"CD001")
+    bios_test_put(mut v, vd + 1, b"CD001")
     v[vd + 6] = 1
-    files_ft_le32(mut v, vd + 80, sectors.to_u32())
-    files_ft_le32(mut v, vd + 132, 10)
-    files_ft_le32(mut v, vd + 140, 18)
+    bios_test_le32(mut v, vd + 80, sectors.to_u32())
+    bios_test_le32(mut v, vd + 132, 10)
+    bios_test_le32(mut v, vd + 140, 18)
     let rd: u64 = vd + 156
     v[rd] = 34
-    files_ft_le32(mut v, rd + 2, 19)
-    files_ft_le32(mut v, rd + 10, 2048)
+    bios_test_le32(mut v, rd + 2, 19)
+    bios_test_le32(mut v, rd + 10, 2048)
     v[rd + 25] = 2
     v[rd + 32] = 1
     v[rd + 33] = 0
     let pt: u64 = 18 * 2048
     v[pt] = 1
-    files_ft_le32(mut v, pt + 2, 19)
+    bios_test_le32(mut v, pt + 2, 19)
     v[pt + 6] = 1
     v[pt + 8] = 0
     let d: u64 = 19 * 2048
@@ -1160,9 +1104,9 @@ test "bios files abort state and r31" {
 test "bios files empty cnf fallback" {
     let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
     let image = files_ft_make_iso_empty_cnf(exe.view_of())
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert files_ft_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180004) == 1
     assert bios_r32(mut m, 0x180010) == 0x801F_FF00
     assert files_ft_tty_has(m, "PSX.EXE")
@@ -1173,7 +1117,7 @@ test "bios files bogus lba" {
     let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
     // patch path table root directory LBA to bogus
-    files_ft_le32(mut image, 18 * 2048 + 2, 0xFFFF_FFFF)
+    bios_test_le32(mut image, 18 * 2048 + 2, 0xFFFF_FFFF)
     let m = bios_test_ours()
     let d = disc_from_size(image.len(), image.view_of())
     cd_insert(mut m.cd, move d)
@@ -1198,7 +1142,7 @@ test "bios files bogus lba" {
     }
     assert found != 0
     let rec = found - 33
-    files_ft_le32(mut image2, rec + 2, 0xFFFF_FFFF)
+    bios_test_le32(mut image2, rec + 2, 0xFFFF_FFFF)
     let m2 = bios_test_ours()
     let d2 = disc_from_size(image2.len(), image2.view_of())
     cd_insert(mut m2.cd, move d2)
@@ -1213,11 +1157,11 @@ test "bios files bss overflow and exec restore" {
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
     let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x1FFF80, 0xFFFF_FFFF)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_w32(mut m, 0x1FFF80, 0xDEAD_BEEF)
     bios_w32(mut m, 0x1FFF84, 0xCAFE_BABE)
     bios_test_step(mut m)
-    assert files_ft_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x1FFF84) == 0xCAFE_BABE
     // Exec with negative bss size clears exactly one word
     let exe2 = files_ft_make_exe_ret(0x10000, 0x1234_5678, 0x10000, 0x800)
@@ -1371,11 +1315,11 @@ test "bios files load from custom fs device" {
 @overflow(wrap)
 priv fn files_ft_make_exe_nested(entry: u32, gp: u32, t_addr: u32, t_size: u32) -> Vec<u8> {
     let v = Vec.filled(0x800 + t_size.to_u64(), 0u8)
-    files_ft_put(mut v, 0, b"PS-X EXE")
-    files_ft_le32(mut v, 0x10, entry)
-    files_ft_le32(mut v, 0x14, gp)
-    files_ft_le32(mut v, 0x18, t_addr)
-    files_ft_le32(mut v, 0x1C, t_size)
+    bios_test_put(mut v, 0, b"PS-X EXE")
+    bios_test_le32(mut v, 0x10, entry)
+    bios_test_le32(mut v, 0x14, gp)
+    bios_test_le32(mut v, 0x18, t_addr)
+    bios_test_le32(mut v, 0x1C, t_size)
     let a = Asm.new(t_addr)
     a.li(R_T0, 0x801F_FD00)
     let not2 = a.bne_later(R_SP, R_T0)
@@ -1409,10 +1353,10 @@ priv fn files_ft_make_exe_nested(entry: u32, gp: u32, t_addr: u32, t_size: u32) 
     a.beq(0, 0, l3)
     let i: u32 = 0
     while i < a.words.len().to_u32() {
-        files_ft_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
+        bios_test_le32(mut v, 0x800 + i.to_u64() * 4, a.words[i.to_u64()])
         i += 1
     }
-    files_ft_put(mut v, 0x800 + 0x200, b"cdrom:\\MAIN.EXE;1")
+    bios_test_put(mut v, 0x800 + 0x200, b"cdrom:\\MAIN.EXE;1")
     v
 }
 
@@ -1420,9 +1364,9 @@ test "bios files nested load exec" {
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
     let exe = files_ft_make_exe_nested(0x10000, 0x1234_5678, 0x10000, 0x800)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert files_ft_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180004) == 0x801F_FC00
 }
 
@@ -1430,11 +1374,11 @@ test "bios files boot failure hangs" {
     let cnf = b"BOOT = cdrom:\\NOFILE.EXE;1\r\n"
     let exe = files_ft_make_exe(0x10000, 0x1234_5678, 0x10000, 0x800, 0x10800, 0x20)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
     let i: u32 = 0
     while i < 4000 {
-        if m.bios_want >= 0 { files_ft_supply(mut m, image.view_of()) }
+        if m.bios_want >= 0 { bios_test_supply(mut m, image.view_of()) }
         bios_test_step(mut m)
         i += 1
     }

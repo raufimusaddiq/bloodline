@@ -2,28 +2,13 @@ namespace psx
 
 // ---- minimal disc/exe helpers for state boot tests ----
 
-priv fn zz_le32(mut v: Vec<u8>, at: u64, x: u32) {
-    v[at] = (x & 0xFF).to_u8()
-    v[at + 1] = ((x >> 8) & 0xFF).to_u8()
-    v[at + 2] = ((x >> 16) & 0xFF).to_u8()
-    v[at + 3] = ((x >> 24) & 0xFF).to_u8()
-}
-
-priv fn zz_put(mut v: Vec<u8>, at: u64, bytes: [u8]) {
-    let i: u64 = 0
-    while i < bytes.len() {
-        v[at + i] = bytes[i]
-        i += 1
-    }
-}
-
 @overflow(wrap)
-priv fn zz_dir_rec(mut v: Vec<u8>, at: u64, name: [u8], lba: u32, size: u32, is_dir: bool) -> u64 {
+priv fn state_t_dir_rec(mut v: Vec<u8>, at: u64, name: [u8], lba: u32, size: u32, is_dir: bool) -> u64 {
     let nl = name.len()
     let len = 33 + nl + (if (33 + nl) % 2 != 0 { 1 } else { 0 })
     v[at] = len.to_u8()
-    zz_le32(mut v, at + 2, lba)
-    zz_le32(mut v, at + 10, size)
+    bios_test_le32(mut v, at + 2, lba)
+    bios_test_le32(mut v, at + 10, size)
     v[at + 25] = if is_dir { 2 } else { 0 }
     v[at + 32] = nl.to_u8()
     let i: u64 = 0
@@ -35,25 +20,25 @@ priv fn zz_dir_rec(mut v: Vec<u8>, at: u64, name: [u8], lba: u32, size: u32, is_
 }
 
 @overflow(wrap)
-priv fn zz_make_iso(cnf: [u8], exe: [u8]) -> Vec<u8> {
+priv fn state_t_make_iso(cnf: [u8], exe: [u8]) -> Vec<u8> {
     let sectors: u64 = 40
     let v = Vec.filled(sectors * 2048, 0u8)
     let vd: u64 = 16 * 2048
     v[vd] = 1
-    zz_put(mut v, vd + 1, b"CD001")
+    bios_test_put(mut v, vd + 1, b"CD001")
     v[vd + 6] = 1
-    zz_le32(mut v, vd + 80, sectors.to_u32())
-    zz_le32(mut v, vd + 132, 10)
-    zz_le32(mut v, vd + 140, 18)
+    bios_test_le32(mut v, vd + 80, sectors.to_u32())
+    bios_test_le32(mut v, vd + 132, 10)
+    bios_test_le32(mut v, vd + 140, 18)
     let rd: u64 = vd + 156
     v[rd] = 34
-    zz_le32(mut v, rd + 2, 19)
-    zz_le32(mut v, rd + 10, 2048)
+    bios_test_le32(mut v, rd + 2, 19)
+    bios_test_le32(mut v, rd + 10, 2048)
     v[rd + 25] = 2
     v[rd + 32] = 1
     let pt: u64 = 18 * 2048
     v[pt] = 1
-    zz_le32(mut v, pt + 2, 19)
+    bios_test_le32(mut v, pt + 2, 19)
     v[pt + 6] = 1
     let d: u64 = 19 * 2048
     let n0 = Vec.new<u8>()
@@ -61,10 +46,10 @@ priv fn zz_make_iso(cnf: [u8], exe: [u8]) -> Vec<u8> {
     let n1 = Vec.new<u8>()
     n1.push(1u8)
     let p: u64 = d
-    p = zz_dir_rec(mut v, p, n0.view_of(), 19, 2048, true)
-    p = zz_dir_rec(mut v, p, n1.view_of(), 19, 2048, true)
-    p = zz_dir_rec(mut v, p, b"SYSTEM.CNF;1", 20, cnf.len().to_u32(), false)
-    p = zz_dir_rec(mut v, p, b"MAIN.EXE;1", 21, exe.len().to_u32(), false)
+    p = state_t_dir_rec(mut v, p, n0.view_of(), 19, 2048, true)
+    p = state_t_dir_rec(mut v, p, n1.view_of(), 19, 2048, true)
+    p = state_t_dir_rec(mut v, p, b"SYSTEM.CNF;1", 20, cnf.len().to_u32(), false)
+    p = state_t_dir_rec(mut v, p, b"MAIN.EXE;1", 21, exe.len().to_u32(), false)
     p = 0
     let i: u64 = 0
     while i < cnf.len() {
@@ -79,69 +64,28 @@ priv fn zz_make_iso(cnf: [u8], exe: [u8]) -> Vec<u8> {
     v
 }
 
-priv fn zz_make_exe(code: Asm) -> Vec<u8> {
+priv fn state_t_make_exe(code: Asm) -> Vec<u8> {
     let v = Vec.filled(0x1000, 0u8)
-    zz_put(mut v, 0, b"PS-X EXE")
-    zz_le32(mut v, 0x10, 0x10000)
-    zz_le32(mut v, 0x14, 0)
-    zz_le32(mut v, 0x18, 0x10000)
-    zz_le32(mut v, 0x1C, 0x800)
+    bios_test_put(mut v, 0, b"PS-X EXE")
+    bios_test_le32(mut v, 0x10, 0x10000)
+    bios_test_le32(mut v, 0x14, 0)
+    bios_test_le32(mut v, 0x18, 0x10000)
+    bios_test_le32(mut v, 0x1C, 0x800)
     let i: u32 = 0
     while i < code.words.len().to_u32() {
-        zz_le32(mut v, 0x800 + i.to_u64() * 4, code.words[i.to_u64()])
+        bios_test_le32(mut v, 0x800 + i.to_u64() * 4, code.words[i.to_u64()])
         i += 1
     }
     v
 }
 
-@overflow(wrap)
-priv fn zz_supply(mut m: Machine, image: [u8]) {
-    let lba = m.bios_want
-    if lba < 0 { return }
-    let raw = Vec.filled(2352, 0u8)
-    let sec = (lba - 150).to_u64()
-    if lba >= 150 && (sec + 1) * 2048 <= image.len() {
-        let i: u64 = 0
-        while i < 2048 {
-            raw[16 + i] = image[sec * 2048 + i]
-            i += 1
-        }
-    }
-    cd_supply(mut m.cd, lba, raw.view_of())
-    m.bios_want = -1
-}
-
-@overflow(wrap)
-priv fn zz_make_machine(image: [u8]) -> Machine {
-    let m = Machine.new()
-    let rom = bios_rom()
-    for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
-    m.blood_bios = true
-    let d = disc_from_size(image.len(), image)
-    cd_insert(mut m.cd, move d)
-    m
-}
-
-@overflow(wrap)
-priv fn zz_boot(mut m: Machine, image: [u8]) -> bool {
-    let limit = m.cycle + 200_000_000
-    let guard: u32 = 0
-    while m.cycle < limit && guard < 300000 {
-        if m.bios_want >= 0 { zz_supply(mut m, image) }
-        bios_test_step(mut m)
-        if bios_r32(mut m, 0x180000) == 0xCAFE_BABE { return true }
-        guard += 1
-    }
-    false
-}
-
-priv fn zz_call_a(mut a: Asm, tbl_base: u32, n: u32) {
+priv fn state_t_call_a(mut a: Asm, tbl_base: u32, n: u32) {
     a.li(R_T0, tbl_base)
     a.li(R_T1, n)
     a.jalr(R_T0)
 }
 
-priv fn zz_loop(mut a: Asm) -> u32 {
+priv fn state_t_loop(mut a: Asm) -> u32 {
     let lp = a.here()
     a.beq(0, 0, lp)
     lp
@@ -160,7 +104,7 @@ test "bios state garbage area after boot and stacktop config" {
     a.li(R_A0, 0x180008)
     a.li(R_A1, 0x18000C)
     a.li(R_A2, 0x180010)
-    zz_call_a(mut a, 0xA0, 0x9D)
+    state_t_call_a(mut a, 0xA0, 0x9D)
     // Warm boot and record GetConf stacktop again at 0x180014.
     a.li(R_T0, 0x1FFF80)
     a.lw(R_T1, 0, R_T0)
@@ -171,7 +115,7 @@ test "bios state garbage area after boot and stacktop config" {
     a.li(R_T0, 0x180014)
     a.li(R_T1, 0)
     a.sw(R_T1, 0, R_T0)
-    zz_call_a(mut a, 0xA0, 0xA0)
+    state_t_call_a(mut a, 0xA0, 0xA0)
     let dead = a.here()
     a.beq(0, 0, dead)
     a.land(second)
@@ -181,17 +125,17 @@ test "bios state garbage area after boot and stacktop config" {
     a.li(R_A0, 0x180018)
     a.li(R_A1, 0x18001C)
     a.li(R_A2, 0x180020)
-    zz_call_a(mut a, 0xA0, 0x9D)
+    state_t_call_a(mut a, 0xA0, 0x9D)
     a.li(R_T0, 0x180000)
     a.li(R_T1, 0xCAFE_BABE)
     a.sw(R_T1, 0, R_T0)
-    let _ = zz_loop(mut a)
-    let exe = zz_make_exe(a)
+    let _ = state_t_loop(mut a)
+    let exe = state_t_make_exe(a)
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
-    let image = zz_make_iso(cnf, exe.view_of())
-    let m = zz_make_machine(image.view_of())
+    let image = state_t_make_iso(cnf, exe.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert zz_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     // The garbage word at 0 is the smashed exception vector opcode.
     assert bios_r32(mut m, 0x180004) == 3
     // GetConf reports the stacktop from SYSTEM.CNF, cold and after warm.
@@ -201,32 +145,23 @@ test "bios state garbage area after boot and stacktop config" {
 
 test "bios state A45 restores four opcodes and dispatcher t0" {
     let a = bios_test_ours()
-    let b = bios_test_open()
     let addrs: [u32; 3] = [0xAC, 0xBC, 0xCC]
     for at in addrs {
         bios_w32(mut a, at, 0xDEAD_BEEF)
-        bios_w32(mut b, at, 0xDEAD_BEEF)
     }
     let _ = bios_test_call(mut a, 0, 0x45, [])
-    let _ = bios_test_call(mut b, 0, 0x45, [])
     for at in addrs {
         assert bios_r32(mut a, at) == 0
-        assert bios_r32(mut b, at) == 0
     }
     // The dispatchers leave t0 as the table identifier (a0/b0/c0).
     a.cpu.r[8] = 0x1234_5678
-    b.cpu.r[8] = 0x1234_5678
     let _ = bios_test_call(mut a, 0, 0x57, [])
-    let _ = bios_test_call(mut b, 0, 0x57, [])
     assert a.cpu.r[8] == 0xA0
-    assert b.cpu.r[8] == 0xA0
     let _ = bios_test_call(mut a, 2, 0x0E, [])
-    let _ = bios_test_call(mut b, 2, 0x0E, [])
     assert a.cpu.r[8] == 0xC0
-    assert b.cpu.r[8] == 0xC0
 }
 
-priv fn zz_warm_exe_lib() -> Asm {
+priv fn state_t_warm_exe_lib() -> Asm {
     let a = Asm.new(0x10000)
     a.li(R_T0, 0x1FFF80)
     a.lw(R_T1, 0, R_T0)
@@ -236,35 +171,35 @@ priv fn zz_warm_exe_lib() -> Asm {
     a.sw(R_T1, 0, R_T0)
     // Advance libc rand seed.
     a.li(R_A0, 0x1234_5678)
-    zz_call_a(mut a, 0xA0, 0x30)
-    zz_call_a(mut a, 0xA0, 0x2F)
+    state_t_call_a(mut a, 0xA0, 0x30)
+    state_t_call_a(mut a, 0xA0, 0x2F)
     // Initialize user heap and allocate a block.
     a.li(R_A0, 0x8004_0000)
     a.li(R_A1, 0x100)
-    zz_call_a(mut a, 0xA0, 0x39)
+    state_t_call_a(mut a, 0xA0, 0x39)
     a.li(R_A0, 16)
-    zz_call_a(mut a, 0xA0, 0x33)
+    state_t_call_a(mut a, 0xA0, 0x33)
     // Set card find mode.
     a.li(R_A0, 5)
-    zz_call_a(mut a, 0xC0, 0x1A)
+    state_t_call_a(mut a, 0xC0, 0x1A)
     // Enable extra interrupt masks.
     a.li(R_T0, 0x1F80_1074)
     a.li(R_T1, 0x7FF)
     a.sw(R_T1, 0, R_T0)
-    zz_call_a(mut a, 0xA0, 0xA0)
+    state_t_call_a(mut a, 0xA0, 0xA0)
     let dead = a.here()
     a.beq(0, 0, dead)
     a.land(second)
     // Record rand, malloc-before-init, card find mode, IMASK.
     a.li(R_T2, 0x180000)
-    zz_call_a(mut a, 0xA0, 0x2F)
+    state_t_call_a(mut a, 0xA0, 0x2F)
     a.li(R_T2, 0x180000)
     a.sw(R_V0, 4, R_T2)
     a.li(R_A0, 16)
-    zz_call_a(mut a, 0xA0, 0x33)
+    state_t_call_a(mut a, 0xA0, 0x33)
     a.li(R_T2, 0x180000)
     a.sw(R_V0, 8, R_T2)
-    zz_call_a(mut a, 0xC0, 0x1D)
+    state_t_call_a(mut a, 0xC0, 0x1D)
     a.li(R_T2, 0x180000)
     a.sw(R_V0, 0x0C, R_T2)
     a.li(R_T0, 0x1F80_1074)
@@ -273,18 +208,18 @@ priv fn zz_warm_exe_lib() -> Asm {
     a.sw(R_T1, 0x10, R_T2)
     a.li(R_T1, 0xCAFE_BABE)
     a.sw(R_T1, 0, R_T2)
-    let _ = zz_loop(mut a)
+    let _ = state_t_loop(mut a)
     a
 }
 
 test "bios state warm boot resets lib pads and interrupt mask" {
-    let a = zz_warm_exe_lib()
-    let exe = zz_make_exe(a)
+    let a = state_t_warm_exe_lib()
+    let exe = state_t_make_exe(a)
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
-    let image = zz_make_iso(cnf, exe.view_of())
-    let m = zz_make_machine(image.view_of())
+    let image = state_t_make_iso(cnf, exe.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert zz_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     let fresh = bios_test_ours()
     let exp_rand = bios_test_call(mut fresh, 0, 0x2F, [])
     let exp_malloc = bios_test_call(mut fresh, 0, 0x33, [16])
@@ -295,7 +230,7 @@ test "bios state warm boot resets lib pads and interrupt mask" {
     assert (bios_r32(mut m, 0x180010) & 0xFFFF) == 0xC
 }
 
-priv fn zz_warm_exe_table() -> Asm {
+priv fn state_t_warm_exe_table() -> Asm {
     let a = Asm.new(0x10000)
     a.li(R_T0, 0x1FFF80)
     a.lw(R_T1, 0, R_T0)
@@ -307,7 +242,7 @@ priv fn zz_warm_exe_table() -> Asm {
     a.li(R_T0, 0x200 + 0x1B * 4)
     a.li(R_T1, 0xDEAD_BEEF)
     a.sw(R_T1, 0, R_T0)
-    zz_call_a(mut a, 0xA0, 0xA0)
+    state_t_call_a(mut a, 0xA0, 0xA0)
     let dead = a.here()
     a.beq(0, 0, dead)
     a.land(second)
@@ -318,23 +253,23 @@ priv fn zz_warm_exe_table() -> Asm {
     a.sw(R_T1, 4, R_T2)
     a.li(R_T1, 0xCAFE_BABE)
     a.sw(R_T1, 0, R_T2)
-    let _ = zz_loop(mut a)
+    let _ = state_t_loop(mut a)
     a
 }
 
 test "bios state warm boot restores call tables" {
-    let a = zz_warm_exe_table()
-    let exe = zz_make_exe(a)
+    let a = state_t_warm_exe_table()
+    let exe = state_t_make_exe(a)
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
-    let image = zz_make_iso(cnf, exe.view_of())
-    let m = zz_make_machine(image.view_of())
+    let image = state_t_make_iso(cnf, exe.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert zz_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     let fresh = bios_test_ours()
     assert bios_r32(mut m, 0x180004) == bios_r32(mut fresh, 0x200 + 0x1B * 4)
 }
 
-priv fn zz_extra_warm_exe_conf() -> Asm {
+priv fn state_t_extra_warm_exe_conf() -> Asm {
     let a = Asm.new(0x10000)
     a.li(R_T0, 0x1FFF80)
     a.lw(R_T1, 0, R_T0)
@@ -345,64 +280,165 @@ priv fn zz_extra_warm_exe_conf() -> Asm {
     a.li(R_A0, 32)
     a.li(R_A1, 8)
     a.li(R_A2, 0x801F_FC00)
-    zz_call_a(mut a, 0xA0, 0x9C)
-    zz_call_a(mut a, 0xA0, 0xA0)
+    state_t_call_a(mut a, 0xA0, 0x9C)
+    state_t_call_a(mut a, 0xA0, 0xA0)
     let dead = a.here()
     a.beq(0, 0, dead)
     a.land(second)
     a.li(R_A0, 0x180008)
     a.li(R_A1, 0x18000C)
     a.li(R_A2, 0x180010)
-    zz_call_a(mut a, 0xA0, 0x9D)
+    state_t_call_a(mut a, 0xA0, 0x9D)
     a.li(R_T0, 0x180000)
     a.sw(R_SP, 0x14, R_T0)
     a.li(R_T1, 0xCAFE_BABE)
     a.sw(R_T1, 0, R_T0)
-    let _ = zz_loop(mut a)
+    let _ = state_t_loop(mut a)
     a
 }
 
 test "bios state warm boot keeps setconf configuration" {
-    let a = zz_extra_warm_exe_conf()
-    let exe = zz_make_exe(a)
+    let a = state_t_extra_warm_exe_conf()
+    let exe = state_t_make_exe(a)
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
-    let image = zz_make_iso(cnf, exe.view_of())
-    let m = zz_make_machine(image.view_of())
+    let image = state_t_make_iso(cnf, exe.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    assert zz_boot(mut m, image.view_of())
+    assert bios_test_boot(mut m, image.view_of())
     assert bios_r32(mut m, 0x180008) == 32
     assert bios_r32(mut m, 0x18000C) == 8
     assert bios_r32(mut m, 0x180010) == 0x801F_FC00
     assert bios_r32(mut m, 0x180014) == 0x801F_FC00
 }
 
-@overflow(wrap)
-priv fn zz_lcg(x: u32) -> u32 { x * 1103515245u32 + 12345u32 }
-
-test "bios state setconf random matches OpenBIOS" {
+test "bios state SetConf keeps random sizes and stack" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let out: u32 = 0x8002_2000
     let x: u32 = 0x1234_5678
     let n: u32 = 0
     while n < 32 {
-        x = zz_lcg(x)
+        x = bios_test_lcg(x)
         let ev = 5 + ((x >> 16) % 60)
-        x = zz_lcg(x)
+        x = bios_test_lcg(x)
         let th = 1 + ((x >> 16) % 12)
-        x = zz_lcg(x)
+        x = bios_test_lcg(x)
         let st = 0x801F_0000 + ((x >> 2) & 0xFFC)
         bios_test_call(mut a, 0, 0x9C, [ev, th, st])
-        bios_test_call(mut b, 0, 0x9C, [ev, th, st])
         bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-        bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
-        assert bios_r32(mut a, out) == bios_r32(mut b, out)
-        assert bios_r32(mut a, out + 4) == bios_r32(mut b, out + 4)
-        assert bios_r32(mut a, out + 8) == bios_r32(mut b, out + 8)
+        d.push(bios_r32(mut a, out))
+        d.push(bios_r32(mut a, out + 4))
+        d.push(bios_r32(mut a, out + 8))
         assert bios_r32(mut a, out) == ev
         assert bios_r32(mut a, out + 4) == th
         assert bios_r32(mut a, out + 8) == st
-        assert a.cpu.sr == b.cpu.sr
+        d.push(a.cpu.sr)
         n += 1
     }
+    assert d.gives(0x3084_3CE3)
+}
+
+test "bios state warm resets gpu gte and mutes spu" {
+    let a = Asm.new(0x10000)
+    a.li(R_T0, 0x1FFF80)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    let second = a.bne_later(R_T1, 0)
+    a.li(R_T1, 1)
+    a.sw(R_T1, 0, R_T0)
+    // display off GP1 03h param 1
+    a.li(R_T0, 0x1F80_1814)
+    a.li(R_T1, 0x0300_0001)
+    a.sw(R_T1, 0, R_T0)
+    // GTE c24=0x11110000, c25=0x22220000
+    a.li(R_T0, 0x1111_0000)
+    a.word(0x48C8_C000)
+    a.li(R_T0, 0x2222_0000)
+    a.word(0x48C8_C800)
+    // SPU main volume L/R and reverb L/R
+    a.li(R_T0, 0x1F80_1D80)
+    a.li(R_T1, 0x1111_2222)
+    a.sw(R_T1, 0, R_T0)
+    a.li(R_T0, 0x1F80_1D84)
+    a.li(R_T1, 0x3333_4444)
+    a.sw(R_T1, 0, R_T0)
+    // Read SPU DTA/DTC from cold handoff into 0x1FFF90/0x1FFF94.
+    a.li(R_T0, 0x1F80_1DA6)
+    a.imm(37, R_T0, R_T1, 0)
+    a.nop()
+    a.li(R_T2, 0x1FFF90)
+    a.sw(R_T1, 0, R_T2)
+    a.li(R_T0, 0x1F80_1DAC)
+    a.imm(37, R_T0, R_T1, 0)
+    a.nop()
+    a.sw(R_T1, 4, R_T2)
+    // warm boot
+    a.li(R_T0, 0xA0)
+    a.li(R_T1, 0xA0)
+    a.jalr(R_T0)
+    let dead = a.here()
+    a.beq(0, 0, dead)
+    a.land(second)
+    a.li(R_T2, 0x180000)
+    a.li(R_T0, 0x1F80_1814)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    a.sw(R_T1, 4, R_T2)
+    a.word(0x4848_C000) // cfc2 t0, $24
+    a.nop()
+    a.li(R_T2, 0x180000)
+    a.sw(R_T0, 8, R_T2)
+    a.word(0x4848_C800) // cfc2 t0, $25
+    a.nop()
+    a.sw(R_T0, 0xC, R_T2)
+    a.li(R_T0, 0x1F80_1D80)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    a.sw(R_T1, 0x10, R_T2)
+    a.li(R_T0, 0x1F80_1D84)
+    a.lw(R_T1, 0, R_T0)
+    a.nop()
+    a.sw(R_T1, 0x14, R_T2)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T2)
+    let _ = state_t_loop(mut a)
+    let exe = state_t_make_exe(a)
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
+    let image = state_t_make_iso(cnf, exe.view_of())
+    let m = bios_test_disc_machine(image.view_of())
+    bios_test_step(mut m)
+    assert bios_test_boot(mut m, image.view_of())
+    // The SPU transfer address and control, as the cold boot leaves them for the program.
+    assert bios_r32(mut m, 0x1FFF90) == 0xE128
+    assert bios_r32(mut m, 0x1FFF94) == 4
+    // Warm boot leaves the display on, the logo's GTE projection, and the SPU muted.
+    assert bios_r32(mut m, 0x180004) == 0x1400_2000
+    assert bios_r32(mut m, 0x180008) == 0x0140_0000
+    assert bios_r32(mut m, 0x18000C) == 0x00F0_0000
+    assert bios_r32(mut m, 0x180010) == 0
+    assert bios_r32(mut m, 0x180014) == 0
+}
+
+test "bios state boot program return calls systemerror b 38c" {
+    let a = Asm.new(0x10000)
+    // Hook A(1Bh) (strlen) to observe a0/a1 of the boot-return SystemError call.
+    a.li(R_T0, 0x200 + 0xA1 * 4)
+    a.li(R_T1, 0x10200)
+    a.sw(R_T1, 0, R_T0)
+    a.jr(R_RA)
+    while a.here() < 0x10200 { a.nop() }
+    a.li(R_T0, 0x180000)
+    a.sw(R_A0, 4, R_T0)
+    a.sw(R_A1, 8, R_T0)
+    a.li(R_T1, 0xCAFE_BABE)
+    a.sw(R_T1, 0, R_T0)
+    let _ = state_t_loop(mut a)
+    let exe = state_t_make_exe(a)
+    let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\nSTACK = 801FFE00\r\n"
+    let image = state_t_make_iso(cnf, exe.view_of())
+    let m = bios_test_disc_machine(image.view_of())
+    bios_test_step(mut m)
+    assert bios_test_boot(mut m, image.view_of())
+    assert bios_r32(mut m, 0x180004) == 0x42
+    assert bios_r32(mut m, 0x180008) == 0x38C
 }

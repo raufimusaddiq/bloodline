@@ -1,174 +1,95 @@
 namespace psx
 
-@overflow(wrap)
-priv fn zz_t_record(mut m: Machine, code: u32, log: u32) {
-    let a = Asm.new(code)
-    a.li(R_T0, log)
-    a.lw(R_T1, 0, R_T0)
-    a.nop()
-    a.addiu(R_T1, R_T1, 1)
-    a.sw(R_T1, 0, R_T0)
-    a.addiu(R_T1, R_T1, 0xFFFF)
-    a.reg(0, R_T1, R_T1, 3)
-    a.reg(33, R_T1, R_T1, R_T0)
-    a.sw(R_A0, 4, R_T1)
-    a.sw(R_A1, 8, R_T1)
-    a.jr(R_RA)
-    bios_place(mut m, a)
-}
-
-@overflow(wrap)
-priv fn zz_t_install_log(mut m: Machine, log: u32, code: u32) {
-    zz_t_record(mut m, code, log)
-    bios_w32(mut m, log, 0)
-    bios_w32(mut m, BIOS_TABLE_B + 7 * 4, code)
-}
-
 test "bios pads slot2 multi block probe" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let fcb: u32 = 0x8002_0000
     let ent: u32 = 0x8002_0100
     let src: u32 = 0x8003_0000
     let dst: u32 = 0x8004_0000
-    let name: u32 = 0x8002_1000
-    assert pads_t_call_tbl(mut ours, 1, 0x4A, [0]) == pads_t_call_tbl(mut open, 1, 0x4A, [0])
-    assert pads_t_call_tbl(mut ours, 1, 0x4B, []) == pads_t_call_tbl(mut open, 1, 0x4B, [])
-    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == pads_t_call_tbl(mut open, 0, 0x55, [])
+    assert pads_t_call_tbl(mut ours, 1, 0x4A, [0]) == 0
+    assert pads_t_call_tbl(mut ours, 1, 0x4B, []) == 1
+    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == 0
     // format both slots
     for slot in 0u32..2 {
         let did = slot * 0x10
         pads_t_fcb(mut ours, fcb, did, 0)
-        pads_t_fcb(mut open, fcb, did, 0)
-        assert card_format(mut ours, if slot == 0 { b"bu00:" } else { b"bu10:" }) == pads_t_call_tbl(mut open, 0, 0x6D, [fcb])
-        assert pads_t_same_card(ours, open, slot)
+        d.push(card_format(mut ours, if slot == 0 { b"bu00:" } else { b"bu10:" }))
+        d.card(ours, slot)
     }
+    assert d.gives(0xBF22_501D)
     // create 3 block file on slot 2
     pads_t_fcb(mut ours, fcb, 0x10, 0x0003_0200)
-    pads_t_fcb(mut open, fcb, 0x10, 0x0003_0200)
-    pads_t_put(mut open, name, "SLOT2F")
-    assert card_open(mut ours, fcb, b"bu10:SLOT2F", 0x0003_0200) == pads_t_call_tbl(mut open, 0, 0x65, [fcb, name, 0x0003_0200])
-    assert pads_t_fcb_eq(mut ours, mut open, fcb)
-    assert pads_t_same_card(ours, open, 1)
+    assert card_open(mut ours, fcb, b"bu10:SLOT2F", 0x0003_0200) == 0
+    d.fcb(mut ours, fcb)
+    d.card(ours, 1)
     pads_t_fill(mut ours, src, 0x6000, 3)
-    pads_t_fill(mut open, src, 0x6000, 3)
     bios_w32(mut ours, fcb, 2)
-    bios_w32(mut open, fcb, 2)
     let wo = card_write(mut ours, fcb, src, 0x6000)
-    let wp = pads_t_call_tbl(mut open, 0, 0x67, [fcb, src, 0x6000])
-    assert wo == wp
     assert wo == 0x6000
-    assert pads_t_fcb_eq(mut ours, mut open, fcb)
-    assert pads_t_same_card(ours, open, 1)
+    d.fcb(mut ours, fcb)
+    d.card(ours, 1)
     pads_t_fcb(mut ours, fcb, 0x10, 1)
-    pads_t_fcb(mut open, fcb, 0x10, 1)
-    pads_t_put(mut open, name, "SLOT2F")
-    assert card_open(mut ours, fcb, b"bu10:SLOT2F", 1) == pads_t_call_tbl(mut open, 0, 0x65, [fcb, name, 1])
-    pads_t_zero(mut ours, dst, 0x6000)
-    pads_t_zero(mut open, dst, 0x6000)
+    assert card_open(mut ours, fcb, b"bu10:SLOT2F", 1) == 0
+    bios_test_fill(mut ours, dst, 0, 0x6000)
     let ro = card_read(mut ours, fcb, dst, 0x6000)
-    let rp = pads_t_call_tbl(mut open, 0, 0x66, [fcb, dst, 0x6000])
-    assert ro == rp
     assert ro == 0x6000
-    assert pads_t_fcb_eq(mut ours, mut open, fcb)
-    assert pads_t_same_region(mut ours, mut open, dst, 0x6000)
+    d.fcb(mut ours, fcb)
+    d.mem(mut ours, dst, 0x6000)
+    assert d.gives(0x5814_9BD5)
     // partial / odd lengths and past end
     let lets: [u32; 6] = [0, 1, 0x7F, 0x80, 0x81, 0xFFFF_FFFF]
     for l in lets {
         pads_t_fcb(mut ours, fcb, 0x10, 1)
-        pads_t_fcb(mut open, fcb, 0x10, 1)
-        pads_t_put(mut open, name, "SLOT2F")
-        assert card_open(mut ours, fcb, b"bu10:SLOT2F", 1) == pads_t_call_tbl(mut open, 0, 0x65, [fcb, name, 1])
+        d.push(card_open(mut ours, fcb, b"bu10:SLOT2F", 1))
         bios_w32(mut ours, fcb + 0x10, 0x40)
-        bios_w32(mut open, fcb + 0x10, 0x40)
         pads_t_fill(mut ours, dst, 0x200, 9)
-        pads_t_fill(mut open, dst, 0x200, 9)
         let a = card_read(mut ours, fcb, dst, l)
-        let b = pads_t_call_tbl(mut open, 0, 0x66, [fcb, dst, l])
-        assert a == b
-        assert pads_t_fcb_eq(mut ours, mut open, fcb)
-        assert pads_t_same_region(mut ours, mut open, dst, 0x200)
+        d.push(a)
+        d.fcb(mut ours, fcb)
+        d.mem(mut ours, dst, 0x200)
     }
+    assert d.gives(0xBA40_73C5)
     // first/next slot 2
     pads_t_fcb(mut ours, fcb, 0x10, 0)
-    pads_t_fcb(mut open, fcb, 0x10, 0)
-    pads_t_zero(mut ours, ent, 0x28)
-    pads_t_zero(mut open, ent, 0x28)
-    pads_t_put(mut open, name, "SLOT*")
+    bios_test_fill(mut ours, ent, 0, 0x28)
     let eo = card_first(mut ours, fcb, b"bu10:SLOT*", ent)
-    let ep = pads_t_call_tbl(mut open, 0, 0x69, [fcb, name, ent])
-    assert (eo != 0) == (ep != 0)
-    assert pads_t_same_region(mut ours, mut open, ent, 0x28)
+    assert (eo != 0)
+    d.mem(mut ours, ent, 0x28)
+    assert d.gives(0x7899_52E5)
     // erase/undelete/rename slot2
     pads_t_fcb(mut ours, fcb, 0x10, 0)
-    pads_t_fcb(mut open, fcb, 0x10, 0)
-    pads_t_put(mut open, name, "SLOT2F")
-    assert card_erase(mut ours, b"bu10:SLOT2F") == pads_t_call_tbl(mut open, 0, 0x6B, [fcb, name])
-    assert pads_t_same_card(ours, open, 1)
+    assert card_erase(mut ours, b"bu10:SLOT2F") == 0
+    d.card(ours, 1)
     assert card_undelete(mut ours, b"bu10:SLOT2F") == 0
-    // sync openbios frame via low level write
-    let i: u32 = 0
-    while i < 15 * 128 {
-        // write all directory sectors from ours to open
-        let sec = 1 + i / 128
-        let off = sec * 128 + i % 128
-        let v = sio_card_peek(ours.sio, 1, off)
-        sio_card_poke(mut open.sio, 1, off, v)
-        i += 1
-    }
-    assert pads_t_same_card(ours, open, 1)
-    assert pads_t_call_tbl(mut open, 0, 0x55, []) == 0
+    d.card(ours, 1)
     assert pads_t_call_tbl(mut ours, 0, 0x55, []) == 0
-    assert pads_t_same_card(ours, open, 1)
-    pads_t_put(mut open, name, "SLOT2F")
-    pads_t_put(mut open, name + 0x40, "SLOT2G")
+    d.card(ours, 1)
     let r1 = card_rename(mut ours, b"bu10:SLOT2F", b"bu10:SLOT2G")
-    let r2 = pads_t_call_tbl(mut open, 0, 0x6E, [fcb, name, fcb, name + 0x40])
-    dbg(r1)
-    dbg(r2)
-    assert r1 == r2
-    if !pads_t_same_card(ours, open, 1) {
-        let q: u32 = 0
-        while q < 131072 {
-            if sio_card_peek(ours.sio, 1, q) != sio_card_peek(open.sio, 1, q) {
-                dbg(q)
-                dbg(sio_card_peek(ours.sio, 1, q))
-                dbg(sio_card_peek(open.sio, 1, q))
-                assert false
-            }
-            q += 1
-        }
-    }
-    assert pads_t_same_card(ours, open, 1)
-    let _ = 0u32
+    assert r1 == 0
+    d.card(ours, 1)
+    assert d.gives(0x5C1C_B3F1)
 }
 
 test "bios files leading spaces on card slot2" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
     let path: u32 = 0x8002_2000
-    assert pads_t_call_tbl(mut ours, 1, 0x4A, [0]) == pads_t_call_tbl(mut open, 1, 0x4A, [0])
-    assert pads_t_call_tbl(mut ours, 1, 0x4B, []) == pads_t_call_tbl(mut open, 1, 0x4B, [])
-    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == pads_t_call_tbl(mut open, 0, 0x55, [])
-    pads_t_put(mut ours, path, "bu10:SPACED")
-    pads_t_put(mut open, path, "bu10:SPACED")
+    assert pads_t_call_tbl(mut ours, 1, 0x4A, [0]) == 0
+    assert pads_t_call_tbl(mut ours, 1, 0x4B, []) == 1
+    assert pads_t_call_tbl(mut ours, 0, 0x55, []) == 0
+    bios_test_str(mut ours, path, "bu10:SPACED")
     // create through B32 so both interpret the full path
-    assert pads_t_call_tbl(mut ours, 1, 0x32, [path, 0x0001_0200]) == pads_t_call_tbl(mut open, 1, 0x32, [path, 0x0001_0200])
-    pads_t_put(mut ours, path, "  bu10:SPACED")
-    pads_t_put(mut open, path, "  bu10:SPACED")
+    assert pads_t_call_tbl(mut ours, 1, 0x32, [path, 0x0001_0200]) == 2
+    bios_test_str(mut ours, path, "  bu10:SPACED")
     let a = pads_t_call_tbl(mut ours, 1, 0x32, [path, 1])
-    let b = pads_t_call_tbl(mut open, 1, 0x32, [path, 1])
-    dbg(a)
-    dbg(b)
-    assert a == b
-    let _ = 0u32
+    assert a == 3
 }
 
-priv fn zz_t_boot_one(cnf: [u8], exe: [u8]) -> (bool, Machine, Vec<u8>) {
+priv fn odd_t_boot_one(cnf: [u8], exe: [u8]) -> (bool, Machine, Vec<u8>) {
     let image = files_ft_make_iso(cnf, exe, b"")
-    let m = files_ft_make_machine(image.view_of())
+    let m = bios_test_disc_machine(image.view_of())
     bios_test_step(mut m)
-    let ok = files_ft_boot(mut m, image.view_of())
+    let ok = bios_test_boot(mut m, image.view_of())
     (ok, m, move image)
 }
 
@@ -186,36 +107,26 @@ test "bios files boot cnf odd forms" {
     ];
     for i in 0u32..8u32 {
         let cnf = std.bytes.of_str(forms[i.to_u64()]).view_of()
-        let (ok0, m0, image) = zz_t_boot_one(cnf, exe.view_of())
-        let m = m0
-        dbg(i)
-        dbg(ok0)
-        if i == 2 {
-            dbg(bios_r32(mut m, 0x180))
-        }
-        if i == 6 {
-            dbg(bios_r32(mut m, 0x180010))
-        }
+        let (ok0, _, _) = odd_t_boot_one(cnf, exe.view_of())
         assert ok0
     }
-    let _ = 0u32
 }
 
-priv fn zz_t_make_odd_exe(t_size: u32) -> Vec<u8> {
+priv fn odd_t_make_odd_exe(t_size: u32) -> Vec<u8> {
     let v = Vec.filled(0x1000, 0u8)
-    files_ft_put(mut v, 0, b"PS-X EXE")
-    files_ft_le32(mut v, 0x10, 0x10000)
-    files_ft_le32(mut v, 0x14, 0x1234_5678)
-    files_ft_le32(mut v, 0x18, 0x10000)
-    files_ft_le32(mut v, 0x1C, t_size)
-    files_ft_le32(mut v, 0x800, 0xDEAD_BEEF)
-    files_ft_le32(mut v, 0x804, 0xCAFE_BABE)
+    bios_test_put(mut v, 0, b"PS-X EXE")
+    bios_test_le32(mut v, 0x10, 0x10000)
+    bios_test_le32(mut v, 0x14, 0x1234_5678)
+    bios_test_le32(mut v, 0x18, 0x10000)
+    bios_test_le32(mut v, 0x1C, t_size)
+    bios_test_le32(mut v, 0x800, 0xDEAD_BEEF)
+    bios_test_le32(mut v, 0x804, 0xCAFE_BABE)
     v
 }
 
 test "bios files load odd t_size" {
     let cnf = b"BOOT = cdrom:\\MAIN.EXE;1\r\n"
-    let exe = zz_t_make_odd_exe(0x8000_0000)
+    let exe = odd_t_make_odd_exe(0x8000_0000)
     let image = files_ft_make_iso(cnf, exe.view_of(), b"")
     let m = bios_test_ours()
     let d = disc_from_size(image.len(), image.view_of())
@@ -240,21 +151,14 @@ test "bios files load odd t_size" {
     m.cpu.new_load_reg = 0
     let limit = m.cycle + 5_000_000
     while m.cycle < limit {
-        if m.bios_want >= 0 { files_ft_supply(mut m, image.view_of()) }
+        if m.bios_want >= 0 { bios_test_supply(mut m, image.view_of()) }
         bios_test_step(mut m)
         if m.cpu.pc == home || m.cpu.pc == home + 4 { break }
     }
-    dbg(m.cpu.pc)
-    dbg(m.cycle)
-    dbg(bios_r32(mut m, 0x9B44))
-    dbg(bios_r32(mut m, 0x9B68))
-    dbg(bios_r32(mut m, 0x9B6C))
-    dbg(bios_r32(mut m, 0x10000))
     assert bios_r32(mut m, 0x10000) == 0
-    let _ = 0u32
 }
 
-priv fn zz_t_spin(mut m: Machine, cycles: u64) {
+priv fn odd_t_spin(mut m: Machine, cycles: u64) {
     let lp: u32 = 0x8001_0000
     bios_w32(mut m, lp, 0x0800_0000 | ((lp >> 2) & 0x03FF_FFFF))
     bios_w32(mut m, lp + 4, 0)
@@ -274,57 +178,36 @@ priv fn zz_t_spin(mut m: Machine, cycles: u64) {
     }
 }
 
-test "bios pads differential auto read" {
+test "bios pads auto read fills the buffers" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let b1: u32 = 0x8003_0000
     let b2: u32 = 0x8003_0040
     let i: u32 = 0
     while i < 0x22 {
         bios_w8(mut ours, b1 + i, 0xAA)
-        bios_w8(mut open, b1 + i, 0xAA)
         bios_w8(mut ours, b2 + i, 0xAA)
-        bios_w8(mut open, b2 + i, 0xAA)
         i += 1
     }
-    assert pads_t_call_tbl(mut ours, 1, 0x12, [b1, 0x22, b2, 0x22]) == pads_t_call_tbl(mut open, 1, 0x12, [b1, 0x22, b2, 0x22])
-    assert pads_t_call_tbl(mut ours, 1, 0x13, []) == pads_t_call_tbl(mut open, 1, 0x13, [])
+    assert pads_t_call_tbl(mut ours, 1, 0x12, [b1, 0x22, b2, 0x22]) == 1
+    assert pads_t_call_tbl(mut ours, 1, 0x13, []) == 1
     sio_buttons(mut ours.sio, 0, 0x1234)
-    sio_buttons(mut open.sio, 0, 0x1234)
     sio_buttons(mut ours.sio, 1, 0x9876)
-    sio_buttons(mut open.sio, 1, 0x9876)
     sio_analog(mut ours.sio, 0, true, 0x11, 0x22, 0x33, 0x44)
-    sio_analog(mut open.sio, 0, true, 0x11, 0x22, 0x33, 0x44)
     sio_analog(mut ours.sio, 1, false, 0x55, 0x66, 0x77, 0x88)
-    sio_analog(mut open.sio, 1, false, 0x55, 0x66, 0x77, 0x88)
-    zz_t_spin(mut ours, 1_500_000)
-    zz_t_spin(mut open, 1_500_000)
+    odd_t_spin(mut ours, 1_500_000)
     i = 0
     while i < 0x22 {
-        if bios_r8(mut ours, b1 + i) != bios_r8(mut open, b1 + i) {
-            dbg(i)
-            dbg(bios_r8(mut ours, b1 + i))
-            dbg(bios_r8(mut open, b1 + i))
-            assert false
-        }
-        if bios_r8(mut ours, b2 + i) != bios_r8(mut open, b2 + i) {
-            dbg(i)
-            dbg(bios_r8(mut ours, b2 + i))
-            dbg(bios_r8(mut open, b2 + i))
-            assert false
-        }
+        d.push(bios_r8(mut ours, b1 + i))
+        d.push(bios_r8(mut ours, b2 + i))
         i += 1
     }
     // PAD_init + PAD_dr
-    assert pads_t_call_tbl(mut ours, 1, 0x15, [0x2000_0000, 0x8003_0200, 0, 0]) == pads_t_call_tbl(mut open, 1, 0x15, [0x2000_0000, 0x8003_0200, 0, 0])
-    zz_t_spin(mut ours, 1_500_000)
-    zz_t_spin(mut open, 1_500_000)
+    assert pads_t_call_tbl(mut ours, 1, 0x15, [0x2000_0000, 0x8003_0200, 0, 0]) == 2
+    odd_t_spin(mut ours, 1_500_000)
     let ro = pads_t_call_tbl(mut ours, 1, 0x16, [])
-    let rp = pads_t_call_tbl(mut open, 1, 0x16, [])
-    dbg(ro)
-    dbg(rp)
-    assert ro == rp
-    assert bios_r32(mut ours, 0x8003_0200) == bios_r32(mut open, 0x8003_0200)
-    let _ = 0u32
+    assert ro == 0x8967_FFFF
+    assert bios_r32(mut ours, 0x8003_0200) == 0x8967_FFFF
+    assert d.gives(0x3EA1_AB6B)
 }
 

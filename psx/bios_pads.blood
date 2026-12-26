@@ -1708,7 +1708,7 @@ pub fn card_next(mut m: Machine, fcb: u32, entry: u32) -> u32 {
         return 0
     }
     let idx = index.to_u32()
-    // OpenBIOS sets these before strcpy; a 20-character name's NUL then lands
+    // These are set before the name is copied; a 20-character name's NUL then lands
     // on the low byte of attributes, as on the retail kernel.
     bios_w32(mut m, entry + 0x14, pads_dir_state(mut m, port, idx) & 0xF0)
     bios_w32(mut m, entry + 0x18, pads_dir_size(mut m, port, idx))

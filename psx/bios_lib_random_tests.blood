@@ -1,43 +1,18 @@
 namespace psx
 
-// Differential fuzzing of the BIOS library against OpenBIOS.
+// Random calls into the BIOS library, held to fixed results.
 
 @overflow(wrap)
-priv fn zz_next(x: u32) -> u32 { x * 1103515245u32 + 12345u32 }
-
-@overflow(wrap)
-priv fn zz_pattern(mut m: Machine, heap: u32, n: u32) {
+priv fn lrand_t_pattern(mut m: Machine, heap: u32, n: u32) {
     for i in 0u32..n {
         bios_w32(mut m, heap + i * 4, 0xC000_0000u32 + i * 0x0101_0101)
     }
 }
 
-priv fn zz_fill(mut m: Machine, at: u32, seed_in: u32, n: u32) {
-    let x = seed_in
-    for i in 0u32..n {
-        x = zz_next(x)
-        bios_w8(mut m, at + i, (x >> 16) & 0xFF)
-    }
-}
-
-priv fn zz_eq_mem(mut a: Machine, mut b: Machine, at: u32, n: u32, which: str, step: u32) {
-    for i in 0u32..n {
-        let va = bios_r8(mut a, at + i)
-        let vb = bios_r8(mut b, at + i)
-        if va != vb {
-            dbg(which.clone())
-            dbg(step)
-            dbg(at + i)
-            dbg(va)
-            dbg(vb)
-        }
-        assert va == vb
-    }
-}
 
 test "bios lib heap random sequences" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let heap = 0x8005_0000u32
     let win = 0x1000u32
 
@@ -45,24 +20,20 @@ test "bios lib heap random sequences" {
     let ptrs: [u32; 32] = [0u32; 32]
     let live: [u32; 32] = [0u32; 32]
     // Initialize both heaps identically and fill the window with a pattern.
-    zz_pattern(mut ours, heap, win / 4)
-    zz_pattern(mut open, heap, win / 4)
+    lrand_t_pattern(mut ours, heap, win / 4)
     let _ = bios_test_call(mut ours, 0, 0x39, [heap, 0x400])
-    let _ = bios_test_call(mut open, 0, 0x39, [heap, 0x400])
-    zz_eq_mem(mut ours, mut open, heap, win, "init", 0)
+    d.mem(mut ours, heap, win)
 
     for step in 0u32..6000u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let op = (seed >> 20) % 10
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let slot = ((seed >> 16) & 31)
         if op == 0 || op == 1 || op == 2 {
             // malloc with small sizes and occasional edges
             let r = (seed >> 8) & 0x1FF
             let v1 = bios_test_call(mut ours, 0, 0x33, [r])
-            let v2 = bios_test_call(mut open, 0, 0x33, [r])
-            if v1 != v2 { dbg("malloc v0"); dbg(step); dbg(r); dbg(v1); dbg(v2) }
-            assert v1 == v2
+            d.push(v1)
             if v1 != 0 && v1 != 0xFFFF_FFFF {
                 ptrs[slot.to_u64()] = v1
                 live[slot.to_u64()] = 1
@@ -72,7 +43,6 @@ test "bios lib heap random sequences" {
             if live[slot.to_u64()] == 1 {
                 let p = ptrs[slot.to_u64()]
                 let _ = bios_test_call(mut ours, 0, 0x34, [p])
-                let _ = bios_test_call(mut open, 0, 0x34, [p])
                 live[slot.to_u64()] = 0
             }
         } else if op == 5 || op == 6 {
@@ -81,9 +51,7 @@ test "bios lib heap random sequences" {
             if live[slot.to_u64()] == 1 {
                 let p = ptrs[slot.to_u64()]
                 let v1 = bios_test_call(mut ours, 0, 0x38, [p, r])
-                let v2 = bios_test_call(mut open, 0, 0x38, [p, r])
-                if v1 != v2 { dbg("realloc v0"); dbg(step); dbg(p); dbg(r); dbg(v1); dbg(v2) }
-                assert v1 == v2
+                d.push(v1)
                 if r == 0 {
                     live[slot.to_u64()] = 0
                 } else if v1 != 0 && v1 != 0xFFFF_FFFF {
@@ -95,9 +63,7 @@ test "bios lib heap random sequences" {
             let a = (seed >> 8) & 63
             let b = (seed >> 14) & 15
             let v1 = bios_test_call(mut ours, 0, 0x37, [a, b])
-            let v2 = bios_test_call(mut open, 0, 0x37, [a, b])
-            if v1 != v2 { dbg("calloc v0"); dbg(step); dbg(a); dbg(b); dbg(v1); dbg(v2) }
-            assert v1 == v2
+            d.push(v1)
             if v1 != 0 && v1 != 0xFFFF_FFFF {
                 ptrs[slot.to_u64()] = v1
                 live[slot.to_u64()] = 1
@@ -108,98 +74,79 @@ test "bios lib heap random sequences" {
             let sz = ((seed >> 12) & 0x1FF)
             let base = heap + off
             let _ = bios_test_call(mut ours, 0, 0x39, [base, sz])
-            let _ = bios_test_call(mut open, 0, 0x39, [base, sz])
             for k in 0u32..32u32 { live[k.to_u64()] = 0 }
         } else {
             // malloc edge sizes
             let sizes: [u32; 10] = [0, 1, 2, 3, 4, 5, 0x3FC, 0x400, 0x401, 0xFFFF]
             let r = sizes[((seed >> 8) % 10).to_u64()]
             let v1 = bios_test_call(mut ours, 0, 0x33, [r])
-            let v2 = bios_test_call(mut open, 0, 0x33, [r])
-            if v1 != v2 { dbg("malloc edge v0"); dbg(step); dbg(r); dbg(v1); dbg(v2) }
-            assert v1 == v2
+            d.push(v1)
             if v1 != 0 && v1 != 0xFFFF_FFFF {
                 ptrs[slot.to_u64()] = v1
                 live[slot.to_u64()] = 1
             } else { live[slot.to_u64()] = 0 }
         }
-        zz_eq_mem(mut ours, mut open, heap, win, "heap mem", step)
+        d.mem(mut ours, heap, win)
     }
+    assert d.gives(0xFB53_0D0C)
 }
 
 
 @overflow(wrap)
-priv fn zz_sync_bytes(mut ours: Machine, mut open: Machine, at: u32, n: u32, seed_in: u32, nonzero: bool) {
+priv fn lrand_t_sync_bytes(mut ours: Machine, at: u32, n: u32, seed_in: u32, nonzero: bool) {
     let x = seed_in
     for i in 0u32..n {
-        x = zz_next(x)
+        x = bios_test_lcg(x)
         let b0 = (x >> 16) & 0xFF
         let b = if nonzero && b0 == 0 { 0xA5u32 } else { b0 }
         bios_w8(mut ours, at + i, b)
-        bios_w8(mut open, at + i, b)
     }
 }
 
-priv fn zz_call_both(mut ours: Machine, mut open: Machine, table: u32, n: u32, args: [u32], step: u32) {
-    let ra = bios_test_call(mut ours, table, n, args)
-    let rb = bios_test_call(mut open, table, n, args)
-    if ra != rb {
-        dbg("v0 differs")
-        dbg(step)
-        dbg(n)
-        dbg(ra)
-        dbg(rb)
-    }
-    assert ra == rb
-}
 
-priv fn zz_make_string(mut ours: Machine, mut open: Machine, at: u32, len: u32, fill: u32) {
+priv fn lrand_t_make_string(mut ours: Machine, at: u32, len: u32, fill: u32) {
     let k = 0u32
     while k < len {
         let v = bios_r8(mut ours, at + k)
         if v == 0 {
             bios_w8(mut ours, at + k, fill)
-            bios_w8(mut open, at + k, fill)
         }
         k += 1
     }
     bios_w8(mut ours, at + len, 0)
-    bios_w8(mut open, at + len, 0)
 }
 
 test "bios lib strings numbers memory fuzz" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let base = 0x8002_0000u32
     let win = 0x400u32
     let seed0 = 0x2468_ACE1u32
     let seed = seed0
 
     for step in 0u32..1200u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let op = (seed >> 20) % 24
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let so = (seed >> 16) % 64
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let doff = (seed >> 16) % 128
         let src = base + so
         let dst = base + 0x100 + doff
         let setp = base + 0x300
         let slen = ((seed >> 8) % 48) + 1
         let dlen = ((seed >> 4) % 24)
-        zz_sync_bytes(mut ours, mut open, base, win, seed ^ step, false)
-        zz_make_string(mut ours, mut open, src, slen, 0x41)
-        zz_make_string(mut ours, mut open, dst, dlen, 0x42)
+        lrand_t_sync_bytes(mut ours, base, win, seed ^ step, false)
+        lrand_t_make_string(mut ours, src, slen, 0x41)
+        lrand_t_make_string(mut ours, dst, dlen, 0x42)
         let setlen = (seed >> 10) % 16
         let k3 = 0u32
         while k3 < setlen {
             let v = 0x41 + ((bios_r8(mut ours, setp + k3) & 7))
             bios_w8(mut ours, setp + k3, v)
-            bios_w8(mut open, setp + k3, v)
             k3 += 1
         }
         bios_w8(mut ours, setp + setlen, 0)
-        bios_w8(mut open, setp + setlen, 0)
         let c = bios_r8(mut ours, base + 0x200 + (doff % 32))
         let nlen = if (step & 15) == 0 {
             0xFFFF_FFFFu32
@@ -208,37 +155,36 @@ test "bios lib strings numbers memory fuzz" {
         } else {
             (seed >> 6) % 80
         }
-        let memcheck = true
         if op == 0 {
-            zz_call_both(mut ours, mut open, 0, 0x17, [src, dst], step)
+            let _ = d.call(mut ours, 0, 0x17, [src, dst])
         } else if op == 1 {
-            zz_call_both(mut ours, mut open, 0, 0x18, [src, dst, nlen], step)
+            let _ = d.call(mut ours, 0, 0x18, [src, dst, nlen])
         } else if op == 2 {
-            zz_call_both(mut ours, mut open, 0, 0x19, [dst, src], step)
+            let _ = d.call(mut ours, 0, 0x19, [dst, src])
         } else if op == 3 {
-            zz_call_both(mut ours, mut open, 0, 0x1A, [dst, src, nlen], step)
+            let _ = d.call(mut ours, 0, 0x1A, [dst, src, nlen])
         } else if op == 4 {
-            zz_call_both(mut ours, mut open, 0, 0x15, [dst, src], step)
+            let _ = d.call(mut ours, 0, 0x15, [dst, src])
         } else if op == 5 {
-            zz_call_both(mut ours, mut open, 0, 0x16, [dst, src, nlen], step)
+            let _ = d.call(mut ours, 0, 0x16, [dst, src, nlen])
         } else if op == 6 {
-            zz_call_both(mut ours, mut open, 0, 0x1B, [src], step)
+            let _ = d.call(mut ours, 0, 0x1B, [src])
         } else if op == 7 {
-            zz_call_both(mut ours, mut open, 0, 0x1C, [src, c], step)
+            let _ = d.call(mut ours, 0, 0x1C, [src, c])
         } else if op == 8 {
-            zz_call_both(mut ours, mut open, 0, 0x1D, [src, c], step)
+            let _ = d.call(mut ours, 0, 0x1D, [src, c])
         } else if op == 9 {
-            zz_call_both(mut ours, mut open, 0, 0x1E, [src, c], step)
+            let _ = d.call(mut ours, 0, 0x1E, [src, c])
         } else if op == 10 {
-            zz_call_both(mut ours, mut open, 0, 0x1F, [src, c], step)
+            let _ = d.call(mut ours, 0, 0x1F, [src, c])
         } else if op == 11 {
-            zz_call_both(mut ours, mut open, 0, 0x20, [src, setp], step)
+            let _ = d.call(mut ours, 0, 0x20, [src, setp])
         } else if op == 12 {
-            zz_call_both(mut ours, mut open, 0, 0x21, [src, setp], step)
+            let _ = d.call(mut ours, 0, 0x21, [src, setp])
         } else if op == 13 {
-            zz_call_both(mut ours, mut open, 0, 0x22, [src, setp], step)
+            let _ = d.call(mut ours, 0, 0x22, [src, setp])
         } else if op == 14 {
-            zz_call_both(mut ours, mut open, 0, 0x24, [src, setp], step)
+            let _ = d.call(mut ours, 0, 0x24, [src, setp])
         } else if op == 15 {
             let a = base + (so & 0x3F)
             let b = base + 0x80 + (doff & 0x7F)
@@ -251,73 +197,56 @@ test "bios lib strings numbers memory fuzz" {
             }
             let mop = (seed >> 2) % 7
             if mop == 0 {
-                zz_call_both(mut ours, mut open, 0, 0x2A, [a, b, mlen], step)
+                let _ = d.call(mut ours, 0, 0x2A, [a, b, mlen])
             } else if mop == 1 {
-                zz_call_both(mut ours, mut open, 0, 0x2B, [a, c, mlen], step)
+                let _ = d.call(mut ours, 0, 0x2B, [a, c, mlen])
             } else if mop == 2 {
-                zz_call_both(mut ours, mut open, 0, 0x27, [a, b, mlen], step)
+                let _ = d.call(mut ours, 0, 0x27, [a, b, mlen])
             } else if mop == 3 {
-                zz_call_both(mut ours, mut open, 0, 0x28, [a, mlen], step)
+                let _ = d.call(mut ours, 0, 0x28, [a, mlen])
             } else if mop == 4 {
-                zz_call_both(mut ours, mut open, 0, 0x2C, [a, b, mlen], step)
+                let _ = d.call(mut ours, 0, 0x2C, [a, b, mlen])
             } else if mop == 5 {
-                zz_call_both(mut ours, mut open, 0, 0x2D, [a, b, mlen], step)
+                let _ = d.call(mut ours, 0, 0x2D, [a, b, mlen])
             } else {
-                zz_call_both(mut ours, mut open, 0, 0x2E, [a, c, mlen], step)
+                let _ = d.call(mut ours, 0, 0x2E, [a, c, mlen])
             }
         } else if op == 16 {
             let off = (seed >> 5) % 32
             let alen = ((seed >> 10) % 80)
             let a = base + 0x40
             let b = base + 0x40 + off
-            zz_call_both(mut ours, mut open, 0, 0x2C, [a, b, alen], step)
+            let _ = d.call(mut ours, 0, 0x2C, [a, b, alen])
         } else if op == 17 {
             let alen = (seed >> 10) % 64
             let a = base + (so & 0x1F)
             let b = base + 0x100 + (doff & 0x1F)
             if (seed & 1) == 0 {
                 bios_w8(mut ours, a + (alen / 2), 0x80)
-                bios_w8(mut open, a + (alen / 2), 0x80)
             }
             let f = if (seed & 2) == 0 { 0x2Du32 } else { 0x29u32 }
-            zz_call_both(mut ours, mut open, 0, f, [a, b, alen], step)
+            let _ = d.call(mut ours, 0, f, [a, b, alen])
         } else if op == 18 {
             let bases: [u32; 12] = [0, 1, 2, 8, 9, 10, 11, 12, 16, 20, 36, 37]
             let bs = bases[((seed >> 4) % 12).to_u64()]
             let endp = base + 0x380
             bios_w32(mut ours, endp, 0xDEAD_BEEF)
-            bios_w32(mut open, endp, 0xDEAD_BEEF)
             let pn = (seed >> 9) % 3
             if pn == 0 {
-                zz_call_both(mut ours, mut open, 0, 0x0D, [src, endp, bs], step)
+                let _ = d.call(mut ours, 0, 0x0D, [src, endp, bs])
             } else if pn == 1 {
-                zz_call_both(mut ours, mut open, 0, 0x0C, [src, endp, bs], step)
+                let _ = d.call(mut ours, 0, 0x0C, [src, endp, bs])
             } else {
                 let out = base + 0x384
                 bios_w32(mut ours, out, 0xCAFE_F00D)
-                bios_w32(mut open, out, 0xCAFE_F00D)
                 let ra = bios_test_call(mut ours, 0, 0x12, [src, out])
-                let rb = bios_test_call(mut open, 0, 0x12, [src, out])
-                if ra != rb {
-                    dbg("atob v0")
-                    dbg(step)
-                    dbg(ra)
-                    dbg(rb)
-                }
-                assert ra == rb
+                d.push(ra)
                 let oa = bios_r32(mut ours, out)
-                let ob = bios_r32(mut open, out)
-                if oa != ob {
-                    dbg("atob out")
-                    dbg(step)
-                    dbg(oa)
-                    dbg(ob)
-                }
-                assert oa == ob
+                d.push(oa)
             }
         } else if op == 19 {
             let pn = if (seed & 1) == 0 { 0x10u32 } else { 0x11u32 }
-            zz_call_both(mut ours, mut open, 0, pn, [src], step)
+            let _ = d.call(mut ours, 0, pn, [src])
         } else if op == 20 {
             let f2 = if (seed & 3) == 0 {
                 0x0Au32
@@ -326,69 +255,49 @@ test "bios lib strings numbers memory fuzz" {
             } else {
                 0x26u32
             }
-            zz_call_both(mut ours, mut open, 0, f2, [c], step)
+            let _ = d.call(mut ours, 0, f2, [c])
         } else {
             let v = bios_r32(mut ours, base + (so & 0x30))
             let f = if (seed & 1) == 0 { 0x0Eu32 } else { 0x0Fu32 }
-            zz_call_both(mut ours, mut open, 0, f, [v], step)
+            let _ = d.call(mut ours, 0, f, [v])
         }
-        if memcheck {
-            zz_eq_mem(mut ours, mut open, base, win, "str/mem window", step)
-        }
+        d.mem(mut ours, base, win)
     }
+    assert d.gives(0xE81A_EF86)
 }
 
 
-priv fn zz_tty_eq(mut a: Machine, mut b: Machine, step: u32) {
-    if a.tty.len() != b.tty.len() {
-        dbg("tty len")
-        dbg(step)
-        dbg(a.tty.len().to_u32())
-        dbg(b.tty.len().to_u32())
-    }
-    assert a.tty.len() == b.tty.len()
-    for i in 0u64..a.tty.len() {
-        if a.tty[i] != b.tty[i] {
-            dbg("tty byte")
-            dbg(step)
-            dbg(i.to_u32())
-            dbg(a.tty[i].to_u32())
-            dbg(b.tty[i].to_u32())
-        }
-        assert a.tty[i] == b.tty[i]
-    }
-}
 
-priv fn zz_put_format(mut ours: Machine, mut open: Machine, at: u32, seed_in: u32) -> u32 {
+priv fn lrand_t_put_format(mut ours: Machine, at: u32, seed_in: u32) -> u32 {
     let x = seed_in
     let out = Vec.new<u8>()
     let toks = 1 + ((x >> 4) % 4)
     let t = 0u32
     while t < toks {
-        x = zz_next(x)
+        x = bios_test_lcg(x)
         let kind = x % 4
         if kind == 0 {
             let cnt = (x >> 8) % 4
             let j = 0u32
             while j < cnt {
-                x = zz_next(x)
+                x = bios_test_lcg(x)
                 let b = ((x >> 16) & 0x7F) + 32
                 out.push(b.to_u8())
                 j += 1
             }
         } else {
             out.push(37)
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let fl = (x >> 8) % 4
             let j = 0u32
             while j < fl {
-                x = zz_next(x)
-                // Not #: for 0 the console prints no 0x, as its log shows, and OpenBIOS does.
+                x = bios_test_lcg(x)
+                // No # flag in the random formats: the fixed cases in "bios lib console circular and printf" use it.
                 let fs: [u8; 6] = [45, 43, 32, 45, 48, 61]
                 out.push(fs[((x >> 4) % 6).to_u64()])
                 j += 1
             }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let wk = x % 5
             if wk == 1 {
                 let w = 1 + ((x >> 4) % 20)
@@ -400,7 +309,7 @@ priv fn zz_put_format(mut ours: Machine, mut open: Machine, at: u32, seed_in: u3
                 let ws = "123"
                 for k in 0..ws.len() { out.push(ws.byte(k)) }
             }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let pk = x % 4
             if pk == 1 {
                 out.push(46)
@@ -411,7 +320,7 @@ priv fn zz_put_format(mut ours: Machine, mut open: Machine, at: u32, seed_in: u3
                 out.push(46)
                 out.push(42)
             }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let sk = x % 6
             if sk == 0 {
                 out.push(47)
@@ -419,9 +328,9 @@ priv fn zz_put_format(mut ours: Machine, mut open: Machine, at: u32, seed_in: u3
                 let ss = std.text.show(s)
                 for k in 0..ss.len() { out.push(ss.byte(k)) }
             }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             if (x % 6) == 0 { out.push(108) }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let specs: [u8; 18] = [100, 105, 99, 111, 117, 120, 88, 114, 102, 101, 97, 37, 98, 112, 39, 113, 119, 65]
             let spec = specs[((x >> 4) % 18).to_u64()]
             out.push(spec)
@@ -431,21 +340,19 @@ priv fn zz_put_format(mut ours: Machine, mut open: Machine, at: u32, seed_in: u3
     for i in 0..out.len() {
         let b = out[i].to_u32()
         bios_w8(mut ours, at + i.to_u32(), b)
-        bios_w8(mut open, at + i.to_u32(), b)
     }
     bios_w8(mut ours, at + out.len().to_u32(), 0)
-    bios_w8(mut open, at + out.len().to_u32(), 0)
     out.len().to_u32()
 }
 
-priv fn zz_no_tab(v: u32) -> u32 {
+priv fn lrand_t_no_tab(v: u32) -> u32 {
     let lo = v & 0xFF
     if lo == 9 || lo == 10 { (v & 0xFFFF_FF00) | 0x55 } else { v }
 }
 
 test "bios lib printf fuzz" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let fmt = 0x8002_0000u32
     let strp = 0x8002_0100u32
     let nptr = 0x8002_0200u32
@@ -456,78 +363,50 @@ test "bios lib printf fuzz" {
     let sb: [u8; 16] = [97, 98, 0, 1, 31, 127, 128, 255, 65, 66, 67, 68, 69, 70, 71, 0]
     for i in 0u32..16u32 {
         bios_w8(mut ours, strp + i, sb[i.to_u64()].to_u32())
-        bios_w8(mut open, strp + i, sb[i.to_u64()].to_u32())
     }
     for step in 0u32..2500u32 {
-        seed = zz_next(seed)
-        let flen = zz_put_format(mut ours, mut open, fmt, seed)
+        seed = bios_test_lcg(seed)
+        let flen = lrand_t_put_format(mut ours, fmt, seed)
         let _ = flen
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a0 = if (seed & 15) == 0 { 0u32 } else if (seed & 15) == 1 { strp } else { seed }
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a1 = seed
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a2 = if (seed & 7) == 0 { nptr } else if (seed & 7) == 1 { strp + 2 } else { seed }
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a3 = seed
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a4 = if (seed & 3) == 0 { strp } else { seed }
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a5 = seed
         ours.tty.clear()
-        open.tty.clear()
         bios_w32(mut ours, nptr, 0xA5A5_5A5A)
-        bios_w32(mut open, nptr, 0xA5A5_5A5A)
         bios_w32(mut ours, nptr + 4, 0xA5A5_5A5A)
-        bios_w32(mut open, nptr + 4, 0xA5A5_5A5A)
         bios_w32(mut ours, dead, 0x1111_2222)
-        bios_w32(mut open, dead, 0x1111_2222)
-        let b0 = zz_no_tab(a0)
-        let b1 = zz_no_tab(a1)
-        let b2 = zz_no_tab(a2)
-        let b3 = zz_no_tab(a3)
-        let b4 = zz_no_tab(a4)
-        let b5 = zz_no_tab(a5)
+        let b0 = lrand_t_no_tab(a0)
+        let b1 = lrand_t_no_tab(a1)
+        let b2 = lrand_t_no_tab(a2)
+        let b3 = lrand_t_no_tab(a3)
+        let b4 = lrand_t_no_tab(a4)
+        let b5 = lrand_t_no_tab(a5)
         let ra = bios_test_call(mut ours, 0, 0x3F, [fmt, b0, b1, b2, b3, b4, b5])
-        let rb = bios_test_call(mut open, 0, 0x3F, [fmt, b0, b1, b2, b3, b4, b5])
-        if ra != rb {
-            dbg("printf v0")
-            dbg(step)
-            dbg(ra)
-            dbg(rb)
-            let ft = bios_text(mut ours, fmt, 128)
-            dbg(ft)
-        }
-        assert ra == rb
-        zz_tty_eq(mut ours, mut open, step)
+        d.push(ra)
+        d.tty(ours)
         // dead stack word and n writeback
         let da = bios_r32(mut ours, dead)
-        let db = bios_r32(mut open, dead)
-        if da != db {
-            dbg("dead")
-            dbg(step)
-            dbg(da)
-            dbg(db)
-        }
-        assert da == db
+        d.push(da)
         for off in 0u32..12u32 {
             let oa = bios_r32(mut ours, nptr + off)
-            let ob = bios_r32(mut open, nptr + off)
-            if oa != ob {
-                dbg("nptr")
-                dbg(step)
-                dbg(off)
-                dbg(oa)
-                dbg(ob)
-            }
-            assert oa == ob
+            d.push(oa)
         }
     }
+    assert d.gives(0x24F4_F225)
 }
 
 
 @overflow(wrap)
-priv fn zz_build_log_cmp(cmp: u32) -> Asm {
+priv fn lrand_t_build_log_cmp(cmp: u32) -> Asm {
     let a = Asm.new(cmp)
     let counter = 0x8010_0000u32
     let trace = 0x8010_0004u32
@@ -552,31 +431,17 @@ priv fn zz_build_log_cmp(cmp: u32) -> Asm {
     a
 }
 
-priv fn zz_clear_trace(mut m: Machine) {
+priv fn lrand_t_clear_trace(mut m: Machine) {
     bios_w32(mut m, 0x8010_0000, 0)
 }
 
-priv fn zz_cmp_trace(mut ours: Machine, mut open: Machine, step: u32) {
-    let ca = bios_r32(mut ours, 0x8010_0000)
-    let cb = bios_r32(mut open, 0x8010_0000)
-    if ca != cb {
-        dbg("trace count")
-        dbg(step)
-        dbg(ca)
-        dbg(cb)
-    }
-    assert ca == cb
-    let n = if ca > 3000 { 3000u32 } else { ca }
-    zz_eq_mem(mut ours, mut open, 0x8010_0004, n * 8, "trace args", step)
-}
 
 test "bios lib sort search fuzz" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let cmp = 0x8012_0000u32
-    let ca = zz_build_log_cmp(cmp)
+    let ca = lrand_t_build_log_cmp(cmp)
     bios_place(mut ours, ca)
-    bios_place(mut open, ca)
     let base = 0x8014_0000u32
     let keyp = 0x8014_8000u32
     let seed0 = 0x51ED_2A9Bu32
@@ -586,101 +451,78 @@ test "bios lib sort search fuzz" {
     let nels: [u32; 9] = [0, 1, 2, 3, 4, 7, 16, 40, 80]
     let widths: [u32; 8] = [1, 2, 3, 4, 5, 8, 16, 33]
     for step in 0u32..180u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let nel = nels[((seed >> 4) % 9).to_u64()]
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let width = widths[((seed >> 6) % 8).to_u64()]
         let off = (seed >> 10) % 4
         let arr = base + off
         let total = nel * width + 64
-        zz_sync_bytes(mut ours, mut open, base, total, seed ^ step, false)
+        lrand_t_sync_bytes(mut ours, base, total, seed ^ step, false)
         // constrain keys to a small range so ties are frequent
         let i = 0u32
         while i < nel {
             let k = bios_r8(mut ours, arr + i * width) % 8
             bios_w8(mut ours, arr + i * width, k)
-            bios_w8(mut open, arr + i * width, k)
             i += 1
         }
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let op = (seed >> 3) % 3
         let key = ((seed >> 9) % 8)
         bios_w8(mut ours, keyp, key)
-        bios_w8(mut open, keyp, key)
         if op == 0 {
             // lsearch
-            zz_clear_trace(mut ours)
-            zz_clear_trace(mut open)
+            lrand_t_clear_trace(mut ours)
             let ra = bios_test_call(mut ours, 0, 0x35, [keyp, arr, nel, width, cmp])
-            let rb = bios_test_call(mut open, 0, 0x35, [keyp, arr, nel, width, cmp])
-            if ra != rb {
-                dbg("lsearch v0")
-                dbg(step)
-                dbg(nel)
-                dbg(width)
-                dbg(ra)
-                dbg(rb)
-            }
-            assert ra == rb
-            zz_cmp_trace(mut ours, mut open, step)
+            d.push(ra)
+            lrand_t_push_trace(mut d, mut ours)
         } else if op == 1 {
             // bsearch (may probe past end, keep a guard area)
-            zz_clear_trace(mut ours)
-            zz_clear_trace(mut open)
+            lrand_t_clear_trace(mut ours)
             let ra = bios_test_call(mut ours, 0, 0x36, [keyp, arr, nel, width, cmp])
-            let rb = bios_test_call(mut open, 0, 0x36, [keyp, arr, nel, width, cmp])
-            if ra != rb {
-                dbg("bsearch v0")
-                dbg(step)
-                dbg(nel)
-                dbg(width)
-                dbg(ra)
-                dbg(rb)
-            }
-            assert ra == rb
-            zz_cmp_trace(mut ours, mut open, step)
+            d.push(ra)
+            lrand_t_push_trace(mut d, mut ours)
         } else {
             // qsort
-            zz_clear_trace(mut ours)
-            zz_clear_trace(mut open)
+            lrand_t_clear_trace(mut ours)
             let _ = bios_test_call(mut ours, 0, 0x31, [arr, nel, width, cmp])
-            let _ = bios_test_call(mut open, 0, 0x31, [arr, nel, width, cmp])
-            zz_eq_mem(mut ours, mut open, base, total, "qsort array", step)
+            d.mem(mut ours, base, total)
         }
     }
+    assert d.gives(0xD650_4CEC)
 }
 
 
-priv fn zz_put_sfmt(mut ours: Machine, mut open: Machine, at: u32, seed_in: u32) -> u32 {
+priv fn lrand_t_put_sfmt(mut ours: Machine, at: u32, seed_in: u32) -> u32 {
     let x = seed_in
     let out = Vec.new<u8>()
     let toks = 1 + ((x >> 4) % 3)
     let t = 0u32
     while t < toks {
-        x = zz_next(x)
+        x = bios_test_lcg(x)
         let kind = x % 3
         if kind == 0 {
             let cnt = (x >> 8) % 4
             let j = 0u32
             while j < cnt {
-                x = zz_next(x)
+                x = bios_test_lcg(x)
                 let b = ((x >> 16) & 0x3F) + 32
                 out.push(b.to_u8())
                 j += 1
             }
         } else {
             out.push(37)
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let fl = (x >> 8) % 4
             let j = 0u32
             while j < fl {
-                x = zz_next(x)
-                // Not #: for 0 the console prints no 0x, as its log shows, and OpenBIOS does.
+                x = bios_test_lcg(x)
+                // No # flag in the random formats: the fixed cases in "bios lib console circular and printf" use it.
                 let fs: [u8; 6] = [45, 43, 32, 45, 48, 61]
                 out.push(fs[((x >> 4) % 6).to_u64()])
                 j += 1
             }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let wk = x % 5
             if wk == 1 {
                 let w = 1 + ((x >> 4) % 20)
@@ -693,7 +535,7 @@ priv fn zz_put_sfmt(mut ours: Machine, mut open: Machine, at: u32, seed_in: u32)
                 out.push(50)
                 out.push(51)
             }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let pk = x % 5
             if pk == 1 {
                 out.push(46)
@@ -707,9 +549,9 @@ priv fn zz_put_sfmt(mut ours: Machine, mut open: Machine, at: u32, seed_in: u32)
                 out.push(46)
                 out.push(48)
             }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             if (x % 4) == 0 { out.push(108) }
-            x = zz_next(x)
+            x = bios_test_lcg(x)
             let specs: [u8; 3] = [115, 83, 110]
             out.push(specs[((x >> 4) % 3).to_u64()])
         }
@@ -718,16 +560,14 @@ priv fn zz_put_sfmt(mut ours: Machine, mut open: Machine, at: u32, seed_in: u32)
     for i in 0..out.len() {
         let b = out[i].to_u32()
         bios_w8(mut ours, at + i.to_u32(), b)
-        bios_w8(mut open, at + i.to_u32(), b)
     }
     bios_w8(mut ours, at + out.len().to_u32(), 0)
-    bios_w8(mut open, at + out.len().to_u32(), 0)
     out.len().to_u32()
 }
 
 test "bios lib printf string n fuzz" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let fmt = 0x8001_0000u32
     let strp = 0x8001_0100u32
     let nptr = 0x8001_0200u32
@@ -737,111 +577,88 @@ test "bios lib printf string n fuzz" {
     let sb: [u8; 12] = [65, 98, 1, 31, 127, 128, 255, 120, 121, 122, 0, 0]
     for i in 0u32..12u32 {
         bios_w8(mut ours, strp + i, sb[i.to_u64()].to_u32())
-        bios_w8(mut open, strp + i, sb[i.to_u64()].to_u32())
         bios_w8(mut ours, nptr + i, sb[i.to_u64()].to_u32())
-        bios_w8(mut open, nptr + i, sb[i.to_u64()].to_u32())
     }
     let pool: [u32; 4] = [strp, strp + 2, nptr, nptr + 32]
     for step in 0u32..900u32 {
-        seed = zz_next(seed)
-        let _ = zz_put_sfmt(mut ours, mut open, fmt, seed)
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
+        let _ = lrand_t_put_sfmt(mut ours, fmt, seed)
+        seed = bios_test_lcg(seed)
         let a0 = pool[((seed >> 4) % 4).to_u64()]
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a1 = pool[((seed >> 6) % 4).to_u64()]
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a2 = pool[((seed >> 7) % 4).to_u64()]
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a3 = pool[((seed >> 8) % 4).to_u64()]
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a4 = pool[((seed >> 9) % 4).to_u64()]
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let a5 = pool[((seed >> 10) % 4).to_u64()]
         // reset scratch window on both machines
-        zz_sync_bytes(mut ours, mut open, 0x8001_0000, 0x300, step, false)
+        lrand_t_sync_bytes(mut ours, 0x8001_0000, 0x300, step, false)
         for i in 0u32..12u32 {
             bios_w8(mut ours, strp + i, sb[i.to_u64()].to_u32())
-            bios_w8(mut open, strp + i, sb[i.to_u64()].to_u32())
             bios_w8(mut ours, nptr + i, sb[i.to_u64()].to_u32())
-            bios_w8(mut open, nptr + i, sb[i.to_u64()].to_u32())
         }
         // rewrite format after sync
-        let _ = zz_put_sfmt(mut ours, mut open, fmt, zz_next(seed ^ step))
+        let _ = lrand_t_put_sfmt(mut ours, fmt, bios_test_lcg(seed ^ step))
         // clear strings that sync may have touched
         for i in 0u32..12u32 {
             bios_w8(mut ours, strp + i, sb[i.to_u64()].to_u32())
-            bios_w8(mut open, strp + i, sb[i.to_u64()].to_u32())
             bios_w8(mut ours, nptr + i, sb[i.to_u64()].to_u32())
-            bios_w8(mut open, nptr + i, sb[i.to_u64()].to_u32())
         }
         ours.tty.clear()
-        open.tty.clear()
         bios_w32(mut ours, dead, 0x1111_2222)
-        bios_w32(mut open, dead, 0x1111_2222)
         let ra = bios_test_call(mut ours, 0, 0x3F, [fmt, a0, a1, a2, a3, a4, a5])
-        let rb = bios_test_call(mut open, 0, 0x3F, [fmt, a0, a1, a2, a3, a4, a5])
-        if ra != rb {
-            dbg("sfmt v0")
-            dbg(step)
-            dbg(ra)
-            dbg(rb)
-        }
-        assert ra == rb
-        zz_tty_eq(mut ours, mut open, step)
+        d.push(ra)
+        d.tty(ours)
         let da = bios_r32(mut ours, dead)
-        let db = bios_r32(mut open, dead)
-        if da != db {
-            dbg("sfmt dead")
-            dbg(step)
-            dbg(da)
-            dbg(db)
-        }
-        assert da == db
-        zz_eq_mem(mut ours, mut open, 0x8001_0000, 0x300, "sfmt window", step)
+        d.push(da)
+        d.mem(mut ours, 0x8001_0000, 0x300)
     }
+    assert d.gives(0x5D07_44A3)
 }
 
 
 test "bios lib null and segment edges" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let buf = 0x8002_0000u32
 
     // Null refusal cases documented for memory/string functions.
-    let zz = 0u32
-    let _ = zz
-    zz_call_both(mut ours, mut open, 0, 0x27, [0, buf, 4], 1)
-    zz_call_both(mut ours, mut open, 0, 0x28, [0, 4], 2)
-    zz_call_both(mut ours, mut open, 0, 0x2A, [0, buf, 4], 3)
-    zz_call_both(mut ours, mut open, 0, 0x2B, [0, 0x55, 4], 4)
-    zz_call_both(mut ours, mut open, 0, 0x2C, [0, buf, 4], 5)
-    zz_call_both(mut ours, mut open, 0, 0x2D, [0, buf, 4], 6)
-    zz_call_both(mut ours, mut open, 0, 0x2D, [buf, 0, 4], 7)
-    zz_call_both(mut ours, mut open, 0, 0x29, [buf, 0, 4], 8)
-    zz_call_both(mut ours, mut open, 0, 0x2E, [0, 0x33, 4], 9)
-    zz_call_both(mut ours, mut open, 0, 0x15, [0, buf], 10)
-    zz_call_both(mut ours, mut open, 0, 0x15, [buf, 0], 11)
-    zz_call_both(mut ours, mut open, 0, 0x16, [0, buf, 4], 12)
-    zz_call_both(mut ours, mut open, 0, 0x16, [buf, 0, 4], 13)
-    zz_call_both(mut ours, mut open, 0, 0x19, [0, buf], 14)
-    zz_call_both(mut ours, mut open, 0, 0x19, [buf, 0], 15)
-    zz_call_both(mut ours, mut open, 0, 0x1A, [0, buf, 4], 16)
-    zz_call_both(mut ours, mut open, 0, 0x1A, [buf, 0, 4], 17)
-    zz_call_both(mut ours, mut open, 0, 0x17, [0, buf], 18)
-    zz_call_both(mut ours, mut open, 0, 0x17, [buf, 0], 19)
-    zz_call_both(mut ours, mut open, 0, 0x17, [0, 0], 20)
-    zz_call_both(mut ours, mut open, 0, 0x18, [0, buf, 0], 21)
-    zz_call_both(mut ours, mut open, 0, 0x18, [buf, 0, 4], 22)
-    zz_call_both(mut ours, mut open, 0, 0x1B, [0], 23)
-    zz_call_both(mut ours, mut open, 0, 0x1C, [0, 65], 24)
-    zz_call_both(mut ours, mut open, 0, 0x1D, [0, 65], 25)
-    zz_call_both(mut ours, mut open, 0, 0x1E, [0, 65], 26)
-    zz_call_both(mut ours, mut open, 0, 0x1F, [0, 65], 27)
-    zz_call_both(mut ours, mut open, 0, 0x20, [0, buf], 28)
-    zz_call_both(mut ours, mut open, 0, 0x24, [0, buf], 29)
-    zz_call_both(mut ours, mut open, 0, 0x24, [buf, 0], 30)
-    zz_call_both(mut ours, mut open, 0, 0x28, [buf, 0xFFFF_FFFF], 31)
-    zz_call_both(mut ours, mut open, 0, 0x2B, [buf, 0x55, 0x8000_0000], 32)
+    let _ = d.call(mut ours, 0, 0x27, [0, buf, 4])
+    let _ = d.call(mut ours, 0, 0x28, [0, 4])
+    let _ = d.call(mut ours, 0, 0x2A, [0, buf, 4])
+    let _ = d.call(mut ours, 0, 0x2B, [0, 0x55, 4])
+    let _ = d.call(mut ours, 0, 0x2C, [0, buf, 4])
+    let _ = d.call(mut ours, 0, 0x2D, [0, buf, 4])
+    let _ = d.call(mut ours, 0, 0x2D, [buf, 0, 4])
+    let _ = d.call(mut ours, 0, 0x29, [buf, 0, 4])
+    let _ = d.call(mut ours, 0, 0x2E, [0, 0x33, 4])
+    let _ = d.call(mut ours, 0, 0x15, [0, buf])
+    let _ = d.call(mut ours, 0, 0x15, [buf, 0])
+    let _ = d.call(mut ours, 0, 0x16, [0, buf, 4])
+    let _ = d.call(mut ours, 0, 0x16, [buf, 0, 4])
+    let _ = d.call(mut ours, 0, 0x19, [0, buf])
+    let _ = d.call(mut ours, 0, 0x19, [buf, 0])
+    let _ = d.call(mut ours, 0, 0x1A, [0, buf, 4])
+    let _ = d.call(mut ours, 0, 0x1A, [buf, 0, 4])
+    let _ = d.call(mut ours, 0, 0x17, [0, buf])
+    let _ = d.call(mut ours, 0, 0x17, [buf, 0])
+    let _ = d.call(mut ours, 0, 0x17, [0, 0])
+    let _ = d.call(mut ours, 0, 0x18, [0, buf, 0])
+    let _ = d.call(mut ours, 0, 0x18, [buf, 0, 4])
+    let _ = d.call(mut ours, 0, 0x1B, [0])
+    let _ = d.call(mut ours, 0, 0x1C, [0, 65])
+    let _ = d.call(mut ours, 0, 0x1D, [0, 65])
+    let _ = d.call(mut ours, 0, 0x1E, [0, 65])
+    let _ = d.call(mut ours, 0, 0x1F, [0, 65])
+    let _ = d.call(mut ours, 0, 0x20, [0, buf])
+    let _ = d.call(mut ours, 0, 0x24, [0, buf])
+    let _ = d.call(mut ours, 0, 0x24, [buf, 0])
+    let _ = d.call(mut ours, 0, 0x28, [buf, 0xFFFF_FFFF])
+    let _ = d.call(mut ours, 0, 0x2B, [buf, 0x55, 0x8000_0000])
 
     // Documented strtol/strtoul null: return 0 and leave end pointer untouched.
     for op in [0x0Cu32, 0xDu32] {
@@ -865,166 +682,129 @@ test "bios lib null and segment edges" {
     let kuseg = 0x0008_0000u32
     for i in 0u32..32u32 {
         bios_w8(mut ours, kseg0 + i, 0)
-        bios_w8(mut open, kseg0 + i, 0)
     }
-    zz_call_both(mut ours, mut open, 0, 0x2B, [kseg1, 0x7E, 16], 40)
-    zz_eq_mem(mut ours, mut open, kseg0, 32, "kseg1 memset", 40)
+    let _ = d.call(mut ours, 0, 0x2B, [kseg1, 0x7E, 16])
+    d.mem(mut ours, kseg0, 32)
     for i in 0u32..16u32 {
         bios_w8(mut ours, kseg0 + i, 0x30 + i)
-        bios_w8(mut open, kseg0 + i, 0x30 + i)
     }
-    zz_call_both(mut ours, mut open, 0, 0x2A, [kuseg + 16, kseg1, 16], 41)
-    zz_eq_mem(mut ours, mut open, kseg0, 32, "kuseg copy", 41)
+    let _ = d.call(mut ours, 0, 0x2A, [kuseg + 16, kseg1, 16])
+    d.mem(mut ours, kseg0, 32)
 
     // scratchpad via KSEG0 and uncached-ish alias 0x9F800000
     let sp0 = 0x1F80_0000u32
     let sp1 = 0x9F80_0000u32
     for i in 0u32..64u32 {
         bios_w8(mut ours, sp0 + i, 0)
-        bios_w8(mut open, sp0 + i, 0)
     }
-    zz_call_both(mut ours, mut open, 0, 0x2B, [sp1, 0x5A, 32], 42)
-    zz_eq_mem(mut ours, mut open, sp0, 64, "scratch memset", 42)
+    let _ = d.call(mut ours, 0, 0x2B, [sp1, 0x5A, 32])
+    d.mem(mut ours, sp0, 64)
     for i in 0u32..16u32 {
         bios_w8(mut ours, sp0 + i, 0x41)
-        bios_w8(mut open, sp0 + i, 0x41)
     }
     bios_w8(mut ours, sp0 + 16, 0)
-    bios_w8(mut open, sp0 + 16, 0)
-    zz_call_both(mut ours, mut open, 0, 0x1B, [sp1], 43)
-    zz_call_both(mut ours, mut open, 0, 0x2E, [sp0, 0x41, 32], 45)
+    let _ = d.call(mut ours, 0, 0x1B, [sp1])
+    let _ = d.call(mut ours, 0, 0x2E, [sp0, 0x41, 32])
 
     // Unaligned addresses for memory functions.
     for off in [1u32, 2u32, 3u32] {
         for i in 0u32..24u32 {
             bios_w8(mut ours, buf + i, (i * 3 + 1) & 0xFF)
-            bios_w8(mut open, buf + i, (i * 3 + 1) & 0xFF)
         }
-        zz_call_both(mut ours, mut open, 0, 0x2A, [buf + 8 + off, buf + off, 9], 50 + off)
-        zz_call_both(mut ours, mut open, 0, 0x2D, [buf + off, buf + 8, 11], 60 + off)
-        zz_call_both(mut ours, mut open, 0, 0x2E, [buf + off, buf + 16 + off, 12], 70 + off)
-        zz_eq_mem(mut ours, mut open, buf, 24, "unaligned", 80 + off)
+        let _ = d.call(mut ours, 0, 0x2A, [buf + 8 + off, buf + off, 9])
+        let _ = d.call(mut ours, 0, 0x2D, [buf + off, buf + 8, 11])
+        let _ = d.call(mut ours, 0, 0x2E, [buf + off, buf + 16 + off, 12])
+        d.mem(mut ours, buf, 24)
     }
+    assert d.gives(0x6278_3077)
 }
 
 
 test "bios lib overlap rand krom fuzz" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let base = 0x8002_0000u32
     let win = 0x200u32
     let seed = 0x9988_7766u32
 
     // Overlapping string copies/concats and memory ops.
     for step in 0u32..700u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let so = (seed >> 8) % 80
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let doff = (seed >> 8) % 80
         let src = base + so
         let dst = base + doff
         let slen = ((seed >> 16) % 40) + 1
         let dlen = ((seed >> 20) % 20)
-        zz_sync_bytes(mut ours, mut open, base, win, seed ^ step, false)
-        zz_make_string(mut ours, mut open, src, slen, 0x41)
-        zz_make_string(mut ours, mut open, dst, dlen, 0x42)
-        seed = zz_next(seed)
+        lrand_t_sync_bytes(mut ours, base, win, seed ^ step, false)
+        lrand_t_make_string(mut ours, src, slen, 0x41)
+        lrand_t_make_string(mut ours, dst, dlen, 0x42)
+        seed = bios_test_lcg(seed)
         let op = (seed >> 4) % 4
         let n = if (step & 31) == 0 { 0xFFFF_FFFFu32 } else if (step & 31) == 1 { 0u32 } else { (seed >> 9) % 90 }
         if op == 0 {
-            zz_call_both(mut ours, mut open, 0, 0x2A, [dst, src, n], step)
+            let _ = d.call(mut ours, 0, 0x2A, [dst, src, n])
         } else if op == 1 {
-            zz_call_both(mut ours, mut open, 0, 0x27, [dst, src, n], step)
+            let _ = d.call(mut ours, 0, 0x27, [dst, src, n])
         } else if op == 2 {
-            zz_call_both(mut ours, mut open, 0, 0x2C, [dst, src, n], step)
+            let _ = d.call(mut ours, 0, 0x2C, [dst, src, n])
         } else {
-            zz_call_both(mut ours, mut open, 0, 0x2B, [dst, (seed >> 14) & 0xFF, n], step)
+            let _ = d.call(mut ours, 0, 0x2B, [dst, (seed >> 14) & 0xFF, n])
         }
-        zz_eq_mem(mut ours, mut open, base, win, "overlap", step)
+        d.mem(mut ours, base, win)
     }
 
+    assert d.gives(0x2C6D_764A)
     // rand after srand over many seeds and sequences.
     for s in 0u32..40u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let _ = bios_test_call(mut ours, 0, 0x30, [seed])
-        let _ = bios_test_call(mut open, 0, 0x30, [seed])
         for k in 0u32..25u32 {
             let ra = bios_test_call(mut ours, 0, 0x2F, [])
-            let rb = bios_test_call(mut open, 0, 0x2F, [])
-            if ra != rb {
-                dbg("rand diff")
-                dbg(s)
-                dbg(k)
-                dbg(ra)
-                dbg(rb)
-            }
-            assert ra == rb
+            d.push(ra)
         }
     }
 
+    assert d.gives(0xBF09_0A5F)
     // Krom2RawAdd / Krom2Offset over many codes and all edge boundaries.
     let edges: [u32; 16] = [0, 0x813F, 0x8140, 0x8180, 0x84BE, 0x84BF, 0x889D, 0x889E, 0x889F, 0x88A0, 0x9871, 0x9872, 0x9873, 0xFFFF, 0x8000, 0x10000]
     for c in edges {
-        zz_call_both(mut ours, mut open, 1, 0x51, [c], 900)
-        zz_call_both(mut ours, mut open, 1, 0x53, [c], 901)
+        let _ = d.call(mut ours, 1, 0x51, [c])
+        let _ = d.call(mut ours, 1, 0x53, [c])
     }
     for step in 0u32..1500u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let c = seed & 0xFFFF
         let ra = bios_test_call(mut ours, 1, 0x51, [c])
-        let rb = bios_test_call(mut open, 1, 0x51, [c])
-        if ra != rb {
-            dbg("krom raw")
-            dbg(step)
-            dbg(c)
-            dbg(ra)
-            dbg(rb)
-        }
-        assert ra == rb
+        d.push(ra)
         let oa = bios_test_call(mut ours, 1, 0x53, [c])
-        let ob = bios_test_call(mut open, 1, 0x53, [c])
-        if oa != ob {
-            dbg("krom off")
-            dbg(step)
-            dbg(c)
-            dbg(oa)
-            dbg(ob)
-        }
-        assert oa == ob
+        d.push(oa)
     }
+    assert d.gives(0xB757_ABFB)
 }
 
 test "bios lib heap larger fuzz" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let heap = 0x8008_0000u32
     let win = 0x4000u32
     let seed = 0xABCD_1234u32
     let ptrs: [u32; 16] = [0u32; 16]
     let live: [u32; 16] = [0u32; 16]
-    seed = zz_next(seed)
+    seed = bios_test_lcg(seed)
     let sz0 = (seed & 0xFFC) + 4
     bios_w32(mut ours, heap, 0)
-    bios_w32(mut open, heap, 0)
     let _ = bios_test_call(mut ours, 0, 0x39, [heap, sz0])
-    let _ = bios_test_call(mut open, 0, 0x39, [heap, sz0])
     for step in 0u32..2500u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let op = (seed >> 20) % 8
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let slot = ((seed >> 16) & 15)
         if op == 0 || op == 1 || op == 2 {
             let n = if (seed & 7) == 0 { (seed >> 8) & 0x7FF } else { (seed >> 8) & 0x1F }
             let r1 = bios_test_call(mut ours, 0, 0x33, [n])
-            let r2 = bios_test_call(mut open, 0, 0x33, [n])
-            if r1 != r2 {
-                dbg("big malloc")
-                dbg(step)
-                dbg(n)
-                dbg(r1)
-                dbg(r2)
-            }
-            assert r1 == r2
+            d.push(r1)
             if r1 != 0 && r1 != 0xFFFF_FFFF {
                 ptrs[slot.to_u64()] = r1
                 live[slot.to_u64()] = 1
@@ -1033,7 +813,6 @@ test "bios lib heap larger fuzz" {
             if live[slot.to_u64()] == 1 {
                 let p = ptrs[slot.to_u64()]
                 let _ = bios_test_call(mut ours, 0, 0x34, [p])
-                let _ = bios_test_call(mut open, 0, 0x34, [p])
                 live[slot.to_u64()] = 0
             }
         } else if op == 5 || op == 6 {
@@ -1041,76 +820,55 @@ test "bios lib heap larger fuzz" {
             if live[slot.to_u64()] == 1 {
                 let p = ptrs[slot.to_u64()]
                 let r1 = bios_test_call(mut ours, 0, 0x38, [p, n])
-                let r2 = bios_test_call(mut open, 0, 0x38, [p, n])
-                if r1 != r2 {
-                    dbg("big realloc")
-                    dbg(step)
-                    dbg(p)
-                    dbg(n)
-                    dbg(r1)
-                    dbg(r2)
-                }
-                assert r1 == r2
+                d.push(r1)
                 if n == 0 { live[slot.to_u64()] = 0 }
                 else if r1 != 0 && r1 != 0xFFFF_FFFF { ptrs[slot.to_u64()] = r1 }
             }
         } else {
             // reinit heap with a random size and unaligned base
             let off = seed & 7
-            seed = zz_next(seed)
+            seed = bios_test_lcg(seed)
             let sz = (seed & 0xFFF)
             let b = heap + off
             let _ = bios_test_call(mut ours, 0, 0x39, [b, sz])
-            let _ = bios_test_call(mut open, 0, 0x39, [b, sz])
             for k in 0u32..16u32 { live[k.to_u64()] = 0 }
         }
-        zz_eq_mem(mut ours, mut open, heap, win, "big heap", step)
+        d.mem(mut ours, heap, win)
     }
+    assert d.gives(0x4309_7539)
 }
 
 
 test "bios lib gpu transfer fuzz" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     let src = 0x8002_0000u32
     let seed = 0x3141_5926u32
     let _ = bios_test_call(mut ours, 0, 0x48, [0])
-    let _ = bios_test_call(mut open, 0, 0x48, [0])
     for step in 0u32..40u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let w = 1 + ((seed >> 4) % 8)
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let h = 1 + ((seed >> 8) % 8)
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let x = (seed >> 12) % 100
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let y = (seed >> 16) % 100
         for i in 0u32..32u32 {
-            seed = zz_next(seed)
+            seed = bios_test_lcg(seed)
             bios_w32(mut ours, src + i * 4, seed)
-            bios_w32(mut open, src + i * 4, seed)
         }
         let _ = bios_test_call(mut ours, 0, 0x48, [0])
-        let _ = bios_test_call(mut open, 0, 0x48, [0])
         // clear a small region of VRAM in both
         for row in 0u32..12u32 {
             for col in 0u32..12u32 {
                 let idx = (((y + row) & 511) * 1024 + ((x + col) & 1023)).to_u64()
                 ours.gpu.vram[idx] = 0x1234
-                open.gpu.vram[idx] = 0x1234
             }
         }
         let ra = bios_test_call(mut ours, 0, 0x46, [x, y, w, h, src])
-        let rb = bios_test_call(mut open, 0, 0x46, [x, y, w, h, src])
         let want = src + ((w * h) / 2) * 4
-        if ra != want {
-            dbg("gpu_dw ret")
-            dbg(step)
-            dbg(ra)
-            dbg(want)
-        }
         assert ra == want
-        let _ = rb
         // stack return words per doc
         assert bios_r32(mut ours, 0x801F_0004) == y
         assert bios_r32(mut ours, 0x801F_0008) == w
@@ -1119,86 +877,70 @@ test "bios lib gpu transfer fuzz" {
         for row in 0u32..10u32 {
             for col in 0u32..10u32 {
                 let idx = (((y + row) & 511) * 1024 + ((x + col) & 1023)).to_u64()
-                if ours.gpu.vram[idx] != open.gpu.vram[idx] {
-                    dbg("gpu_dw vram")
-                    dbg(step)
-                    dbg(row)
-                    dbg(col)
-                }
-                assert ours.gpu.vram[idx] == open.gpu.vram[idx]
+                d.push(ours.gpu.vram[idx].to_u32())
             }
         }
     }
+    assert d.gives(0x4394_82B5)
     // DMA transfers, 8-pixel wide images whose sizes divide 32.
     for step in 0u32..20u32 {
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let h = 4u32 * (1 + ((seed >> 4) % 4))
-        seed = zz_next(seed)
+        seed = bios_test_lcg(seed)
         let x = (seed >> 8) % 100
         let y = (seed >> 16) % 100
         for i in 0u32..64u32 {
-            seed = zz_next(seed)
+            seed = bios_test_lcg(seed)
             bios_w32(mut ours, src + i * 4, seed)
-            bios_w32(mut open, src + i * 4, seed)
         }
         let _ = bios_test_call(mut ours, 0, 0x48, [0])
-        let _ = bios_test_call(mut open, 0, 0x48, [0])
         for row in 0u32..20u32 {
             for col in 0u32..12u32 {
                 let idx = (((y + row) & 511) * 1024 + ((x + col) & 1023)).to_u64()
                 ours.gpu.vram[idx] = 0x4321
-                open.gpu.vram[idx] = 0x4321
             }
         }
         let ra = bios_test_call(mut ours, 0, 0x47, [x, y, 8, h, src])
-        let rb = bios_test_call(mut open, 0, 0x47, [x, y, 8, h, src])
-        if ra != 0x1F80_1810 {
-            dbg("gpu_dma ret")
-            dbg(step)
-            dbg(ra)
-        }
         assert ra == 0x1F80_1810
-        let _ = rb
         assert bios_r32(mut ours, 0x801F_0004) == y
         assert bios_r32(mut ours, 0x801F_0008) == 8
         assert bios_r32(mut ours, 0x801F_000C) == h
         let s1 = bios_test_call(mut ours, 0, 0x4E, [])
-        let s2 = bios_test_call(mut open, 0, 0x4E, [])
-        assert s1 == s2 && s1 == 0
+        d.push(s1)
+        assert s1 == 0
         for row in 0u32..20u32 {
             for col in 0u32..10u32 {
                 let idx = (((y + row) & 511) * 1024 + ((x + col) & 1023)).to_u64()
-                if ours.gpu.vram[idx] != open.gpu.vram[idx] {
-                    dbg("gpu_dma vram")
-                    dbg(step)
-                    dbg(row)
-                    dbg(col)
-                }
-                assert ours.gpu.vram[idx] == open.gpu.vram[idx]
+                d.push(ours.gpu.vram[idx].to_u32())
             }
         }
     }
+    assert d.gives(0x1882_53E1)
 }
 
 
 test "bios lib krom exhaustive valid" {
     let ours = bios_test_ours()
-    let open = bios_test_open()
+    let d = BiosDigest.new()
     for c in 0x8140u32..=0x84BEu32 {
         let ra = bios_test_call(mut ours, 1, 0x51, [c])
-        let rb = bios_test_call(mut open, 1, 0x51, [c])
-        assert ra == rb
+        d.push(ra)
         let oa = bios_test_call(mut ours, 1, 0x53, [c])
-        let ob = bios_test_call(mut open, 1, 0x53, [c])
-        assert oa == ob
+        d.push(oa)
     }
+    assert d.gives(0x0BA6_2617)
     for c in 0x889Fu32..=0x9872u32 {
         let ra = bios_test_call(mut ours, 1, 0x51, [c])
-        let rb = bios_test_call(mut open, 1, 0x51, [c])
-        assert ra == rb
+        d.push(ra)
         let oa = bios_test_call(mut ours, 1, 0x53, [c])
-        let ob = bios_test_call(mut open, 1, 0x53, [c])
-        assert oa == ob
+        d.push(oa)
     }
+    assert d.gives(0x9650_E889)
 }
 
+
+priv fn lrand_t_push_trace(mut d: BiosDigest, mut m: Machine) {
+    let count = bios_r32(mut m, 0x8010_0000)
+    d.push(count)
+    d.mem(mut m, 0x8010_0004, (if count > 3000 { 3000u32 } else { count }) * 8)
+}

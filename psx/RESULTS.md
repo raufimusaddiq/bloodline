@@ -1,7 +1,7 @@
 # PSX core: what was checked
 
 Emulator: this package, built to Wasm, with its own BIOS (`bios*.blood`). A BIOS the user loads (kind 3)
-replaces it. OpenBIOS (`openbios_tests.blood`, MIT, licence in `bios/`) is only there for tests to compare with.
+replaces it. Our BIOS was written with OpenBIOS as a guide (MIT, `OPENBIOS-LICENSE`); its program is used nowhere, not even in the tests.
 
 ## 1. How the BIOS works
 `bios.blood` builds a ROM of short MIPS stubs. Each ends in a trap, an instruction no real program has, and
@@ -19,10 +19,11 @@ The GBA has no ROM at all. `../gba/bios.blood` answers the BIOS calls. Its sound
 works like Halt.
 
 ## 2. BIOS compared
-The same calls are made on our BIOS and on OpenBIOS and their results compared. Run on both, 71 of 72 small
-homebrew programs end on the same picture (the last one is a moving scene), the 240p Test Suite's menus,
-patterns and reset match, and the ps1-tests below give the same results. Three commercial games
-were played on ours, saved to a memory card and loaded again; two of those saves were loaded on OpenBIOS too.
+The tests (`bios*_tests.blood`) hold fixed results, as values and digests, that were first checked by making
+the same calls on OpenBIOS. Run on both, 71 of 72 small homebrew programs ended on the same picture (the last
+one is a moving scene), the 240p Test Suite's menus, patterns and reset matched, and the ps1-tests below gave
+the same results. Three commercial games were played on ours, saved to a memory card and loaded again; two of
+those saves were loaded on OpenBIOS too.
 
 ## 3. ps1-tests (18 pass, 20 fail, 10 not judged)
 A pass means every reference TTY line appears in order and/or the picture is pixel-identical at 15 bits
@@ -160,7 +161,7 @@ Tetrade (1440x900 and 390x844), 240p suite, lemon Cube (844x390): 59.2 to 59.4 f
 underruns, pause holds, reset restarts.
 
 ## Speed in node on the server (frames per second; NTSC needs 59.94)
-OpenBIOS shell 216-218, Tetrade 188-200, 240p menu 212-214, Cube 353-363, gpu/benchmark 199-201,
+Tetrade 188-200, 240p menu 212-214, Cube 353-363, gpu/benchmark 199-201,
 gpu/bandwidth 296-321, spu/stereo 299-322, mdec/movie 927-959. The 4x goal (240) is missed for several.
 Not measured on a phone.
 

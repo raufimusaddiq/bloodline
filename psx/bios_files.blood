@@ -529,7 +529,7 @@ priv fn files_pt_find(mut m: Machine, parent: u32, name: u32) -> u32 {
     0
 }
 
-// Pattern match with OpenBIOS's bugs: iterate over the entry name, then one more
+// Pattern match with the console's bugs: iterate over the entry name, then one more
 // pattern character may be 0 or '?'.
 @overflow(wrap)
 priv fn files_pattern_matches(mut m: Machine, name_at: u32, pat_at: u32) -> bool {
@@ -1702,7 +1702,7 @@ priv fn files_rename_run(mut m: Machine, state: u32) -> BiosStep {
         }
         let new_id = bios_r32(mut m, id_out)
         let new_fn = bios_r32(mut m, rest_out)
-        // OpenBIOS uses the same FCB for both; the new unit wins.
+        // One FCB serves both names, so the new unit wins.
         bios_w32(mut m, fcb + 4, old_id)
         bios_w32(mut m, fcb + 0x1C, old_dcb)
         bios_w32(mut m, fcb + 4, new_id)
@@ -1949,7 +1949,7 @@ priv fn files_reset_warm(mut m: Machine) {
     bios_w32(mut m, files_F_IOABORT + 0x2C, 0)
 }
 
-// OpenBIOS setupFileIO: zero the FCB table, install devices.
+// Sets up file I/O: zeroes the FCB table and installs the devices.
 priv fn files_setup_io(mut m: Machine, ttyflag: u32) {
     files_write_ptrs(mut m)
     files_zero(mut m, files_F_FCB, 0x2C0 / 4)

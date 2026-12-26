@@ -1023,7 +1023,7 @@ priv fn lib_bsearch_driver(mut m: Machine) -> BiosStep {
 // ---- Shift-JIS glyph offsets ----
 
 // The 37-entry new-font table from charset/sjis.c, packed as (offset << 16) | codepoint.
-// OpenBIOS links its font at the retail addresses, so its Krom2Offset uses this table; we match it.
+// Our font sits at the retail addresses, so Krom2Offset can use this table.
 priv const lib_KROM: [u32; 37] = [
     0x0000_8140u32, 0x003F_8180u32, 0x006D_81ADu32, 0x006C_81B8u32, 0x0080_81C0u32,
     0x0074_81C8u32, 0x008F_81CFu32, 0x007B_81DAu32, 0x00A9_81E9u32, 0x008A_81F0u32,
@@ -1482,7 +1482,7 @@ priv fn lib_emit_dec(mut m: Machine, v_in: u32) {
 
 @overflow(wrap)
 pub fn lib_sysinfo(mut m: Machine, index: u32) -> u32 {
-    // Our kernel identity: BCD date and the name in ROM words, with the rest matching OpenBIOS.
+    // Our kernel identity is the BCD date and the name in ROM words; the other indices describe the machine.
     if index == 0 { return 0x1995_1204 }
     if index == 1 { return 3 }
     if index == 2 { return lib_KERNEL_NAME }

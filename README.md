@@ -102,7 +102,7 @@ The PSX and GBA run free homebrew at full speed, but this is young blood:
 
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
 
-- **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** showed our own PSX BIOS the way, and the tests still compare the two. [MIT licence](psx/bios/LICENSE).
+- **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** guided our own PSX BIOS. Its program is used nowhere, not even in the tests. [MIT licence](psx/OPENBIOS-LICENSE).
 - **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
 - **Shinonome**, a public domain font by Yasuyuki Furukawa after a design by Toshihiro Takada, kept by /efont/, gives the PSX BIOS its Japanese characters; its other letters are **misc-fixed**, from the X Window System.
 - **[Blood](https://blood-lang.org)** runs through all of it.

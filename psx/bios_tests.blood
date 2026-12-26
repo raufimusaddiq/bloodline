@@ -1,6 +1,6 @@
 namespace psx
 
-// The test kit: the same call can be made on our BIOS and on OpenBIOS, and the results compared.
+// The test kit: a machine running our BIOS, calls on it, and digests of what comes back.
 
 /// A machine that has been through our BIOS's reset, waiting in its idle loop.
 pub fn bios_test_ours() -> Machine {
@@ -8,24 +8,6 @@ pub fn bios_test_ours() -> Machine {
     bios_install(mut m)
     m.blood_bios = true
     for _ in 0..4 { bios_test_step(mut m) }
-    m
-}
-
-/// A machine that OpenBIOS has set up, stopped where its intro would start.
-pub fn bios_test_open() -> Machine {
-    let m = Machine.new()
-    for i in 0..BUS_BIOS_WORDS {
-        let w: u32 = 0
-        for k in 0..4 {
-            let j = i * 4 + k
-            if j < BIOS_IMAGE.len() { w |= BIOS_IMAGE[j].to_u32() << (k.to_u32() * 8) }
-        }
-        m.bios[i] = w
-    }
-    for _ in 0..200000 {
-        bios_test_step(mut m)
-        if (m.cpu.pc & 0x1FFF_FFFF) >= 0x3_0000 && (m.cpu.pc & 0x1FFF_FFFF) < 0x20_0000 { break }
-    }
     m
 }
 
@@ -37,6 +19,107 @@ pub fn bios_test_step(mut m: Machine) {
     if m.next_event > m.cycle + 200 { m.next_event = m.cycle + 200 }
     cpu_exec(mut m)
 }
+
+/// Puts `code` in memory and points the CPU at it, with the stack at 801F0000h.
+@overflow(wrap)
+pub fn bios_test_start(mut m: Machine, code: Asm) {
+    bios_place(mut m, code)
+    m.cpu.r[29] = 0x801F_0000
+    m.cpu.r[30] = 0x801F_0000
+    m.cpu.r[31] = 0x801F_0000
+    m.cpu.pc = code.base
+    m.cpu.npc = code.base + 4
+    m.cpu.in_delay = false
+    m.cpu.load_reg = 0
+    m.cpu.new_load_reg = 0
+}
+
+pub fn bios_test_run_for(mut m: Machine, cycles: u64) {
+    let limit = m.cycle + cycles
+    while m.cycle < limit { bios_test_step(mut m) }
+}
+
+/// Runs until the program counter reaches `stop`; fails if it does not within `limit_cycles`.
+pub fn bios_test_run_to(mut m: Machine, stop: u32, limit_cycles: u64) {
+    let limit = m.cycle + limit_cycles
+    while m.cycle < limit {
+        bios_test_step(mut m)
+        let p = m.cpu.pc & 0x1FFF_FFFF
+        if p == (stop & 0x1FFF_FFFF) || p == ((stop + 4) & 0x1FFF_FFFF) { return }
+    }
+    assert false
+}
+
+pub fn bios_test_run(mut m: Machine, code: Asm, stop: u32, cycles: u64) {
+    bios_test_start(mut m, code)
+    bios_test_run_to(mut m, stop, cycles)
+}
+
+/// Assembles a call of function `n` of table 0 (A), 1 (B) or 2 (C).
+pub fn bios_test_emit_call(mut a: Asm, table: u32, n: u32) {
+    a.li(R_T0, 0x8000_00A0 + table * 16)
+    a.li(R_T1, n)
+    a.jalr(R_T0)
+}
+
+pub fn bios_test_str(mut m: Machine, at: u32, s: str) {
+    for i in 0..s.len() { bios_w8(mut m, at + i.to_u32(), s.byte(i).to_u32()) }
+    bios_w8(mut m, at + s.len().to_u32(), 0)
+}
+
+pub fn bios_test_fill(mut m: Machine, at: u32, v: u32, n: u32) {
+    for i in 0u32..n { bios_w8(mut m, at + i, v) }
+}
+
+pub fn bios_test_le32(mut v: Vec<u8>, at: u64, x: u32) {
+    for k in 0u64..4 { v[at + k] = ((x >> (k.to_u32() * 8)) & 0xFF).to_u8() }
+}
+
+pub fn bios_test_put(mut v: Vec<u8>, at: u64, bytes: [u8]) {
+    for i in 0..bytes.len() { v[at + i] = bytes[i] }
+}
+
+/// A machine on our BIOS, just reset, with `image` as its disc.
+pub fn bios_test_disc_machine(image: [u8]) -> Machine {
+    let m = Machine.new()
+    let rom = bios_rom()
+    for i in 0..rom.words.len() { m.bios[i] = rom.words[i] }
+    m.blood_bios = true
+    let d = disc_from_size(image.len(), image)
+    cd_insert(mut m.cd, move d)
+    m
+}
+
+/// Hands the drive the sector the machine is waiting for.
+@overflow(wrap)
+pub fn bios_test_supply(mut m: Machine, image: [u8]) {
+    let lba = m.bios_want
+    if lba < 0 { return }
+    let raw = Vec.filled(2352, 0u8)
+    let sec = (lba - 150).to_u64()
+    if lba >= 150 && (sec + 1) * 2048 <= image.len() {
+        for i in 0u64..2048 { raw[16 + i] = image[sec * 2048 + i] }
+    }
+    cd_supply(mut m.cd, lba, raw.view_of())
+    m.bios_want = -1
+}
+
+/// Runs until the program on the disc writes CAFEBABEh at 180000h; false if it never does.
+@overflow(wrap)
+pub fn bios_test_boot(mut m: Machine, image: [u8]) -> bool {
+    let limit = m.cycle + 200_000_000
+    let guard: u32 = 0
+    while m.cycle < limit && guard < 300000 {
+        if m.bios_want >= 0 { bios_test_supply(mut m, image) }
+        bios_test_step(mut m)
+        if bios_r32(mut m, 0x18_0000) == 0xCAFE_BABE { return true }
+        guard += 1
+    }
+    false
+}
+
+@overflow(wrap)
+pub fn bios_test_lcg(x: u32) -> u32 { x * 1103515245 + 12345 }
 
 /// Calls function `n` of table 0 (A), 1 (B) or 2 (C) and returns v0. The stack is at 801F0000h.
 @overflow(wrap)
@@ -87,9 +170,85 @@ test "bios boots to its idle loop and calls reach the tables" {
     assert bios_test_call(mut m, 0, 0xBE, [1]) == 0
 }
 
-test "bios OpenBIOS runs in the test kit" {
-    let m = bios_test_open()
-    // strlen
-    bios_put_text(mut m, 0x8002_0000, b"blood")
-    assert bios_test_call(mut m, 0, 0x1B, [0x8002_0000]) == 5
+
+/// Folds the values a test checks into one number (32-bit FNV-1a), so that a long run can be held to a fixed
+/// result. To see the values behind a check that fails, set `print` on it and run the test again.
+@derive(Copy)
+pub struct BiosDigest { pub h: u32, pub print: bool }
+
+pub fn BiosDigest.new() -> BiosDigest { BiosDigest { h: 0x811C_9DC5, print: false } }
+
+@overflow(wrap)
+pub fn BiosDigest.push(mut d: BiosDigest, v: u32) {
+    for k in 0..4u32 { d.h = (d.h ^ ((v >> (k * 8)) & 0xFF)) * 0x0100_0193 }
+    if d.print { let _ = dbg(v) }
+}
+
+pub fn BiosDigest.flag(mut d: BiosDigest, v: bool) { d.push(if v { 1 } else { 0 }) }
+
+/// Makes a call and folds in what it returns.
+pub fn BiosDigest.call(mut d: BiosDigest, mut m: Machine, table: u32, n: u32, args: [u32]) -> u32 {
+    let v = bios_test_call(mut m, table, n, args)
+    d.push(v)
+    v
+}
+
+/// Guest memory, as words where the range allows.
+pub fn BiosDigest.mem(mut d: BiosDigest, mut m: Machine, at: u32, len: u32) {
+    if at % 4 == 0 && len % 4 == 0 {
+        for i in 0u32..len / 4 { d.push(bios_r32(mut m, at + i * 4)) }
+    } else {
+        for i in 0u32..len { d.push(bios_r8(mut m, at + i)) }
+    }
+}
+
+/// A string in guest memory, with its NUL.
+pub fn BiosDigest.str(mut d: BiosDigest, mut m: Machine, at: u32) {
+    let i = 0u32
+    loop {
+        let c = bios_r8(mut m, at + i)
+        d.push(c)
+        if c == 0 { break }
+        i += 1
+    }
+}
+
+/// Everything on the console, with its length.
+pub fn BiosDigest.tty(mut d: BiosDigest, m: Machine) {
+    d.push(m.tty.len().to_u32())
+    for i in 0..m.tty.len() { d.push(m.tty[i].to_u32()) }
+}
+
+/// The event table: its size, each slot's state and, for slots in use, the whole entry.
+pub fn BiosDigest.events(mut d: BiosDigest, mut m: Machine) {
+    let table = bios_r32(mut m, 0x120)
+    let size = bios_r32(mut m, 0x124)
+    d.push(size)
+    for slot in 0u32..size / 0x1C {
+        let state = bios_r32(mut m, table + slot * 0x1C + 4)
+        d.push(state)
+        if state != 0 { d.mem(mut m, table + slot * 0x1C, 20) }
+    }
+}
+
+/// The whole of a memory card.
+pub fn BiosDigest.card(mut d: BiosDigest, m: Machine, slot: u32) {
+    for i in 0u32..32768 {
+        let w = 0u32
+        for k in 0u32..4 { w |= sio_card_peek(m.sio, slot, i * 4 + k).to_u32() << (k * 8) }
+        d.push(w)
+    }
+}
+
+/// The fields of a file control block that the calls change.
+pub fn BiosDigest.fcb(mut d: BiosDigest, mut m: Machine, fcb: u32) {
+    for off in [0x10u32, 0x18, 0x20, 0x24] { d.push(bios_r32(mut m, fcb + off)) }
+}
+
+/// Whether what was folded in since the last check gives `want`. Starts again for the next part.
+pub fn BiosDigest.gives(mut d: BiosDigest, want: u32) -> bool {
+    let got = d.h
+    d.h = 0x811C_9DC5
+    if got != want { let _ = dbg(got) }
+    got == want
 }

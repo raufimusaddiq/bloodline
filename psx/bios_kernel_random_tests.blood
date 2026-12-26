@@ -1,127 +1,84 @@
 namespace psx
 
 @overflow(wrap)
-priv fn zz_rnd(mut s: u32) -> u32 {
+priv fn krand_t_rnd(mut s: u32) -> u32 {
     s = s * 1664525 + 1013904223
     s >> 8
 }
 
-priv fn zz_event_table_eq(mut a: Machine, mut b: Machine) {
-    let ea = bios_r32(mut a, 0x120)
-    let eb = bios_r32(mut b, 0x120)
-    let sa = bios_r32(mut a, 0x124)
-    let sb = bios_r32(mut b, 0x124)
-    assert sa == sb
-    let i: u32 = 0
-    let slot: u32 = 0
-    let nslots = sa / 0x1C
-    while slot < nslots {
-        let fa = bios_r32(mut a, ea + slot * 0x1C + 4)
-        let fb = bios_r32(mut b, eb + slot * 0x1C + 4)
-        if fa != fb { dbg(slot); dbg(fa); dbg(fb); assert false }
-        if fa != 0 {
-            let w: u32 = 0
-            while w < 5 {
-                let va = bios_r32(mut a, ea + slot * 0x1C + w * 4)
-                let vb = bios_r32(mut b, eb + slot * 0x1C + w * 4)
-                if va != vb { dbg(slot); dbg(w); dbg(va); dbg(vb); assert false }
-                w += 1
-            }
-        }
-        slot += 1
-    }
-    let _ = i
-}
 
-priv fn zz_both_call(mut a: Machine, mut b: Machine, table: u32, n: u32, args: [u32]) -> u32 {
-    let va = bios_test_call(mut a, table, n, args)
-    let vb = bios_test_call(mut b, table, n, args)
-    if va != vb {
-        dbg(table)
-        dbg(n)
-        dbg(va)
-        dbg(vb)
-        assert false
-    }
-    va
-}
 
 test "bios kernel events random sequence" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let seed: u32 = 0x1234_5678
     let i: u32 = 0
     while i < 3000 {
-        let op = zz_rnd(mut seed) % 11
-        let cls = 0xF300_0000 | (zz_rnd(mut seed) % 4)
-        let spec = zz_rnd(mut seed) % 4
-        let mode = if (zz_rnd(mut seed) & 1) == 0 { 0x1000 } else { 0x2000 }
-        let slot = zz_rnd(mut seed) % 18
+        let op = krand_t_rnd(mut seed) % 11
+        let cls = 0xF300_0000 | (krand_t_rnd(mut seed) % 4)
+        let spec = krand_t_rnd(mut seed) % 4
+        let mode = if (krand_t_rnd(mut seed) & 1) == 0 { 0x1000 } else { 0x2000 }
+        let slot = krand_t_rnd(mut seed) % 18
         let handle = 0xF100_0000 | slot
-        let r: u32 = 0
         if op == 0 || op == 1 {
-            r = zz_both_call(mut a, mut b, 1, 8, [cls, spec, mode, 0])
+            let _ = d.call(mut a, 1, 8, [cls, spec, mode, 0])
         } else if op == 2 {
-            r = zz_both_call(mut a, mut b, 1, 9, [handle])
+            let _ = d.call(mut a, 1, 9, [handle])
         } else if op == 3 {
-            r = zz_both_call(mut a, mut b, 1, 0x0C, [handle])
+            let _ = d.call(mut a, 1, 0x0C, [handle])
         } else if op == 4 {
-            r = zz_both_call(mut a, mut b, 1, 0x0D, [handle])
+            let _ = d.call(mut a, 1, 0x0D, [handle])
         } else if op == 5 {
-            r = zz_both_call(mut a, mut b, 1, 0x0B, [handle])
+            let _ = d.call(mut a, 1, 0x0B, [handle])
         } else if op == 6 {
-            r = zz_both_call(mut a, mut b, 1, 7, [cls, spec])
+            let _ = d.call(mut a, 1, 7, [cls, spec])
         } else if op == 7 {
             let _ = bios_test_call(mut a, 1, 0x20, [cls, spec])
-            let _ = bios_test_call(mut b, 1, 0x20, [cls, spec])
         } else if op == 8 {
             let ea = bios_r32(mut a, 0x120)
             if slot < 16 && bios_r32(mut a, ea + slot * 0x1C + 4) != 0x2000 {
-                r = zz_both_call(mut a, mut b, 1, 0x0A, [handle])
+                let _ = d.call(mut a, 1, 0x0A, [handle])
             }
         } else if op == 9 {
-            r = zz_both_call(mut a, mut b, 2, 4, [])
+            let _ = d.call(mut a, 2, 4, [])
         } else {
-            r = zz_both_call(mut a, mut b, 2, 5, [])
+            let _ = d.call(mut a, 2, 5, [])
         }
-        let _ = r
-        zz_event_table_eq(mut a, mut b)
+        d.events(mut a)
         i += 1
     }
+    assert d.gives(0x45FF_7A34)
 }
 
 
 test "bios kernel heap random sequence" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let _ = bios_test_call(mut a, 2, 8, [0xA002_0000, 0x2000])
-    let _ = bios_test_call(mut b, 2, 8, [0xA002_0000, 0x2000])
     let seed: u32 = 0x9E37_79B9
     let ptrs: [u32; 32] = [0; 32]
     let n: u32 = 0
     let i: u32 = 0
     while i < 600 {
-        let op = zz_rnd(mut seed) % 4
+        let op = krand_t_rnd(mut seed) % 4
         if op <= 1 {
-            let sz = zz_rnd(mut seed) % 0x280
-            let va = zz_both_call(mut a, mut b, 1, 0, [sz])
-            if ptrs[n % 32] == 0 || (zz_rnd(mut seed) & 3) == 0 {
+            let sz = krand_t_rnd(mut seed) % 0x280
+            let va = d.call(mut a, 1, 0, [sz])
+            if ptrs[n % 32] == 0 || (krand_t_rnd(mut seed) & 3) == 0 {
                 ptrs[n % 32] = if va == 0xFFFF_FFFF { 0 } else { va }
             }
         } else if op == 2 {
-            let k = zz_rnd(mut seed) % 32
+            let k = krand_t_rnd(mut seed) % 32
             let p = ptrs[k]
             ptrs[k] = 0
             let _ = bios_test_call(mut a, 1, 1, [p])
-            let _ = bios_test_call(mut b, 1, 1, [p])
         } else {
-            let k = zz_rnd(mut seed) % 32
+            let k = krand_t_rnd(mut seed) % 32
             let p = ptrs[k]
-            let sz = zz_rnd(mut seed) % 0x100
-            let va = zz_both_call(mut a, mut b, 1, 0, [sz])
+            let sz = krand_t_rnd(mut seed) % 0x100
+            let va = d.call(mut a, 1, 0, [sz])
             if p != 0 {
                 let _ = bios_test_call(mut a, 1, 1, [p])
-                let _ = bios_test_call(mut b, 1, 1, [p])
             }
             ptrs[k] = if va == 0xFFFF_FFFF { 0 } else { va }
         }
@@ -129,75 +86,64 @@ test "bios kernel heap random sequence" {
         let off: u32 = 0
         while off < 0x2000 {
             let va = bios_r32(mut a, 0xA002_0000 + off)
-            let vb = bios_r32(mut b, 0xA002_0000 + off)
-            if va != vb {
-                dbg(i)
-                dbg(off)
-                dbg(va)
-                dbg(vb)
-                assert false
-            }
+            d.push(va)
             off += 4
         }
         i += 1
     }
+    assert d.gives(0x46A0_D859)
 }
 
 test "bios kernel timers random sequence" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let t0: u32 = 0
     while t0 < 3 {
         let _ = bios_test_call(mut a, 1, 2, [t0, 0, 1])
-        let _ = bios_test_call(mut b, 1, 2, [t0, 0, 1])
         t0 += 1
     }
     let seed: u32 = 0xDEAD_1234
     let i: u32 = 0
     while i < 500 {
-        let op = zz_rnd(mut seed) % 7
-        let tr = zz_rnd(mut seed) % 6
+        let op = krand_t_rnd(mut seed) % 7
+        let tr = krand_t_rnd(mut seed) % 6
         let t = if (op == 2 || op == 3 || op == 5) { tr % 4 } else { tr }
-        let r: u32 = 0
         if op == 0 {
-            let reload = zz_rnd(mut seed) & 0xFFFF
-            let flags = zz_rnd(mut seed) & 0xFFFF
-            r = zz_both_call(mut a, mut b, 1, 2, [t, reload, flags])
+            let reload = krand_t_rnd(mut seed) & 0xFFFF
+            let flags = krand_t_rnd(mut seed) & 0xFFFF
+            let _ = d.call(mut a, 1, 2, [t, reload, flags])
         } else if op == 1 {
             let va = bios_test_call(mut a, 1, 3, [t])
-            let vb = bios_test_call(mut b, 1, 3, [t])
-            if t > 2 { assert va == vb && va == 0 }
-            r = 0
+            if t > 2 {
+                d.push(va)
+                assert va == 0
+            }
         } else if op == 2 {
-            r = zz_both_call(mut a, mut b, 1, 4, [t])
+            let _ = d.call(mut a, 1, 4, [t])
         } else if op == 3 {
-            r = zz_both_call(mut a, mut b, 1, 5, [t])
+            let _ = d.call(mut a, 1, 5, [t])
         } else if op == 4 {
-            r = zz_both_call(mut a, mut b, 1, 6, [t])
+            let _ = d.call(mut a, 1, 6, [t])
         } else if op == 5 {
-            let flag = zz_rnd(mut seed) & 3
-            r = zz_both_call(mut a, mut b, 2, 0x0A, [t, flag])
+            let flag = krand_t_rnd(mut seed) & 3
+            let _ = d.call(mut a, 2, 0x0A, [t, flag])
         } else {
             let _ = bios_test_call(mut a, 1, 0x18, [])
-            let _ = bios_test_call(mut b, 1, 0x18, [])
-            r = 0
         }
-        let _ = r
         let off: u32 = 0
         while off < 0x40 {
             if (off % 16) != 0 {
                 let mask: u32 = if (off % 16) == 4 { 0x3FF } else { 0xFFFF }
                 let va = bios_r16(mut a, 0x1F80_1100 + off) & mask
-                let vb = bios_r16(mut b, 0x1F80_1100 + off) & mask
-                if va != vb { dbg(i); dbg(off); dbg(va); dbg(vb); assert false }
+                d.push(va)
             }
             off += 2
         }
         let ia = bios_r32(mut a, 0x1F80_1074)
-        let ib = bios_r32(mut b, 0x1F80_1074)
-        if ia != ib { dbg(i); dbg(ia); dbg(ib); assert false }
+        d.push(ia)
         i += 1
     }
+    assert d.gives(0x0845_E678)
 }
 
 
@@ -205,7 +151,7 @@ test "bios kernel timers random sequence" {
 
 test "bios kernel setconf grown tables random" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let seed: u32 = 0xABCD_1234
     let out: u32 = 0x8002_4000
     let ev_counts: [u32; 7] = [0, 1, 5, 16, 50, 120, 0x2000]
@@ -215,173 +161,133 @@ test "bios kernel setconf grown tables random" {
         let ev = ev_counts[ci]
         let th = if ci == 5 { 1 } else { th_counts[ci] }
         let _ = bios_test_call(mut a, 0, 0x9C, [ev, th, 0x801F_F000])
-        let _ = bios_test_call(mut b, 0, 0x9C, [ev, th, 0x801F_F000])
         let _ = bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-        let _ = bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
         let ea = bios_r32(mut a, out)
-        let eb = bios_r32(mut b, out)
         let ta = bios_r32(mut a, out + 4)
-        let tb = bios_r32(mut b, out + 4)
         let sa = bios_r32(mut a, out + 8)
-        let sb = bios_r32(mut b, out + 8)
-        assert ea == eb && ta == tb && sa == sb
-        assert bios_r32(mut a, 0x124) == bios_r32(mut b, 0x124)
-        assert bios_r32(mut a, 0x114) == bios_r32(mut b, 0x114)
+        d.push(ea)
+        d.push(ta)
+        d.push(sa)
+        d.push(bios_r32(mut a, 0x124))
+        d.push(bios_r32(mut a, 0x114))
         let steps: u32 = 120
         let s: u32 = 0
         while s < steps {
             let ns = bios_r32(mut a, 0x124) / 0x1C
-            let op = zz_rnd(mut seed) % 7
-            let slot = if ns > 0 { zz_rnd(mut seed) % ns } else { 0 }
-            let handle = (zz_rnd(mut seed) << 16) | slot
-            let cls = 0xF300_0000 | (zz_rnd(mut seed) % 3)
-            let spec = zz_rnd(mut seed) % 3
-            let r: u32 = 0
+            let op = krand_t_rnd(mut seed) % 7
+            let slot = if ns > 0 { krand_t_rnd(mut seed) % ns } else { 0 }
+            let handle = (krand_t_rnd(mut seed) << 16) | slot
+            let cls = 0xF300_0000 | (krand_t_rnd(mut seed) % 3)
+            let spec = krand_t_rnd(mut seed) % 3
             if op == 0 || ns == 0 {
-                r = zz_both_call(mut a, mut b, 1, 8, [cls, spec, 0x2000, 0])
+                let _ = d.call(mut a, 1, 8, [cls, spec, 0x2000, 0])
             } else if op == 1 {
-                r = zz_both_call(mut a, mut b, 1, 9, [handle])
+                let _ = d.call(mut a, 1, 9, [handle])
             } else if op == 2 {
-                r = zz_both_call(mut a, mut b, 1, 0x0C, [handle])
+                let _ = d.call(mut a, 1, 0x0C, [handle])
             } else if op == 3 {
-                r = zz_both_call(mut a, mut b, 1, 0x0D, [handle])
+                let _ = d.call(mut a, 1, 0x0D, [handle])
             } else if op == 4 {
-                r = zz_both_call(mut a, mut b, 1, 0x0B, [handle])
+                let _ = d.call(mut a, 1, 0x0B, [handle])
             } else if op == 5 {
                 let _ = bios_test_call(mut a, 1, 7, [cls, spec])
-                let _ = bios_test_call(mut b, 1, 7, [cls, spec])
             } else {
-                r = zz_both_call(mut a, mut b, 2, 4, [])
+                let _ = d.call(mut a, 2, 4, [])
             }
-            let _ = r
-            zz_event_table_eq(mut a, mut b)
+            d.events(mut a)
             s += 1
         }
         ci += 1
     }
+    assert d.gives(0xED40_C016)
 }
 
 test "bios kernel threads random" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let seed: u32 = 0x5555_AAAA
     let i: u32 = 0
     while i < 600 {
-        let op = zz_rnd(mut seed) % 5
-        let slot = zz_rnd(mut seed) % 8
+        let op = krand_t_rnd(mut seed) % 5
+        let slot = krand_t_rnd(mut seed) % 8
         let handle = 0xFF00_0000 | slot
-        let r: u32 = 0
         if op <= 1 {
-            let pc = zz_rnd(mut seed)
-            let sp = zz_rnd(mut seed)
-            let gp = zz_rnd(mut seed)
-            r = zz_both_call(mut a, mut b, 1, 0x0E, [pc, sp, gp])
+            let pc = krand_t_rnd(mut seed)
+            let sp = krand_t_rnd(mut seed)
+            let gp = krand_t_rnd(mut seed)
+            let _ = d.call(mut a, 1, 0x0E, [pc, sp, gp])
         } else if op == 2 {
-            r = zz_both_call(mut a, mut b, 1, 0x0F, [handle])
+            let _ = d.call(mut a, 1, 0x0F, [handle])
         } else if op == 3 {
-            r = zz_both_call(mut a, mut b, 1, 0x0F, [handle])
+            let _ = d.call(mut a, 1, 0x0F, [handle])
         } else {
-            r = zz_both_call(mut a, mut b, 2, 5, [])
+            let _ = d.call(mut a, 2, 5, [])
         }
-        let _ = r
         let ta = bios_r32(mut a, 0x110)
-        let tb = bios_r32(mut b, 0x110)
         let sz = bios_r32(mut a, 0x114)
         let off: u32 = 0
         while off < sz {
             if (off % 0xC0) < 8 || (off % 0xC0) == 0x78 || (off % 0xC0) == 0x7C || (off % 0xC0) == 0x80 || (off % 0xC0) == 0x88 {
                 let va = bios_r32(mut a, ta + off)
-                let vb = bios_r32(mut b, tb + off)
-                if va != vb { dbg(i); dbg(off); dbg(va); dbg(vb); assert false }
+                d.push(va)
             }
             off += 4
         }
         i += 1
     }
+    assert d.gives(0x27BB_1F25)
 }
 
 test "bios kernel handler chains random" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let seed: u32 = 0x1357_9BDF
     let arr: u32 = 0x8002_8000
     let i: u32 = 0
     while i < 500 {
-        let op = zz_rnd(mut seed) % 4
-        let prio = zz_rnd(mut seed) % 4
-        let idx = zz_rnd(mut seed) % 8
+        let op = krand_t_rnd(mut seed) % 4
+        let prio = krand_t_rnd(mut seed) % 4
+        let idx = krand_t_rnd(mut seed) % 8
         let struc = arr + idx * 0x10
-        let r: u32 = 0
         if op <= 1 {
-            if i == 0 || (zz_rnd(mut seed) & 1) == 0 {
+            if i == 0 || (krand_t_rnd(mut seed) & 1) == 0 {
                 let v = 0x8002_7000 + idx * 0x100
                 bios_w32(mut a, struc, 0)
                 bios_w32(mut a, struc + 4, 0)
                 bios_w32(mut a, struc + 8, v)
                 bios_w32(mut a, struc + 12, 0)
-                bios_w32(mut b, struc, 0)
-                bios_w32(mut b, struc + 4, 0)
-                bios_w32(mut b, struc + 8, v)
-                bios_w32(mut b, struc + 12, 0)
             }
-            r = zz_both_call(mut a, mut b, 2, 2, [prio, struc])
+            let _ = d.call(mut a, 2, 2, [prio, struc])
             bios_w32(mut a, struc, 0)
-            bios_w32(mut b, struc, 0)
         } else if op == 2 {
-            r = zz_both_call(mut a, mut b, 2, 3, [prio, struc])
+            let _ = d.call(mut a, 2, 3, [prio, struc])
         } else {
             let _ = bios_test_call(mut a, 1, 0x20, [0, 0])
-            let _ = bios_test_call(mut b, 1, 0x20, [0, 0])
-            r = 0
         }
-        let _ = r
         let aa = bios_r32(mut a, 0x100)
-        let ab = bios_r32(mut b, 0x100)
         let p: u32 = 0
         while p < 4 {
             let ha = bios_r32(mut a, aa + p * 8)
-            let hb = bios_r32(mut b, ab + p * 8)
             let n: u32 = 0
             while n < 12 {
-                if ha == 0 || hb == 0 {
-                    if ha != hb { dbg(i); dbg(p); dbg(n); dbg(ha); dbg(hb); assert false }
+                if ha == 0 {
+                    d.push(ha)
                     break
                 }
-                if ha != hb {
-                    let ca = ha >= arr && ha < arr + 0x80
-                    let cb = hb >= arr && hb < arr + 0x80
-                    if ca || cb { dbg(i); dbg(p); dbg(n); dbg(ha); dbg(hb); assert false }
-                }
+                // A link into the test's own entries must be the same entry; the rest are kernel addresses.
+                d.push(if ha >= arr && ha < arr + 0x80 { ha } else { 0 })
                 ha = bios_r32(mut a, ha)
-                hb = bios_r32(mut b, hb)
                 n += 1
             }
             p += 1
         }
         i += 1
     }
+    assert d.gives(0x4B81_0887)
 }
 
 
-priv fn zz_t_bios(mut a: Asm, table: u32, n: u32) {
-    a.li(R_T0, 0x8000_00A0 + table * 16)
-    a.li(R_T1, n)
-    a.jalr(R_T0)
-}
-
-priv fn zz_t_place_and_start(mut m: Machine, code: Asm) {
-    bios_place(mut m, code)
-    m.cpu.r[29] = 0x801F_0000
-    m.cpu.r[30] = 0x801F_0000
-    m.cpu.r[31] = 0x801F_0000
-    m.cpu.pc = code.base
-    m.cpu.npc = code.base + 4
-    m.cpu.in_delay = false
-    m.cpu.load_reg = 0
-    m.cpu.new_load_reg = 0
-}
-
-priv fn zz_t_step_until(mut m: Machine, at: u32, want: u32, cycles: u64) {
+priv fn krand_t_step_until(mut m: Machine, at: u32, want: u32, cycles: u64) {
     let limit = m.cycle + cycles
     while m.cycle < limit {
         bios_test_step(mut m)
@@ -404,14 +310,9 @@ priv fn zz_t_step_until(mut m: Machine, at: u32, want: u32, cycles: u64) {
     assert false
 }
 
-priv fn zz_t_step_fixed(mut m: Machine, cycles: u64) {
-    let limit = m.cycle + cycles
-    while m.cycle < limit { bios_test_step(mut m) }
-}
-
-priv fn zz_t_irq_all_asm() -> (Asm, u32) {
+priv fn krand_t_irq_all_asm() -> (Asm, u32) {
     let out: u32 = 0x8002_8000
-    let log: u32 = zh_log_addr()
+    let log: u32 = krand_t_log_addr()
     let a = Asm.new(0x8002_0000)
     // Open and enable callback events for every IRQ class the default handler sends.
     let classes: [u32; 10] = [0xF000_0003, 0xF000_0009, 0xF000_0002, 0xF000_000A, 0xF000_000B, 0xF000_0001, 0xF000_0005, 0xF000_0006, 0xF000_0008, 0xF000_0004]
@@ -421,9 +322,9 @@ priv fn zz_t_irq_all_asm() -> (Asm, u32) {
         a.li(R_A1, 0x1000)
         a.li(R_A2, 0x1000)
         a.li(R_A3, 0x8002_9000 + i * 0x40)
-        zz_t_bios(mut a, 1, 8)
+        bios_test_emit_call(mut a, 1, 8)
         a.reg(33, R_A0, R_V0, 0) // addu a0, v0, zero
-        zz_t_bios(mut a, 1, 0x0C)
+        bios_test_emit_call(mut a, 1, 0x0C)
         i += 1
     }
     // Let timer verifiers continue to the default IRQ handler.
@@ -431,7 +332,7 @@ priv fn zz_t_irq_all_asm() -> (Asm, u32) {
     while i < 4 {
         a.li(R_A0, i)
         a.li(R_A1, 0)
-        zz_t_bios(mut a, 2, 0x0A)
+        bios_test_emit_call(mut a, 2, 0x0A)
         i += 1
     }
     // Auto-ack every IRQ.
@@ -439,7 +340,7 @@ priv fn zz_t_irq_all_asm() -> (Asm, u32) {
     while i < 11 {
         a.li(R_A0, i)
         a.li(R_A1, 1)
-        zz_t_bios(mut a, 2, 0x0D)
+        bios_test_emit_call(mut a, 2, 0x0D)
         i += 1
     }
     // Interrupts on.
@@ -487,55 +388,32 @@ priv fn zz_t_irq_all_asm() -> (Asm, u32) {
     (a, stop)
 }
 
-priv fn zh_log_addr() -> u32 { 0x8002_8200 }
+priv fn krand_t_log_addr() -> u32 { 0x8002_8200 }
 
 test "bios kernel all default irq callbacks" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
-    let (ca, sa) = zz_t_irq_all_asm()
-    let (cb, sb) = zz_t_irq_all_asm()
-    zz_t_place_and_start(mut ma, ca)
-    zz_t_place_and_start(mut mb, cb)
-    dbg(1u32)
-    zz_t_step_until(mut ma, 0x8002_8000, 1, 500_000)
-    dbg(2u32)
-    zz_t_step_until(mut mb, 0x8002_8000, 1, 500_000)
-    dbg(3u32)
-    let evx = bios_r32(mut ma, 0x120)
-    let si: u32 = 0
-    while si < 10 {
-        dbg(bios_r32(mut ma, evx + si * 0x1C))
-        dbg(bios_r32(mut ma, evx + si * 0x1C + 4))
-        dbg(bios_r32(mut ma, evx + si * 0x1C + 0x10))
-        si += 1
-    }
+    let d = BiosDigest.new()
+    let (ca, sa) = krand_t_irq_all_asm()
+    let (cb, sb) = krand_t_irq_all_asm()
+    bios_test_start(mut ma, ca)
+    krand_t_step_until(mut ma, 0x8002_8000, 1, 500_000)
     ma.irq_status = 0x7FF
     ma.irq_mask = 0x7FF
-    mb.irq_status = 0x7FF
-    mb.irq_mask = 0x7FF
     mach_irq(mut ma)
-    mach_irq(mut mb)
-    dbg(4u32)
-    dbg(sa)
-    dbg(ma.cpu.sr)
-    dbg(ma.irq_line)
-    dbg(5u32)
-    zz_t_step_until(mut ma, 0x8002_8000, 0x600D, 2_000_000)
-    zz_t_step_until(mut mb, 0x8002_8000, 0x600D, 2_000_000)
-    dbg(6u32)
+    krand_t_step_until(mut ma, 0x8002_8000, 0x600D, 2_000_000)
     let i: u32 = 0
     while i < 80 {
         let va = bios_r32(mut ma, 0x8002_8000 + i * 4)
-        let vb = bios_r32(mut mb, 0x8002_8000 + i * 4)
-        if va != vb { dbg(i); dbg(va); dbg(vb); assert false }
+        d.push(va)
         i += 1
     }
     assert bios_r32(mut ma, 0x8002_8004) == 11
     assert (bios_r32(mut ma, 0x1F80_1070) & 0xFFFF) == 0
+    assert d.gives(0x8992_47B3)
 }
 
 
-priv fn zz_t_early_asm(use_b17: bool) -> (Asm, u32) {
+priv fn krand_t_early_asm(use_b17: bool) -> (Asm, u32) {
     let out: u32 = 0x8002_7000
     let ver: u32 = 0x8002_4000
     let hand: u32 = 0x8002_4200
@@ -546,24 +424,24 @@ priv fn zz_t_early_asm(use_b17: bool) -> (Asm, u32) {
     a.li(R_A1, 2)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    zz_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 0, R_T0)
     a.reg(33, R_A0, R_V0, 0)
-    zz_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     a.li(R_A0, 0xF000_0001)
     a.li(R_A1, 0x1000)
     a.li(R_A2, 0x2000)
     a.li(R_A3, 0)
-    zz_t_bios(mut a, 1, 8)
+    bios_test_emit_call(mut a, 1, 8)
     a.li(R_T0, out)
     a.sw(R_V0, 4, R_T0)
     a.reg(33, R_A0, R_V0, 0)
-    zz_t_bios(mut a, 1, 0x0C)
+    bios_test_emit_call(mut a, 1, 0x0C)
     // Turn off vblank timer auto-ack so the chain would continue if not early.
     a.li(R_A0, 3)
     a.li(R_A1, 0)
-    zz_t_bios(mut a, 2, 0x0A)
+    bios_test_emit_call(mut a, 2, 0x0A)
     // Install custom handler at priority 0.
     a.li(R_T0, struc)
     a.sw(0, 0, R_T0)
@@ -574,7 +452,7 @@ priv fn zz_t_early_asm(use_b17: bool) -> (Asm, u32) {
     a.sw(0, 0x0C, R_T0)
     a.li(R_A0, 0)
     a.li(R_A1, struc)
-    zz_t_bios(mut a, 2, 2)
+    bios_test_emit_call(mut a, 2, 2)
     // Interrupts on and ready.
     a.imm(9, 0, R_A0, 2)
     a.word(0x0000_000C)
@@ -635,26 +513,19 @@ priv fn zz_t_early_asm(use_b17: bool) -> (Asm, u32) {
 
 test "bios kernel custom handler early return" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
-    let (ca, sa) = zz_t_early_asm(true)
-    let (cb, sb) = zz_t_early_asm(true)
-    zz_t_place_and_start(mut ma, ca)
-    zz_t_place_and_start(mut mb, cb)
-    zz_t_step_until(mut ma, 0x8002_7008, 1, 500_000)
-    zz_t_step_until(mut mb, 0x8002_7008, 1, 500_000)
+    let d = BiosDigest.new()
+    let (ca, sa) = krand_t_early_asm(true)
+    let (cb, sb) = krand_t_early_asm(true)
+    bios_test_start(mut ma, ca)
+    krand_t_step_until(mut ma, 0x8002_7008, 1, 500_000)
     ma.irq_status = 1
     ma.irq_mask = 1
-    mb.irq_status = 1
-    mb.irq_mask = 1
     mach_irq(mut ma)
-    mach_irq(mut mb)
-    zz_t_step_until(mut ma, 0x8002_7008, 0x600D, 2_000_000)
-    zz_t_step_until(mut mb, 0x8002_7008, 0x600D, 2_000_000)
+    krand_t_step_until(mut ma, 0x8002_7008, 0x600D, 2_000_000)
     let i: u32 = 0
     while i < 0x20 {
         let va = bios_r32(mut ma, 0x8002_7000 + i * 4)
-        let vb = bios_r32(mut mb, 0x8002_7000 + i * 4)
-        if va != vb { dbg(i); dbg(va); dbg(vb); assert false }
+        d.push(va)
         i += 1
     }
     // Both vblank events must still be enabled/busy, not pending.
@@ -663,12 +534,13 @@ test "bios kernel custom handler early return" {
     assert bios_r32(mut ma, ea + 0x1C + 4) == 0x2000
     assert bios_r32(mut ma, 0x8002_7010) == 0x1234
     assert bios_r32(mut ma, 0x8002_700C) == 0xCAFE
+    assert d.gives(0x196D_449F)
 }
 
 
 
 
-priv fn zz_t_multi_asm() -> (Asm, u32) {
+priv fn krand_t_multi_asm() -> (Asm, u32) {
     let out: u32 = 0x8002_9000
     let cb0: u32 = 0x8002_9000 + 0x200
     let a = Asm.new(0x8002_0000)
@@ -678,33 +550,33 @@ priv fn zz_t_multi_asm() -> (Asm, u32) {
         a.li(R_A1, 0x1234)
         a.li(R_A2, if (i % 2) == 0 { 0x1000 } else { 0x2000 })
         a.li(R_A3, cb0 + i * 0x40)
-        zz_t_bios(mut a, 1, 8)
+        bios_test_emit_call(mut a, 1, 8)
         a.reg(33, R_A0, R_V0, 0)
-        zz_t_bios(mut a, 1, 0x0C)
+        bios_test_emit_call(mut a, 1, 0x0C)
         i += 1
     }
     // Two deliveries.
     a.li(R_A0, 0xF300_0099)
     a.li(R_A1, 0x1234)
-    zz_t_bios(mut a, 1, 7)
+    bios_test_emit_call(mut a, 1, 7)
     a.li(R_A0, 0xF300_0099)
     a.li(R_A1, 0x1234)
-    zz_t_bios(mut a, 1, 7)
+    bios_test_emit_call(mut a, 1, 7)
     // Disable event 0 and deliver again.
     a.li(R_A0, 0xF100_0000)
-    zz_t_bios(mut a, 1, 0x0D)
+    bios_test_emit_call(mut a, 1, 0x0D)
     a.li(R_A0, 0xF300_0099)
     a.li(R_A1, 0x1234)
-    zz_t_bios(mut a, 1, 7)
+    bios_test_emit_call(mut a, 1, 7)
     // UnDeliver pending ones.
     a.li(R_A0, 0xF300_0099)
     a.li(R_A1, 0x1234)
-    zz_t_bios(mut a, 1, 0x20)
+    bios_test_emit_call(mut a, 1, 0x20)
     // Test each event.
     i = 0
     while i < 5 {
         a.li(R_A0, 0xF100_0000 | i)
-        zz_t_bios(mut a, 1, 0x0B)
+        bios_test_emit_call(mut a, 1, 0x0B)
         a.li(R_T0, out)
         a.sw(R_V0, 0x40 + i * 4, R_T0)
         i += 1
@@ -741,85 +613,79 @@ priv fn zz_t_multi_asm() -> (Asm, u32) {
 
 test "bios kernel multiple event callbacks order" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
-    let (ca, sa) = zz_t_multi_asm()
-    let (cb, sb) = zz_t_multi_asm()
-    zz_t_place_and_start(mut ma, ca)
-    zz_t_place_and_start(mut mb, cb)
-    zz_t_step_until(mut ma, 0x8002_9000, 0x600D, 2_000_000)
-    zz_t_step_until(mut mb, 0x8002_9000, 0x600D, 2_000_000)
+    let d = BiosDigest.new()
+    let (ca, sa) = krand_t_multi_asm()
+    let (cb, sb) = krand_t_multi_asm()
+    bios_test_start(mut ma, ca)
+    krand_t_step_until(mut ma, 0x8002_9000, 0x600D, 2_000_000)
     let i: u32 = 0
     while i < 0x80 {
         let va = bios_r32(mut ma, 0x8002_9000 + i * 4)
-        let vb = bios_r32(mut mb, 0x8002_9000 + i * 4)
-        if va != vb { dbg(i); dbg(va); dbg(vb); assert false }
+        d.push(va)
         i += 1
     }
     assert bios_r32(mut ma, 0x8002_9004) == 8
+    assert d.gives(0xFC53_2346)
 }
 
 
 test "bios kernel heap full range random" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let _ = bios_test_call(mut a, 2, 8, [0xA006_0000, 0x2000])
-    let _ = bios_test_call(mut b, 2, 8, [0xA006_0000, 0x2000])
     let seed: u32 = 0x1122_3344
     let ptrs: [u32; 32] = [0; 32]
     let n: u32 = 0
     let i: u32 = 0
     while i < 1500 {
-        let op = zz_rnd(mut seed) % 6
+        let op = krand_t_rnd(mut seed) % 6
         if op <= 1 {
-            let sz = if op == 0 { zz_rnd(mut seed) % 0x900 } else { zz_rnd(mut seed) }
-            let va = zz_both_call(mut a, mut b, 1, 0, [sz])
-            if ptrs[n % 32] == 0 || (zz_rnd(mut seed) & 7) == 0 {
+            let sz = if op == 0 { krand_t_rnd(mut seed) % 0x900 } else { krand_t_rnd(mut seed) }
+            let va = d.call(mut a, 1, 0, [sz])
+            if ptrs[n % 32] == 0 || (krand_t_rnd(mut seed) & 7) == 0 {
                 ptrs[n % 32] = if va == 0 || va == 0xFFFF_FFFF { 0 } else { va }
             }
         } else if op == 2 {
-            let k = zz_rnd(mut seed) % 32
+            let k = krand_t_rnd(mut seed) % 32
             let p = ptrs[k]
             ptrs[k] = 0
             let _ = bios_test_call(mut a, 1, 1, [p])
-            let _ = bios_test_call(mut b, 1, 1, [p])
         } else if op == 3 {
-            let k = zz_rnd(mut seed) % 32
+            let k = krand_t_rnd(mut seed) % 32
             let p = ptrs[k]
-            let sz = zz_rnd(mut seed) % 0x300
-            let va = zz_both_call(mut a, mut b, 1, 0, [sz])
+            let sz = krand_t_rnd(mut seed) % 0x300
+            let va = d.call(mut a, 1, 0, [sz])
             if p != 0 {
                 let _ = bios_test_call(mut a, 1, 1, [p])
-                let _ = bios_test_call(mut b, 1, 1, [p])
             }
             ptrs[k] = if va == 0 || va == 0xFFFF_FFFF { 0 } else { va }
         } else if op == 4 {
-            let base = zz_rnd(mut seed) % 0x100
-            let sz = zz_rnd(mut seed) % 0x400
+            let base = krand_t_rnd(mut seed) % 0x100
+            let sz = krand_t_rnd(mut seed) % 0x400
             let _ = bios_test_call(mut a, 2, 8, [0xA006_0000 + base, sz])
-            let _ = bios_test_call(mut b, 2, 8, [0xA006_0000 + base, sz])
             let k: u32 = 0
             while k < 32 { ptrs[k] = 0; k += 1 }
         } else {
-            let k = zz_rnd(mut seed) % 32
+            let k = krand_t_rnd(mut seed) % 32
             let p = ptrs[k]
             if p != 0 {
-                let va = zz_both_call(mut a, mut b, 1, 0, [zz_rnd(mut seed) % 0x40])
+                let _ = d.call(mut a, 1, 0, [krand_t_rnd(mut seed) % 0x40])
             }
         }
         n += 1
         let off: u32 = 0
         while off < 0x2400 {
             let va = bios_r32(mut a, 0xA006_0000 + off)
-            let vb = bios_r32(mut b, 0xA006_0000 + off)
-            if va != vb { dbg(i); dbg(off); dbg(va); dbg(vb); assert false }
+            d.push(va)
             off += 4
         }
         i += 1
     }
+    assert d.gives(0x84D2_9441)
 }
 
 
-priv fn zz_t_switch_asm() -> (Asm, u32) {
+priv fn krand_t_switch_asm() -> (Asm, u32) {
     let out: u32 = 0x8002_7000
     let ver: u32 = 0x8002_4000
     let hand: u32 = 0x8002_4200
@@ -830,7 +696,7 @@ priv fn zz_t_switch_asm() -> (Asm, u32) {
     a.li(R_A0, t1)
     a.li(R_A1, 0x8002_F000)
     a.li(R_A2, 0)
-    zz_t_bios(mut a, 1, 0x0E)
+    bios_test_emit_call(mut a, 1, 0x0E)
     a.li(R_T0, out)
     a.sw(R_V0, 0x20, R_T0)
     // Handler info.
@@ -842,7 +708,7 @@ priv fn zz_t_switch_asm() -> (Asm, u32) {
     a.sw(0, 0x10C, R_T0)
     a.li(R_A0, 0)
     a.li(R_A1, struc)
-    zz_t_bios(mut a, 2, 2)
+    bios_test_emit_call(mut a, 2, 2)
     // Enable interrupts and mark ready.
     a.imm(9, 0, R_A0, 2)
     a.word(0x0000_000C)
@@ -901,36 +767,30 @@ priv fn zz_t_switch_asm() -> (Asm, u32) {
 
 test "bios kernel switch threads inside handler" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
-    let (ca, sa) = zz_t_switch_asm()
-    let (cb, sb) = zz_t_switch_asm()
-    zz_t_place_and_start(mut ma, ca)
-    zz_t_place_and_start(mut mb, cb)
-    zz_t_step_until(mut ma, 0x8002_7000, 1, 500_000)
-    zz_t_step_until(mut mb, 0x8002_7000, 1, 500_000)
+    let d = BiosDigest.new()
+    let (ca, sa) = krand_t_switch_asm()
+    let (cb, sb) = krand_t_switch_asm()
+    bios_test_start(mut ma, ca)
+    krand_t_step_until(mut ma, 0x8002_7000, 1, 500_000)
     ma.irq_status = 1
     ma.irq_mask = 1
-    mb.irq_status = 1
-    mb.irq_mask = 1
     mach_irq(mut ma)
-    mach_irq(mut mb)
-    zz_t_step_until(mut ma, 0x8002_7004, 0x600D, 2_000_000)
-    zz_t_step_until(mut mb, 0x8002_7004, 0x600D, 2_000_000)
+    krand_t_step_until(mut ma, 0x8002_7004, 0x600D, 2_000_000)
     let i: u32 = 0
     while i < 0x10 {
         let va = bios_r32(mut ma, 0x8002_7000 + i * 4)
-        let vb = bios_r32(mut mb, 0x8002_7000 + i * 4)
-        if va != vb { dbg(i); dbg(va); dbg(vb); assert false }
+        d.push(va)
         i += 1
     }
     assert bios_r32(mut ma, 0x8002_7008) == 0x1111
     assert bios_r32(mut ma, 0x8002_7004) == 0x600D
+    assert d.gives(0x5BE8_A82B)
 }
 
 
 
 
-priv fn zz_t_a40ret_asm() -> (Asm, u32) {
+priv fn krand_t_a40ret_asm() -> (Asm, u32) {
     let out: u32 = 0x8002_7000
     let hook: u32 = 0x8002_5000
     let a = Asm.new(0x8002_0000)
@@ -940,7 +800,6 @@ priv fn zz_t_a40ret_asm() -> (Asm, u32) {
     // Give a recognisable ra.
     a.li(R_T0, 0x8002_1000)
     a.jalr(R_T0)
-    let next = a.here()
     a.li(R_T0, out)
     a.li(R_T1, 0x1111)
     a.sw(R_T1, 0x10, R_T0)
@@ -948,12 +807,9 @@ priv fn zz_t_a40ret_asm() -> (Asm, u32) {
     a.beq(0, 0, stop)
     // Code at ra target.
     while a.here() < 0x8002_1000 { a.nop() }
-    let call = a.here()
     a.word(0x0000_000D) // break
-    let after = a.here()
     a.jr(R_RA)
-    // Hook at 0x8002_5000 (append with padding needs base jump; place separately? we'll append)
-    let w: u64 = 0
+    // The hook, at 8002_5000h.
     while a.here() < hook { a.nop() }
     let h = Asm.new(hook)
     h.li(R_T0, out)
@@ -968,61 +824,53 @@ priv fn zz_t_a40ret_asm() -> (Asm, u32) {
 
 test "bios kernel A40 hook returns" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
-    let (ca, sa) = zz_t_a40ret_asm()
-    let (cb, sb) = zz_t_a40ret_asm()
-    zz_t_place_and_start(mut ma, ca)
-    zz_t_place_and_start(mut mb, cb)
-    zz_t_step_fixed(mut ma, 100_000)
-    zz_t_step_fixed(mut mb, 100_000)
+    let d = BiosDigest.new()
+    let (ca, sa) = krand_t_a40ret_asm()
+    let (cb, sb) = krand_t_a40ret_asm()
+    bios_test_start(mut ma, ca)
+    bios_test_run_for(mut ma, 100_000)
     let i: u32 = 0
     while i < 8 {
         let va = bios_r32(mut ma, 0x8002_7000 + i * 4)
-        let vb = bios_r32(mut mb, 0x8002_7000 + i * 4)
         // The second word is where the hook returns to, which is each BIOS's own.
-        if va != vb && i != 1 { dbg(i); dbg(va); dbg(vb); assert false }
+        if i != 1 {
+            d.push(va)
+        }
         i += 1
     }
+    assert d.gives(0x4668_9C6D)
 }
 
 
 test "bios kernel setconf failure rollback" {
     let a = bios_test_ours()
-    let b = bios_test_open()
+    let d = BiosDigest.new()
     let out: u32 = 0x8002_4000
     let cases: [(u32, u32); 6] = [(16, 0x2000), (1, 0x1000), (0, 0x1000), (200, 100), (300, 1), (16, 0x2000)]
     for cs in cases {
         let _ = bios_test_call(mut a, 0, 0x9C, [cs.0, cs.1, 0x801F_E000])
-        let _ = bios_test_call(mut b, 0, 0x9C, [cs.0, cs.1, 0x801F_E000])
         let _ = bios_test_call(mut a, 0, 0x9D, [out, out + 4, out + 8])
-        let _ = bios_test_call(mut b, 0, 0x9D, [out, out + 4, out + 8])
         let i: u32 = 0
         while i < 3 {
             let va = bios_r32(mut a, out + i * 4)
-            let vb = bios_r32(mut b, out + i * 4)
-            if va != vb { dbg(i); dbg(va); dbg(vb); assert false }
+            d.push(va)
             i += 1
         }
         // Both must still accept events and report the same handle.
         let ha = bios_test_call(mut a, 1, 8, [0xF300_0001, 2, 0x2000, 0])
-        let hb = bios_test_call(mut b, 1, 8, [0xF300_0001, 2, 0x2000, 0])
-        if ha != hb { dbg(cs.0); dbg(cs.1); dbg(ha); dbg(hb); assert false }
+        d.push(ha)
         let _ = bios_test_call(mut a, 1, 7, [0xF300_0001, 2])
-        let _ = bios_test_call(mut b, 1, 7, [0xF300_0001, 2])
         let ea = bios_r32(mut a, 0x120)
-        let eb = bios_r32(mut b, 0x120)
         let sf: u32 = 0
         let ns = bios_r32(mut a, 0x124) / 0x1C
         while sf < ns {
             let fa = bios_r32(mut a, ea + sf * 0x1C + 4)
-            let fb = bios_r32(mut b, eb + sf * 0x1C + 4)
-            if fa != fb { dbg(sf); dbg(fa); dbg(fb); assert false }
+            d.push(fa)
             if fa != 0 {
                 let w: u32 = 0
                 while w < 5 {
                     let va = bios_r32(mut a, ea + sf * 0x1C + w * 4)
-                    let vb = bios_r32(mut b, eb + sf * 0x1C + w * 4)
-                    if va != vb { dbg(sf); dbg(w); dbg(va); dbg(vb); assert false }
+                    d.push(va)
                     w += 1
                 }
             }
@@ -1030,12 +878,12 @@ test "bios kernel setconf failure rollback" {
         }
         // Free the test event for the next round.
         let _ = bios_test_call(mut a, 1, 9, [ha])
-        let _ = bios_test_call(mut b, 1, 9, [hb])
     }
+    assert d.gives(0x98FA_4A51)
 }
 
 
-priv fn zz_t_setconf_sr_asm() -> (Asm, u32) {
+priv fn krand_t_setconf_sr_asm() -> (Asm, u32) {
     let out: u32 = 0x8002_7000
     let a = Asm.new(0x8002_0000)
     // Set SR with bit 2 (IEp) and bit 0 and bit 10.
@@ -1063,14 +911,9 @@ priv fn zz_t_setconf_sr_asm() -> (Asm, u32) {
 
 test "bios kernel setconf sr bit2" {
     let ma = bios_test_ours()
-    let mb = bios_test_open()
-    let (ca, sa) = zz_t_setconf_sr_asm()
-    let (cb, sb) = zz_t_setconf_sr_asm()
-    zz_t_place_and_start(mut ma, ca)
-    zz_t_place_and_start(mut mb, cb)
-    zz_t_step_until(mut ma, 0x8002_7004, 0x600D, 1_000_000)
-    zz_t_step_until(mut mb, 0x8002_7004, 0x600D, 1_000_000)
-    dbg(bios_r32(mut ma, 0x8002_7000))
-    dbg(bios_r32(mut mb, 0x8002_7000))
-    assert bios_r32(mut ma, 0x8002_7000) == bios_r32(mut mb, 0x8002_7000)
+    let (ca, sa) = krand_t_setconf_sr_asm()
+    let (cb, sb) = krand_t_setconf_sr_asm()
+    bios_test_start(mut ma, ca)
+    krand_t_step_until(mut ma, 0x8002_7004, 0x600D, 1_000_000)
+    assert bios_r32(mut ma, 0x8002_7000) == 0x4000_0401
 }
