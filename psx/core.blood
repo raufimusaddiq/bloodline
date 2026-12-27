@@ -310,12 +310,16 @@ pub fn Core.audio_frames(c: Core) -> u64 {
 
 pub fn Core.take_audio(mut c: Core, mut out: [f32]) -> u64 {
     let n = std.num.min(c.m.audio_len, out.len() / 2)
-    for i in 0..n {
-        let at = ((c.m.audio_head + i) % AUDIO_CAP) * 2
-        out[i * 2] = c.m.audio[at]
-        out[i * 2 + 1] = c.m.audio[at + 1]
+    if n == 0 { return 0 }
+    let head = c.m.audio_head
+    let first = std.num.min(n, AUDIO_CAP - head)
+    let _ = std.slice.copy_from(mut out[0..first * 2], c.m.audio.view_of()[head * 2..(head + first) * 2])
+    if first < n {
+        let rest = n - first
+        let _ = std.slice.copy_from(mut out[first * 2..n * 2], c.m.audio.view_of()[0..rest * 2])
     }
-    c.m.audio_head = (c.m.audio_head + n) % AUDIO_CAP
+    let next = head + n
+    c.m.audio_head = if next >= AUDIO_CAP { next - AUDIO_CAP } else { next }
     c.m.audio_len -= n
     n
 }
