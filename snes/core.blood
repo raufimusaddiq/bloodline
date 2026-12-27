@@ -71,7 +71,7 @@ pub fn Core.buttons(mut c: Core, pad: u32, mask: u32) {
 }
 
 pub fn Core.frame_rate(c: Core) -> f64 {
-    if c.m.cart.pal { 50.0070 } else { 60.0988 }
+    if c.m.cart.pal { 50.00697891 } else { 60.09880627 }
 }
 
 pub fn Core.run_frame(mut c: Core) -> u32 {

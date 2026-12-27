@@ -81,4 +81,11 @@ test "ExHiROM detection and dual-half reads" {
 test "invalid SNES ROMs are refused" {
     let c = Cart.new()
     assert cart_load(mut c, [1u8, 2, 3, 4]) is .Err(_)
+    let rom = Vec.zeroed_u8(65536)
+    assert cart_load(mut c, rom) is .Err(_)
+    write_header(mut rom, 0xFFC0, "INVALID RESET", 0x21, 0x06, 0, 1, 0x1000)
+    assert cart_load(mut c, rom) is .Err(_)
+    rom[0x7FFD] = 0x80
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert c.mapping == MAP_LOROM
 }

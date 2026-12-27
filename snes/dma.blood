@@ -11,10 +11,12 @@ pub struct Dma {
     pub ind_bank: [u8; 8]
     pub hdma_addr: [u16; 8]
     pub hdma_line: [u8; 8]
-    pub hdma_active: [bool; 8]
+    pub hdma_done: [bool; 8]
     pub hdma_do_transfer: [bool; 8]
     pub hdma_en: u8
     pub unused: [u8; 8]
+    pub pending: u8 = 0
+    pub offset: u32 = 0
 }
 
 pub fn Dma.new() -> Dma {
@@ -27,7 +29,7 @@ pub fn Dma.new() -> Dma {
         ind_bank: [0; 8]
         hdma_addr: [0; 8]
         hdma_line: [0; 8]
-        hdma_active: [false; 8]
+        hdma_done: [false; 8]
         hdma_do_transfer: [false; 8]
         hdma_en: 0
         unused: [0; 8]
@@ -98,22 +100,31 @@ priv fn dma_transfer_len(mode: u8) -> u32 {
 
 @overflow(wrap)
 pub fn dma_run(mut m: Machine, mask: u8) -> u32 {
+    if m.dma_busy { return 0 }
+    // Stop at VBlank even during a 64 KiB transfer. The CPU stays halted
+    // until the pending channels finish in the following frame.
+    m.dma_busy = true
+    m.dma.pending = mask
     let cycles: u32 = 0
     for ch in 0..8u64 {
-        if (mask & (1u8 << ch.to_u8())) == 0 { continue }
-        cycles += 8
+        let bit = 1u8 << ch.to_u8()
+        if (mask & bit) == 0 { continue }
+        if m.dma.offset == 0 {
+            sys_debit(mut m, 8)
+            cycles += 8
+        }
         let ctrl = m.dma.ctrl[ch]
         let b_to_a = (ctrl & 0x80) != 0
         let fixed = (ctrl & 0x08) != 0
         let dec = (ctrl & 0x10) != 0
         let mode = ctrl & 0x07
-        let b_base = 0x2100 + m.dma.b_addr[ch].to_u16()
+        let b_base = m.dma.b_addr[ch].to_u16()
         let count: u32 = if m.dma.size[ch] == 0 { 65536 } else { m.dma.size[ch].to_u32() }
         let step: u32 = 0
         while step < count {
             let a_bank = m.dma.a_bank[ch]
             let a_addr = m.dma.a_addr[ch]
-            let b_addr = b_base + dma_b_offset(mode, step)
+            let b_addr = 0x2100 | ((b_base + dma_b_offset(mode, m.dma.offset + step)) & 0xFF)
             if b_to_a {
                 let v = bus_read_b(mut m, b_addr)
                 bus_write_a(mut m, a_bank, a_addr, v)
@@ -126,27 +137,42 @@ pub fn dma_run(mut m: Machine, mask: u8) -> u32 {
             }
             step += 1
             cycles += 8
+            sys_debit(mut m, 8)
+            if m.frame_done { break }
         }
-        m.dma.size[ch] = 0
+        m.dma.size[ch] = (count - step).to_u16()
+        if step < count {
+            m.dma.offset += step
+            break
+        }
+        m.dma.offset = 0
+        m.dma.pending &= ~bit
+        if m.frame_done { break }
     }
+    bus_sync_spc(mut m)
+    m.dma_busy = false
     cycles
 }
 
 @overflow(wrap)
 pub fn hdma_init(mut m: Machine) {
+    let cyc: u32 = 0
     for ch in 0..8u64 {
         let on = (m.dma.hdma_en & (1u8 << ch.to_u8())) != 0
-        m.dma.hdma_active[ch] = on
-        m.dma.hdma_do_transfer[ch] = false
+        // $420C gates transfers separately from the end-of-table latch.
+        // Channels programmed mid-field can start with a manual table pointer.
+        m.dma.hdma_done[ch] = false
+        m.dma.hdma_do_transfer[ch] = true
         if !on { continue }
         m.dma.hdma_addr[ch] = m.dma.a_addr[ch]
         let bank = m.dma.a_bank[ch]
         let addr = m.dma.hdma_addr[ch]
         let line = bus_read_a(mut m, bank, addr)
+        cyc += 8
         m.dma.hdma_addr[ch] = addr + 1
         m.dma.hdma_line[ch] = line
         if line == 0 {
-            m.dma.hdma_active[ch] = false
+            m.dma.hdma_done[ch] = true
             continue
         }
         if (m.dma.ctrl[ch] & 0x40) != 0 {
@@ -155,26 +181,31 @@ pub fn hdma_init(mut m: Machine) {
             let hi = bus_read_a(mut m, bank, m.dma.hdma_addr[ch]).to_u16()
             m.dma.hdma_addr[ch] += 1
             m.dma.size[ch] = lo | (hi << 8)
+            cyc += 16
         }
-        m.dma.hdma_do_transfer[ch] = true
+    }
+    if cyc > 0 {
+        sys_debit(mut m, cyc)
+        bus_sync_spc(mut m)
     }
 }
 
 @overflow(wrap)
 pub fn hdma_step(mut m: Machine) {
+    let cyc: u32 = 0
     for ch in 0..8u64 {
-        if !m.dma.hdma_active[ch] { continue }
+        if m.dma.hdma_done[ch] || (m.dma.hdma_en & (1u8 << ch.to_u8())) == 0 { continue }
         let ctrl = m.dma.ctrl[ch]
         let indirect = (ctrl & 0x40) != 0
         let b_to_a = (ctrl & 0x80) != 0
         let mode = ctrl & 0x07
-        let b_base = 0x2100 + m.dma.b_addr[ch].to_u16()
+        let b_base = m.dma.b_addr[ch].to_u16()
         if m.dma.hdma_do_transfer[ch] {
             let n = dma_transfer_len(mode)
             let s_bank = if indirect { m.dma.ind_bank[ch] } else { m.dma.a_bank[ch] }
             for i in 0..n {
                 let s_addr = if indirect { m.dma.size[ch] } else { m.dma.hdma_addr[ch] }
-                let b_addr = b_base + dma_b_offset(mode, i)
+                let b_addr = 0x2100 | ((b_base + dma_b_offset(mode, i)) & 0xFF)
                 if b_to_a {
                     let v = bus_read_b(mut m, b_addr)
                     bus_write_a(mut m, s_bank, s_addr, v)
@@ -183,6 +214,7 @@ pub fn hdma_step(mut m: Machine) {
                     bus_write_b(mut m, b_addr, v)
                 }
                 if indirect { m.dma.size[ch] += 1 } else { m.dma.hdma_addr[ch] += 1 }
+                cyc += 8
             }
         }
         m.dma.hdma_line[ch] -= 1
@@ -191,10 +223,11 @@ pub fn hdma_step(mut m: Machine) {
         if (m.dma.hdma_line[ch] & 0x7F) == 0 {
             let bank = m.dma.a_bank[ch]
             let line = bus_read_a(mut m, bank, m.dma.hdma_addr[ch])
+            cyc += 8
             m.dma.hdma_addr[ch] += 1
             m.dma.hdma_line[ch] = line
             if line == 0 {
-                m.dma.hdma_active[ch] = false
+                m.dma.hdma_done[ch] = true
                 continue
             }
             if indirect {
@@ -203,8 +236,13 @@ pub fn hdma_step(mut m: Machine) {
                 let hi = bus_read_a(mut m, bank, m.dma.hdma_addr[ch]).to_u16()
                 m.dma.hdma_addr[ch] += 1
                 m.dma.size[ch] = lo | (hi << 8)
+                cyc += 16
             }
             m.dma.hdma_do_transfer[ch] = true
         }
+    }
+    if cyc > 0 {
+        sys_debit(mut m, cyc)
+        bus_sync_spc(mut m)
     }
 }

@@ -33,10 +33,14 @@ pub struct Machine {
     pub line_cyc: u32
     pub nmi_pending: bool
     pub irq_pending: bool
-    pub v_irq_latched: bool
+    pub odd_field: bool
     pub frame_done: bool
     pub open_bus: u8
     pub spc_master_at: u64
+    pub spc_frac: u64
+    pub joy_busy_start: u64
+    pub joy_busy_end: u64
+    pub dma_busy: bool
 }
 
 pub fn Machine.new() -> Machine {
@@ -69,20 +73,28 @@ pub fn Machine.new() -> Machine {
         line_cyc: 0
         nmi_pending: false
         irq_pending: false
-        v_irq_latched: false
+        odd_field: false
         frame_done: false
         open_bus: 0
         spc_master_at: 0
+        spc_frac: 0
+        joy_busy_start: 0
+        joy_busy_end: 0
+        dma_busy: false
     }
 }
 
-/// Catch SPC700 up to current 65C816 master cycle (ratio: ~1,024,000 / 21,477,272 = 32 / 671).
+/// Catch SPC700 up to current 65C816 master cycle with exact region ratio
+/// (1,024,000 / 21,477,270 NTSC or 1,024,000 / 21,281,370 PAL) and a fractional remainder.
 pub fn bus_sync_spc(mut m: Machine) {
     if m.master_cycles <= m.spc_master_at { return }
     let delta = m.master_cycles - m.spc_master_at
-    let spc_cyc = (delta * 32) / 671
+    m.spc_master_at = m.master_cycles
+    let master_hz: u64 = if m.cart.pal { 21_281_370 } else { 21_477_270 }
+    let acc = m.spc_frac + delta * 1_024_000
+    let spc_cyc = acc / master_hz
+    m.spc_frac = acc % master_hz
     if spc_cyc > 0 {
-        m.spc_master_at += (spc_cyc * 671) / 32
         spc_run(mut m.spc, spc_cyc.to_i64())
     }
 }
@@ -112,7 +124,6 @@ pub fn bus_write_b(mut m: Machine, addr: u16, val: u8) {
     } else if addr >= 0x2140 && addr <= 0x217F {
         bus_sync_spc(mut m)
         spc_cpu_port_write(mut m.spc, (addr & 3).to_u8(), val)
-        bus_sync_spc(mut m)
     } else if addr == 0x2180 {
         m.wram[m.wm_addr.to_u64()] = val
         m.wm_addr = (m.wm_addr + 1) & 0x1FFFF
@@ -160,7 +171,13 @@ pub fn bus_read_a(mut m: Machine, bank: u8, addr: u16) -> u8 {
                     m.irq_pending = false
                     v
                 }
-                0x4212 => m.hvbjoy
+                0x4212 => {
+                    let v = m.hvbjoy & 0xFE
+                    if m.joy_busy_end > m.joy_busy_start && m.master_cycles >= m.joy_busy_start && m.master_cycles < m.joy_busy_end {
+                        v |= 1
+                    }
+                    v
+                }
                 0x4214 => (m.rddiv & 0xFF).to_u8()
                 0x4215 => (m.rddiv >> 8).to_u8()
                 0x4216 => (m.rdmpy & 0xFF).to_u8()
@@ -246,8 +263,7 @@ pub fn bus_write_a(mut m: Machine, bank: u8, addr: u16, val: u8) {
                 0x4209 => { m.vtime = (m.vtime & 0x100) | val.to_u16() }
                 0x420A => { m.vtime = (m.vtime & 0x0FF) | ((val & 1).to_u16() << 8) }
                 0x420B => {
-                    let used = dma_run(mut m, val)
-                    m.master_cycles += used.to_u64()
+                    if !m.dma_busy { m.dma.pending = val }
                 }
                 0x420C => { m.dma.hdma_en = val }
                 0x420D => { m.memsel = val & 1 }

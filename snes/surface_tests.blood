@@ -45,8 +45,7 @@ test "a loaded SNES game runs, renders, produces audio, reads pads, saves, and r
     assert c.m.ppu.inidisp == 0x0F
     assert c.m.ppu.cgram[0] == 0x001F
     assert c.m.ppu.frame[256 * 10] == 0xFF0000FF
-    assert c.m.joy_latch[0] == 0x8080
-    assert c.m.joy_latch[1] == 0x1000
+    assert c.m.joy_latch[0] == 0 // first VBlank entry precedes the automatic read
     assert c.save_size(0) == 8192
     assert c.m.cart.changed > 0
     let save = Vec.filled(8192, 0u8)
@@ -57,6 +56,8 @@ test "a loaded SNES game runs, renders, produces audio, reads pads, saves, and r
     assert got > 650 && got < 850
     // Subsequent frames must run full 262 lines, not exit immediately at VBlank.
     assert c.run_frame() == 0
+    assert c.m.joy_latch[0] == 0x8080
+    assert c.m.joy_latch[1] == 0x1000
     let got2 = c.take_audio(mut audio.items.slice_mut(0, 4000))
     assert got2 > 750 && got2 < 850
     assert c.run_frame() == 0
@@ -64,6 +65,13 @@ test "a loaded SNES game runs, renders, produces audio, reads pads, saves, and r
     assert got3 > 750 && got3 < 850
     c.reset()
     assert c.run_frame() == 0
+}
+
+test "SNES region frame rates follow the NTSC and PAL master clocks" {
+    let c = Core.new()
+    assert c.frame_rate() > 60.09 && c.frame_rate() < 60.10
+    c.m.cart.pal = true
+    assert c.frame_rate() > 50.0 && c.frame_rate() < 50.02
 }
 
 test "bad SNES files are refused with plain errors" {

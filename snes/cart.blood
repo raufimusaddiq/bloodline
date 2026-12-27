@@ -47,16 +47,14 @@ priv fn is_ascii_title(data: [u8], off: u64) -> bool {
 
 @overflow(wrap)
 priv fn score_header(data: [u8], base: u64, expected_map: u32) -> i32 {
-    if base + 0x40 > data.len() { return -1000 }
+    // The CPU starts in bank 00. A reset address in its lower half cannot fetch ROM.
+    if base + 0x40 > data.len() || u16_le(data, base + 0x3C) < 0x8000 { return -1 }
     let score: i32 = 0
     let map_byte = data[base + 0x15]
     let mode = map_byte & 0x0F
     if expected_map == MAP_LOROM && (mode == 0x00 || mode == 0x02) { score += 4 }
     if expected_map == MAP_HIROM && (mode == 0x01 || mode == 0x03) { score += 4 }
     if expected_map == MAP_EXHIROM && mode == 0x05 { score += 6 }
-    // Reset vector at +0x3C..+0x3D must be >= 0x8000 to map into ROM.
-    let reset = u16_le(data, base + 0x3C)
-    if reset >= 0x8000 { score += 6 } else { score -= 8 }
     let comp = u16_le(data, base + 0x1C)
     let sum = u16_le(data, base + 0x1E)
     if ((comp + sum) & 0xFFFF) == 0xFFFF && (comp != 0 || sum != 0) {
@@ -70,7 +68,6 @@ priv fn score_header(data: [u8], base: u64, expected_map: u32) -> i32 {
     let territory = data[base + 0x19]
     if territory <= 0x14 { score += 1 }
     if expected_map == MAP_LOROM && base == 0x7FC0 { score += 1 }
-    if expected_map == MAP_EXHIROM && data.len() <= 0x40_0000 { score -= 10 }
     score
 }
 
@@ -99,6 +96,9 @@ pub fn cart_load(mut c: Cart, raw: [u8]) -> Result<(), str> {
     let s_lo = score_header(rom, 0x7FC0, MAP_LOROM)
     let s_hi = score_header(rom, 0xFFC0, MAP_HIROM)
     let s_ex = score_header(rom, 0x40FFC0, MAP_EXHIROM)
+    if s_lo < 0 && s_hi < 0 && s_ex < 0 {
+        return .Err("This SNES game has no valid reset address.")
+    }
     let mapping = MAP_LOROM
     let hdr_base: u64 = 0x7FC0
     let best = s_lo

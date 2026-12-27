@@ -343,7 +343,7 @@ pub fn ppu_write(mut p: Ppu, addr: u16, val: u8) {
         0x210D | 0x210F | 0x2111 | 0x2113 => {
             let bg = ((addr - 0x210D) >> 1).to_u64()
             let v = (val.to_u16() << 8) | (p.bg_old & 0xF8).to_u16() | ((p.bg_hscroll[bg] >> 8) & 7)
-            p.bg_hscroll[bg] = v & 0x03FF
+            p.bg_hscroll[bg] = v
             p.bg_old = val
             if addr == 0x210D {
                 p.m7_hscroll = ((val.to_u16() << 8) | p.m7_old.to_u16()).to_i16()
@@ -352,7 +352,7 @@ pub fn ppu_write(mut p: Ppu, addr: u16, val: u8) {
         }
         0x210E | 0x2110 | 0x2112 | 0x2114 => {
             let bg = ((addr - 0x210E) >> 1).to_u64()
-            p.bg_vscroll[bg] = ((val.to_u16() << 8) | p.bg_old.to_u16()) & 0x03FF
+            p.bg_vscroll[bg] = (val.to_u16() << 8) | p.bg_old.to_u16()
             p.bg_old = val
             if addr == 0x210E {
                 p.m7_vscroll = ((val.to_u16() << 8) | p.m7_old.to_u16()).to_i16()
@@ -521,8 +521,8 @@ priv fn ppu_draw_bg(mut p: Ppu, line: u32, bg: u32, bpp: u32, pri_lo: u8, pri_hi
     let chr_base = chr_nibble << 12
     let big = (p.bgmode & (0x10 << bg.to_u8())) != 0
     let tile_sz: u32 = if big { 16 } else { 8 }
-    let hscroll = p.bg_hscroll[bg.to_u64()].to_u32()
-    let vscroll = p.bg_vscroll[bg.to_u64()].to_u32()
+    let hscroll = (p.bg_hscroll[bg.to_u64()] & 0x03FF).to_u32()
+    let vscroll = (p.bg_vscroll[bg.to_u64()] & 0x03FF).to_u32()
     let out_w: u32 = if hires { 512 } else { 256 }
     let direct = (p.cgwsel & 1) != 0 && bpp == 8
     let mw_mask = (p.tmw & bit) != 0

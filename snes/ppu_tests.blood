@@ -52,6 +52,44 @@ test "Mode 1 rendering, window masking, color math, and brightness" {
     assert p.frame[256 + 4] == 0xFF0000FF
 }
 
+test "BG scroll write-twice latch semantics" {
+    let p = Ppu.new()
+    for i in 0..4u64 {
+        let reg = 0x210D + 2 * i.to_u16()
+        for offset in 0..1024u16 {
+            ppu_write(mut p, reg, (offset & 255).to_u8())
+            ppu_write(mut p, reg, (offset >> 8).to_u8())
+            assert p.bg_hscroll[i] == offset
+        }
+    }
+    // Horizontal and vertical scroll share the BG_old latch.
+    let q = Ppu.new()
+    ppu_write(mut q, 0x210D, 0x04)
+    ppu_write(mut q, 0x2110, 0x00)
+    assert q.bg_vscroll[1] == 4
+    // Mode 7 latch is independent of BG_old.
+    let m = Ppu.new()
+    ppu_write(mut m, 0x210D, 0x12)
+    ppu_write(mut m, 0x210F, 0x34)
+    ppu_write(mut m, 0x210D, 0x56)
+    assert m.m7_hscroll == 0x5612
+    assert m.bg_hscroll[0] == 0x5632
+    // Rendering masks stored latch bits to the 10-bit scroll offset.
+    let r = Ppu.new()
+    ppu_frame_begin(mut r)
+    r.inidisp = 0x0F
+    r.bgmode = 1
+    r.tm = 0x01
+    r.cgram[1] = 0x001F
+    r.vram[0] = 1
+    r.bg12nba = 0x01
+    r.vram[0x1000 + 16] = 0x00FF
+    r.vram[0x1000 + 17] = 0x00FF
+    r.bg_hscroll[0] = 0x0400
+    ppu_render_line(mut r, 0)
+    assert r.frame[0] == 0xFF0000FF
+}
+
 test "Mode 7 rendering draws transformed tile pixels" {
     let p = Ppu.new()
     ppu_frame_begin(mut p)
