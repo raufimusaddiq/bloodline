@@ -69,7 +69,7 @@ for p in psx gba unpack menu server; do (cd $p && blood test && blood check) || 
 
 ## <img src=".github/pad.svg" alt="" height="16"> Transfusion
 
-You need [Blood](https://blood-lang.org) 0.0.23. Every package or workspace names the version it wants, and Blood fetches it.
+You need [Blood](https://blood-lang.org) 0.0.24. Every package or workspace names the version it wants, and Blood fetches it.
 
 ```sh
 ./build.sh                # builds everything into dist/

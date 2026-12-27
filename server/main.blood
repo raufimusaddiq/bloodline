@@ -67,7 +67,8 @@ priv fn server_site(move files: Vec<Vec<u8>>) -> Site {
         let body: Vec<u8> = std.mem.take(mut files[i])
         if i == 0 {
             let page: str = std.text.from_utf8_lossy(body)
-            assets.push(server_asset(names[i], std.bytes.of_str(page.replace(VERSION_MARK, version))))
+            let html = page.replace(VERSION_MARK, version)
+            assets.push(server_asset(names[i], html.into_bytes().into_vec()))
         } else {
             assets.push(server_asset(names[i], move body))
         }

@@ -17,8 +17,7 @@ wasm() { # package output
 if [ "$mode" = "test" ]; then
     for pkg in psx gba unpack menu server; do
         echo "== $pkg"
-        # Only our own files: the packages from outside have their own style.
-        (cd "$pkg" && blood test && blood check && find . -type f -name '*.blood' ! -name package.blood ! -name workspace.blood ! -path '*/.blood/*' -exec blood lint {} +)
+        (cd "$pkg" && blood test && blood check && blood lint)
     done
 fi
 

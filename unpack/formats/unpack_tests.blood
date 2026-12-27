@@ -178,6 +178,17 @@ priv fn image(len: u64) -> Vec<u8> {
     d
 }
 
+test "archives ignore ASCII case and folders when choosing the first game by name" {
+    let members: Vec<Member> = []
+    for name in ["._a.gba", "a/Zelda.gba", "b/alpha.GBA", "c/ALPHA.gba", "a.txt"] {
+        members.push(Member { name: name.clone(), size: 1, encrypted: false })
+    }
+    let archive = Archive { file: 0, bytes: 0, members, zip: [], seven: [] }
+    let (found, count) = first_game(archive) { k => k == "gba" }
+    assert count == 3
+    assert found == .Some(2)
+}
+
 test "a cue and its files match by name whatever the case" {
     let cue = std.bytes.of_str("FILE \"Game.BIN\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n")
     assert why(["g.cue", "game.bin"], [cue.clone(), image(4704)], CONSOLE_PSX) == ""

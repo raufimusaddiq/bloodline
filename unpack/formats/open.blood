@@ -329,7 +329,7 @@ priv fn first_game(a: Archive, want: str -> bool) -> (Option<u64>, u64) {
         if base.starts_with("._") || !want(extension(base)) { continue }
         count += 1
         let low = lower(base)
-        if best is .None || std.slice.cmp(std.bytes.of_str(low), std.bytes.of_str(name)) == .Less {
+        if best is .None || std.text.cmp(low, name) == .Less {
             best = .Some(i)
             name = move low
         }
