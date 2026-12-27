@@ -187,3 +187,39 @@ test "odd pre-render skip is decided at dot 338" {
     assert p2.scanline == 0
     assert p2.dot == 0
 }
+
+test "fine-X scrolling, grayscale/emphasis palette LUT, and behind-BG sprite priority" {
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    p.pal_ram[0] = 0x01
+    p.pal_ram[1] = 0x16
+    p.pal_ram[2] = 0x2A
+    p.pal_ram[17] = 0x30
+    // Tile 1: left 4 pixels color 1, right 4 pixels color 2 (plane 0=0xF0, plane 1=0x0F).
+    for r in 0..8u16 {
+        c.chr[16 + r.to_u64()] = 0xF0
+        c.chr[24 + r.to_u64()] = 0x0F
+    }
+    // Tile 2: solid color 1 (plane 0=0xFF).
+    for r in 0..8u16 { c.chr[32 + r.to_u64()] = 0xFF }
+    p.ciram[0] = 1
+    p.ciram[1] = 2
+    // Sprite 0 behind BG (attr bit 5) at x=0, y=0 (line 1) using tile 2.
+    p.oam[0] = 0
+    p.oam[1] = 2
+    p.oam[2] = 0x20
+    p.oam[3] = 0
+    // Fine X = 2: pixel 0 comes from bit 5 of tile 1 (color 1), pixel 2 from bit 3 (color 2), pixel 6 from tile 2 (color 1).
+    ppu_reg_write(mut p, mut c, 5, 2)
+    ppu_reg_write(mut p, mut c, 5, 0)
+    ppu_reg_write(mut p, mut c, 1, 0x1E)
+    ppu_step(mut p, mut c, 341 * 2)
+    assert p.frame[256 + 0] == PPU_PALETTE[0x16]
+    assert p.frame[256 + 2] == PPU_PALETTE[0x2A]
+    assert p.frame[256 + 6] == PPU_PALETTE[0x16]
+    // Enable grayscale (bit 0) and red emphasis (bit 5): LUT must rebuild cleanly.
+    ppu_reg_write(mut p, mut c, 1, 0x3F)
+    ppu_step(mut p, mut c, 341)
+    assert p.frame[256 * 2 + 0] == ppu_apply_color(p, 0x16)
+    assert p.frame[256 * 2 + 0] != PPU_PALETTE[0x16]
+}

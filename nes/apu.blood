@@ -2,9 +2,19 @@ namespace nes
 
 // Ricoh 2A03 APU: Pulse 1/2, Triangle, Noise, DMC, frame counter, non-linear mixer -> 48 kHz stereo f32.
 
-pub const APU_OUT_RATE: f64 = 48000.0
+pub const APU_OUT_RATE: u32 = 48000
 pub const APU_RING_FRAMES: u64 = 4096
 pub const APU_RING_MASK: u64 = 4095
+
+pub const APU_PULSE_LUT: [f32; 31] = [
+    0.000000000, 0.011652892, 0.023025936, 0.034129094, 0.044971856,
+    0.055563282, 0.065912007, 0.076026280, 0.085913976, 0.095582632,
+    0.105039437, 0.114291280, 0.123344768, 0.132206190, 0.140881612,
+    0.149376820, 0.157697364, 0.165848583, 0.173835616, 0.181663332,
+    0.189336490, 0.196859600, 0.204237014, 0.211472955, 0.218571427,
+    0.225536315, 0.232371357, 0.239080149, 0.245666177, 0.252132755,
+    0.258483108,
+]
 
 pub const APU_LEN_TABLE: [u8; 32] = [
     10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
@@ -109,7 +119,7 @@ pub struct Apu {
     pub d_need_read: bool
     // Clocks & output ring buffer (interleaved stereo f32)
     pub cpu_odd: bool
-    pub sample_acc: f64
+    pub sample_acc: u32
     pub hp_prev_in: f32
     pub hp_prev_out: f32
     pub ring: Vec<f32>
@@ -182,7 +192,7 @@ pub fn Apu.new() -> Apu {
         d_buf_empty: true
         d_need_read: false
         cpu_odd: false
-        sample_acc: 0.0
+        sample_acc: 0
         hp_prev_in: 0.0
         hp_prev_out: 0.0
         ring: Vec.filled(APU_RING_FRAMES * 2, 0.0)
@@ -402,40 +412,34 @@ pub fn apu_supply_dmc(mut a: Apu, byte: u8) {
     }
 }
 
-priv fn apu_pulse_sample(a: Apu, i: u64) -> f32 {
-    if !a.p_enable[i] || a.p_len[i] == 0 { return 0.0 }
-    if a.p_timer_period[i] < 8 || apu_sweep_target(a, i) > 0x7FF { return 0.0 }
+priv fn apu_pulse_sample(a: Apu, i: u64) -> u8 {
+    if !a.p_enable[i] || a.p_len[i] == 0 { return 0 }
+    if a.p_timer_period[i] < 8 || apu_sweep_target(a, i) > 0x7FF { return 0 }
     let duty = APU_DUTY_TABLE[(a.p_duty[i].to_u64() * 8) + a.p_seq[i].to_u64()]
-    if duty == 0 { return 0.0 }
-    let vol = if a.p_const_vol[i] { a.p_vol[i] } else { a.p_env_decay[i] }
-    vol.to_f32()
+    if duty == 0 { return 0 }
+    if a.p_const_vol[i] { a.p_vol[i] } else { a.p_env_decay[i] }
 }
 
 priv fn apu_mix(mut a: Apu) -> f32 {
     let p1 = apu_pulse_sample(a, 0)
     let p2 = apu_pulse_sample(a, 1)
-    let p_sum = p1 + p2
-    let pulse_out: f32 = if p_sum > 0.0 {
-        95.88 / (8128.0 / p_sum + 100.0)
+    let pulse_out = APU_PULSE_LUT[(p1 + p2).to_u64()]
+    let tri: u8 = if a.t_enable && a.t_len > 0 && a.t_linear > 0 && a.t_timer_period >= 2 {
+        APU_TRI_TABLE[a.t_seq.to_u64()]
     } else {
-        0.0
+        0
     }
-    let tri: f32 = if a.t_enable && a.t_len > 0 && a.t_linear > 0 && a.t_timer_period >= 2 {
-        APU_TRI_TABLE[a.t_seq.to_u64()].to_f32()
+    let noise: u8 = if a.n_enable && a.n_len > 0 && (a.n_lfsr & 1) == 0 {
+        if a.n_const_vol { a.n_vol } else { a.n_env_decay }
     } else {
-        0.0
+        0
     }
-    let noise: f32 = if a.n_enable && a.n_len > 0 && (a.n_lfsr & 1) == 0 {
-        (if a.n_const_vol { a.n_vol } else { a.n_env_decay }).to_f32()
-    } else {
+    let dmc = a.d_output
+    let tnd_out: f32 = if tri == 0 && noise == 0 && dmc == 0 {
         0.0
-    }
-    let dmc = a.d_output.to_f32()
-    let tnd_sum = tri / 8227.0 + noise / 12241.0 + dmc / 22638.0
-    let tnd_out: f32 = if tnd_sum > 0.0 {
-        159.79 / (1.0 / tnd_sum + 100.0)
     } else {
-        0.0
+        let tnd_sum = tri.to_f32() * (1.0 / 8227.0) + noise.to_f32() * (1.0 / 12241.0) + dmc.to_f32() * (1.0 / 22638.0)
+        159.79 * tnd_sum / (1.0 + 100.0 * tnd_sum)
     }
     let raw = pulse_out + tnd_out
     // Gentle DC blocker (high-pass ~90 Hz at 48 kHz) so silent channels stay at 0.
@@ -460,29 +464,8 @@ priv fn apu_push_sample(mut a: Apu, sample: f32) {
     a.ring[idx * 2 + 1] = sample
 }
 
-priv fn apu_tick_frame_counter(mut a: Apu) {
-    if a.frame_reset_delay != 0 {
-        a.frame_reset_delay -= 1
-        if a.frame_reset_delay == 0 {
-            a.frame_mode = a.next_mode
-            a.frame_cycle = 0
-            if a.frame_mode == 1 {
-                apu_clock_envelopes(mut a)
-                apu_clock_length_and_sweep(mut a)
-            }
-            return
-        }
-    }
-    a.frame_cycle += 1
+priv fn apu_fire_frame_counter(mut a: Apu, first: u32, half: u32, third: u32, last: u32) {
     let c = a.frame_cycle
-    let first: u32 = if a.pal { 8313 } else { 7457 }
-    let half: u32 = if a.pal { 16627 } else { 14913 }
-    let third: u32 = if a.pal { 24939 } else { 22371 }
-    let last: u32 = if a.frame_mode == 0 {
-        if a.pal { 33253 } else { 29829 }
-    } else {
-        if a.pal { 41565 } else { 37281 }
-    }
     if c == first || c == third || c == half || c == last { apu_clock_envelopes(mut a) }
     if c == half || c == last { apu_clock_length_and_sweep(mut a) }
     // Reading $4015 clears the flag, but each of these three clocks sets it again.
@@ -491,64 +474,162 @@ priv fn apu_tick_frame_counter(mut a: Apu) {
 }
 
 pub fn apu_step(mut a: Apu, cpu_cycles: u32) {
-    let cpu_hz: f64 = if a.pal { 1662607.0 } else { 1789773.0 }
-    for _ in 0..cpu_cycles {
+    let cpu_hz: u32 = if a.pal { 1662607 } else { 1789773 }
+    let first: u32 = if a.pal { 8313 } else { 7457 }
+    let half: u32 = if a.pal { 16627 } else { 14913 }
+    let third: u32 = if a.pal { 24939 } else { 22371 }
+    let rem = cpu_cycles
+    while rem > 0 {
+        let last: u32 = if a.frame_mode == 0 {
+            if a.pal { 33253 } else { 29829 }
+        } else {
+            if a.pal { 41565 } else { 37281 }
+        }
+        let c = a.frame_cycle
+        let next_frame: u32 = if a.frame_reset_delay != 0 {
+            1
+        } else if c < first {
+            first - c
+        } else if c < half {
+            half - c
+        } else if c < third {
+            third - c
+        } else if c < last - 1 {
+            (last - 1) - c
+        } else {
+            1
+        }
+        let need: u32 = if a.sample_acc >= cpu_hz { 0 } else { cpu_hz - a.sample_acc }
+        let step: u32 = if need == 0 {
+            1
+        } else if rem <= 37 && rem * APU_OUT_RATE < need {
+            std.num.min(rem, next_frame)
+        } else {
+            std.num.min(rem, std.num.min(next_frame, (need + 47999) / 48000))
+        }
+        let step16 = step.to_u16()
+        rem -= step
+
         // Triangle ticks every CPU cycle.
-        if a.t_timer == 0 {
-            a.t_timer = a.t_timer_period
-            if a.t_len > 0 && a.t_linear > 0 { a.t_seq = (a.t_seq + 1) & 31 }
+        if a.t_timer >= step16 {
+            a.t_timer -= step16
         } else {
-            a.t_timer -= 1
+            let t_rem = step
+            while t_rem > 0 {
+                let tr = a.t_timer.to_u32()
+                if tr >= t_rem {
+                    a.t_timer -= t_rem.to_u16()
+                    t_rem = 0
+                } else {
+                    t_rem -= tr + 1
+                    a.t_timer = a.t_timer_period
+                    if a.t_len > 0 && a.t_linear > 0 { a.t_seq = (a.t_seq + 1) & 31 }
+                }
+            }
         }
+
         // Pulse timers tick on alternate CPU cycles. Noise and DMC periods use CPU clocks.
-        a.cpu_odd = !a.cpu_odd
-        if a.cpu_odd {
+        let apu_ticks = (step + (if a.cpu_odd { 0u32 } else { 1u32 })) >> 1
+        if (step & 1) != 0 { a.cpu_odd = !a.cpu_odd }
+        if apu_ticks > 0 {
+            let apu16 = apu_ticks.to_u16()
             for i in 0..2u64 {
-                if a.p_timer[i] == 0 {
-                    a.p_timer[i] = a.p_timer_period[i]
-                    a.p_seq[i] = (a.p_seq[i] + 1) & 7
+                if a.p_timer[i] >= apu16 {
+                    a.p_timer[i] -= apu16
                 } else {
-                    a.p_timer[i] -= 1
+                    let p_rem = apu_ticks
+                    while p_rem > 0 {
+                        let pr = a.p_timer[i].to_u32()
+                        if pr >= p_rem {
+                            a.p_timer[i] -= p_rem.to_u16()
+                            p_rem = 0
+                        } else {
+                            p_rem -= pr + 1
+                            a.p_timer[i] = a.p_timer_period[i]
+                            a.p_seq[i] = (a.p_seq[i] + 1) & 7
+                        }
+                    }
                 }
             }
         }
+
         // Noise timer uses CPU-cycle periods.
-        if a.n_timer == 0 {
-            a.n_timer = a.n_timer_period - 1
+        if a.n_timer >= step16 {
+            a.n_timer -= step16
+        } else {
+            let n_rem = step
             let tap: u16 = if a.n_mode { 6 } else { 1 }
-            let fb = (a.n_lfsr ^ (a.n_lfsr >> tap)) & 1
-            a.n_lfsr = (a.n_lfsr >> 1) | (fb << 14)
-        } else {
-            a.n_timer -= 1
+            while n_rem > 0 {
+                let nr = a.n_timer.to_u32()
+                if nr >= n_rem {
+                    a.n_timer -= n_rem.to_u16()
+                    n_rem = 0
+                } else {
+                    n_rem -= nr + 1
+                    a.n_timer = a.n_timer_period - 1
+                    let fb = (a.n_lfsr ^ (a.n_lfsr >> tap)) & 1
+                    a.n_lfsr = (a.n_lfsr >> 1) | (fb << 14)
+                }
+            }
         }
+
         // DMC timer uses CPU-cycle periods.
-        if a.d_timer == 0 {
-            a.d_timer = a.d_rate - 1
-            if !a.d_silence {
-                if (a.d_shift & 1) != 0 {
-                    if a.d_output <= 125 { a.d_output += 2 }
+        if a.d_timer >= step16 {
+            a.d_timer -= step16
+        } else {
+            let d_rem = step
+            while d_rem > 0 {
+                let dr = a.d_timer.to_u32()
+                if dr >= d_rem {
+                    a.d_timer -= d_rem.to_u16()
+                    d_rem = 0
                 } else {
-                    if a.d_output >= 2 { a.d_output -= 2 }
+                    d_rem -= dr + 1
+                    a.d_timer = a.d_rate - 1
+                    if !a.d_silence {
+                        if (a.d_shift & 1) != 0 {
+                            if a.d_output <= 125 { a.d_output += 2 }
+                        } else {
+                            if a.d_output >= 2 { a.d_output -= 2 }
+                        }
+                        a.d_shift >>= 1
+                    }
+                    if a.d_bits_rem > 0 { a.d_bits_rem -= 1 }
+                    if a.d_bits_rem == 0 {
+                        a.d_bits_rem = 8
+                        if a.d_buf_empty {
+                            a.d_silence = true
+                        } else {
+                            a.d_silence = false
+                            a.d_shift = a.d_sample_buf
+                            a.d_buf_empty = true
+                            if a.d_bytes_rem > 0 { a.d_need_read = true }
+                        }
+                    }
                 }
-                a.d_shift >>= 1
             }
-            if a.d_bits_rem > 0 { a.d_bits_rem -= 1 }
-            if a.d_bits_rem == 0 {
-                a.d_bits_rem = 8
-                if a.d_buf_empty {
-                    a.d_silence = true
-                } else {
-                    a.d_silence = false
-                    a.d_shift = a.d_sample_buf
-                    a.d_buf_empty = true
-                    if a.d_bytes_rem > 0 { a.d_need_read = true }
+        }
+
+        if a.frame_reset_delay != 0 {
+            a.frame_reset_delay -= 1
+            if a.frame_reset_delay == 0 {
+                a.frame_mode = a.next_mode
+                a.frame_cycle = 0
+                if a.frame_mode == 1 {
+                    apu_clock_envelopes(mut a)
+                    apu_clock_length_and_sweep(mut a)
                 }
+            } else {
+                a.frame_cycle += 1
+                apu_fire_frame_counter(mut a, first, half, third, last)
             }
         } else {
-            a.d_timer -= 1
+            a.frame_cycle += step
+            if step == next_frame {
+                apu_fire_frame_counter(mut a, first, half, third, last)
+            }
         }
-        apu_tick_frame_counter(mut a)
-        a.sample_acc += APU_OUT_RATE
+        a.sample_acc += step * APU_OUT_RATE
         if a.sample_acc >= cpu_hz {
             a.sample_acc -= cpu_hz
             let s = apu_mix(mut a)

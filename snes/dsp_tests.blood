@@ -113,3 +113,45 @@ test "DSP BRR pitch $1000 advances after 16 samples and preserves history" {
     assert d.brr_buf[0] == -2
     assert d.brr_buf[3] == 0
 }
+
+test "DSP released zero-envelope voice advances BRR/ENDX and FIR stays warm when echo disabled" {
+    let aram = Vec.filled(65536, 0u8)
+    aram[0x0200] = 0x00; aram[0x0201] = 0x03 // start = $0300
+    aram[0x0202] = 0x00; aram[0x0203] = 0x04 // loop = $0400
+    aram[0x0300] = 0x10 // normal block
+    aram[0x0309] = 0x11 // END (non-looping)
+    aram[0x0400] = 0x13 // END+LOOP
+    // Seed echo buffer at $0500 with a known sample (0x0400 = 1024).
+    aram[0x0500] = 0x00; aram[0x0501] = 0x04
+    aram[0x0502] = 0x00; aram[0x0503] = 0x04
+    let d = Dsp.new()
+    dsp_write(mut d, aram, 0x6C, 0x20) // echo write disabled
+    dsp_write(mut d, aram, 0x6D, 0x05) // ESA = $0500
+    dsp_write(mut d, aram, 0x7D, 0x00) // echo_len = 4 bytes
+    dsp_write(mut d, aram, 0x0F, 0x40) // FIR tap 0 = 64
+    dsp_write(mut d, aram, 0x2C, 0x00) // EVOLL = 0
+    dsp_write(mut d, aram, 0x3C, 0x00) // EVOLR = 0
+    dsp_write(mut d, aram, 0x5D, 0x02) // DIR = $0200
+    dsp_write(mut d, aram, 0x02, 0x00)
+    dsp_write(mut d, aram, 0x03, 0x10) // pitch = 0x1000
+    dsp_write(mut d, aram, 0x4C, 0x01) // KON V0
+    // Force released zero-envelope while keeping kon_active = true.
+    dsp_key_off(mut d, 0x01)
+    d.env_level[0] = 0
+    for _ in 0..16 { dsp_tick_sample(mut d, mut aram) }
+    assert d.kon_active[0]
+    assert d.outx[0] == 0
+    assert d.regs[9] == 0
+    assert d.brr_addr[0] == 0x0309
+    assert (dsp_read(d, 0x7C) & 1) != 0
+    // Confirm FIR history kept recording while echo write and EVOLL/EVOLR were off.
+    for k in 0..8u64 {
+        assert d.fir_l[k] == 1024
+        assert d.fir_r[k] == 1024
+    }
+    // Clear ENDX, confirm next block advances to loop pointer $0400 and re-asserts ENDX.
+    dsp_write(mut d, aram, 0x7C, 0x00)
+    for _ in 0..16 { dsp_tick_sample(mut d, mut aram) }
+    assert d.brr_addr[0] == 0x0400
+    assert (dsp_read(d, 0x7C) & 1) != 0
+}

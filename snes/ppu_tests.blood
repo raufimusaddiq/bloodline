@@ -103,3 +103,68 @@ test "Mode 7 rendering draws transformed tile pixels" {
     ppu_render_line(mut p, 0)
     assert p.frame[0] == 0xFF00FF00
 }
+
+test "16x16 flipped tiles, scrolling, sprites, and brightness LUT accuracy" {
+    let p = Ppu.new()
+    ppu_frame_begin(mut p)
+    p.inidisp = 0x0F
+    p.bgmode = 0x11 // Mode 1 with 16x16 BG1 tiles
+    p.tm = 0x11     // BG1 + OBJ on main screen
+    p.bg12nba = 0x01
+    p.obsel = 0x01  // OBJ base at VRAM $2000
+    p.cgram[0] = 0x0000
+    p.cgram[1] = 0x001F // red (BG1 pal 0 color 1)
+    p.cgram[2] = 0x03E0 // green (BG1 pal 0 color 2)
+    p.cgram[3] = 0x7C00 // blue (BG1 pal 0 color 3)
+    p.cgram[129] = 0x7FFF // white (OBJ pal 0 color 1)
+
+    // Tile 17 (top-left when HV-flipped): row 7 pixel 0..7 = color 2 (plane 1)
+    p.vram[0x1000 + 17 * 16 + 7] = 0xFF00
+    // Tile 16 (bottom-right when H-flipped): row 0 fx=0..3 (bits 7..4) = color 1 (red), fx=4..7 (bits 3..0) = color 3 (blue)
+    p.vram[0x1000 + 16 * 16] = 0x0FFF
+    p.vram[0x1000 + 16 * 16 + 8] = 0x0000
+
+    // Map entry 0: tile 0 with flip_h (0x4000) | flip_v (0x8000)
+    p.vram[0] = 0xC000
+    // Shift hscroll = 3 so x=0 starts at wx=3:
+    //   flip_v => fy = 15 (sub-tile row +16, row 7)
+    //   flip_h => lx=0..7 maps to fx=15..8 (tile 17 row 7 => color 2 green)
+    //             lx=8..15 maps to fx=7..0 (tile 16 row 7 => 0)
+    p.bg_hscroll[0] = 3
+    p.bg_vscroll[0] = 0
+
+    // OBJ 0 at x=12, y=0 (line 1), tile 1 at $2000 (solid color 1 -> white)
+    p.vram[0x2000 + 16] = 0x00FF
+    p.oam[0] = 12
+    p.oam[1] = 0
+    p.oam[2] = 1
+    p.oam[3] = 0x20 // priority 2
+    ppu_render_line(mut p, 0)
+    ppu_render_line(mut p, 1)
+    assert p.frame[0] == 0xFF00FF00
+    assert p.frame[4] == 0xFF00FF00
+    assert p.frame[5] == 0xFF000000
+    assert p.frame[256 + 12] == 0xFFFFFFFF
+
+    // H-flip only (0x4000) on line 2 with vscroll=6 (wy=8 -> tile 16 row 0):
+    //   x=0..7 -> fx=15..8 (tile 17 row 0 => 0)
+    //   x=8..11 -> fx=7..4 (tile 16 row 0 bits 3..0 => color 3 blue)
+    //   x=12..15 -> fx=3..0 (tile 16 row 0 bits 7..4 => color 1 red)
+    p.vram[0] = 0x4000
+    p.bg_hscroll[0] = 0
+    p.bg_vscroll[0] = 6
+    ppu_render_line(mut p, 2)
+    assert p.frame[256 * 2 + 4] == 0xFF000000
+    assert p.frame[256 * 2 + 9] == 0xFFFF0000
+    assert p.frame[256 * 2 + 14] == 0xFF0000FF
+
+    // Verify PPU_BRIGHT_LUT matches exact formula across all brightness levels 0..15 and channels 0..31.
+    for b in 0..16u32 {
+        for c in 0..32u32 {
+            let expected = (((c << 3) | (c >> 2)) * b) / 15
+            assert PPU_BRIGHT_LUT[(b * 32 + c).to_u64()] == expected
+        }
+    }
+    assert ppu_bgr555_rgba(0x7FFF, 0) == 0xFF000000
+    assert ppu_bgr555_rgba(0x001F, 8) == (0xFF00_0000 | ((255 * 8) / 15))
+}

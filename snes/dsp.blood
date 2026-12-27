@@ -324,17 +324,25 @@ pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
 
     for v in 0..8u64 {
         let base = v * 16
-        let vol_l = d.regs[base].to_i8().to_i32()
-        let vol_r = d.regs[base + 1].to_i8().to_i32()
+        let vbit = 1u8 << v.to_u8()
+        if !d.kon_active[v] && d.env_level[v] == 0 && d.env_mode[v] == 0 && (non & vbit) == 0 {
+            d.outx[v] = 0
+            d.regs[base + 8] = 0
+            d.regs[base + 9] = 0
+            continue
+        }
+        let silent_rel = d.env_mode[v] == 0 && d.env_level[v] == 0
         let pitch_raw = (d.regs[base + 2].to_u16() | ((d.regs[base + 3] & 0x3F).to_u16() << 8)).to_i32()
         let pitch = pitch_raw
-        if v > 0 && (pmon & (1u8 << v.to_u8())) != 0 {
+        if v > 0 && (pmon & vbit) != 0 {
             let factor = (d.outx[v - 1] >> 4) + 0x400
             pitch = (pitch * factor) >> 10
         }
         pitch = std.num.clamp(pitch, 0, 0x3FFF)
 
-        let raw_sample: i32 = if (non & (1u8 << v.to_u8())) != 0 {
+        let raw_sample: i32 = if silent_rel {
+            0
+        } else if (non & vbit) != 0 {
             let ns = d.noise_lfsr << 1
             if (ns & 0x8000) != 0 { ns - 0x10000 } else { ns }
         } else if d.kon_active[v] {
@@ -374,6 +382,15 @@ pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
             dsp_decode_brr(mut d, aram, v)
         }
 
+        if silent_rel {
+            d.regs[base + 8] = 0
+            d.outx[v] = 0
+            d.regs[base + 9] = 0
+            continue
+        }
+
+        let vol_l = d.regs[base].to_i8().to_i32()
+        let vol_r = d.regs[base + 1].to_i8().to_i32()
         dsp_step_env(mut d, v)
         let scaled = (raw_sample * d.env_level[v]) >> 11
         d.outx[v] = scaled
@@ -382,7 +399,7 @@ pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
         let vr = (scaled * vol_r) >> 7
         main_l += vl
         main_r += vr
-        if (eon & (1u8 << v.to_u8())) != 0 {
+        if (eon & vbit) != 0 {
             echo_l += vl
             echo_r += vr
         }
@@ -395,22 +412,26 @@ pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
     let e_in_r = aram[((eaddr + 2) & 0xFFFF).to_u64()].to_u16() | (aram[((eaddr + 3) & 0xFFFF).to_u64()].to_u16() << 8)
     d.fir_l[d.fir_idx] = e_in_l.to_i16().to_i32()
     d.fir_r[d.fir_idx] = e_in_r.to_i16().to_i32()
-    let fir_out_l: i32 = 0
-    let fir_out_r: i32 = 0
-    for k in 0..8u64 {
-        let tap = (d.fir_idx + 1 + k) & 7
-        let coeff = d.regs[k * 16 + 0x0F].to_i8().to_i32()
-        fir_out_l += (d.fir_l[tap] * coeff) >> 6
-        fir_out_r += (d.fir_r[tap] * coeff) >> 6
-    }
-    d.fir_idx = (d.fir_idx + 1) & 7
     let efb = d.regs[0x0D].to_i8().to_i32()
     let evo_l = d.regs[0x2C].to_i8().to_i32()
     let evo_r = d.regs[0x3C].to_i8().to_i32()
     let mvo_l = d.regs[0x0C].to_i8().to_i32()
     let mvo_r = d.regs[0x1C].to_i8().to_i32()
 
-    if (flg & 0x20) == 0 {
+    let echo_wr = (flg & 0x20) == 0
+    let fir_out_l: i32 = 0
+    let fir_out_r: i32 = 0
+    if echo_wr || evo_l != 0 || evo_r != 0 {
+        for k in 0..8u64 {
+            let tap = (d.fir_idx + 1 + k) & 7
+            let coeff = d.regs[k * 16 + 0x0F].to_i8().to_i32()
+            fir_out_l += (d.fir_l[tap] * coeff) >> 6
+            fir_out_r += (d.fir_r[tap] * coeff) >> 6
+        }
+    }
+    d.fir_idx = (d.fir_idx + 1) & 7
+
+    if echo_wr {
         let wr_l = clamp16(echo_l + ((fir_out_l * efb) >> 7))
         let wr_r = clamp16(echo_r + ((fir_out_r * efb) >> 7))
         aram[eaddr.to_u64()] = (wr_l & 0xFF).to_u8()
@@ -426,8 +447,8 @@ pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
     if (flg & 0x40) == 0 {
         let mix_l = clamp16(((main_l * mvo_l) >> 7) + ((fir_out_l * evo_l) >> 7))
         let mix_r = clamp16(((main_r * mvo_r) >> 7) + ((fir_out_r * evo_r) >> 7))
-        out_l = mix_l.to_f32() / 32768.0
-        out_r = mix_r.to_f32() / 32768.0
+        out_l = mix_l.to_f32() * (1.0 / 32768.0)
+        out_r = mix_r.to_f32() * (1.0 / 32768.0)
     }
     // Exact 32 kHz -> 48 kHz (3:2 ratio):
     // phase 0: emit midpoint(prev, cur)

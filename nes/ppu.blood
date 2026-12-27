@@ -46,8 +46,13 @@ pub struct Ppu {
     pub nmi_line: bool
     pub nmi_edge: bool
     // Per-scanline rendering state
+    pub mask_lut: [u32; 64]
+    pub mask_lut_key: u8
     pub bg_opaque: [u8; 256]
     pub bg_pixels: [u8; 256]
+    pub spr_line_idx: [u8; 256]
+    pub spr_line_flag: [u8; 256]
+    pub spr_line_dirty: bool
     pub spr_count: u32
     pub spr_indices: [u8; 8]
     pub spr_x: [u8; 8]
@@ -89,8 +94,13 @@ pub fn Ppu.new() -> Ppu {
         nmi_occurred: false
         nmi_line: false
         nmi_edge: false
+        mask_lut: PPU_PALETTE
+        mask_lut_key: 0
         bg_opaque: [0; 256]
         bg_pixels: [0; 256]
+        spr_line_idx: [0; 256]
+        spr_line_flag: [0; 256]
+        spr_line_dirty: false
         spr_count: 0
         spr_indices: [0; 8]
         spr_x: [0; 8]
@@ -127,6 +137,10 @@ pub fn ppu_reset(mut p: Ppu) {
     p.nmi_occurred = false
     p.nmi_line = false
     p.nmi_edge = false
+    for i in 0..64u64 { p.mask_lut[i] = PPU_PALETTE[i] }
+    p.mask_lut_key = 0
+    for i in 0..256u64 { p.spr_line_idx[i] = 0 }
+    p.spr_line_dirty = false
     p.rendered_x = 0
     p.line_eval_done = false
     p.spr_count = 0
@@ -201,16 +215,6 @@ priv fn ppu_inc_v(mut p: Ppu) {
 }
 
 @overflow(wrap)
-priv fn ppu_inc_x(mut p: Ppu) {
-    if (p.v & 0x001F) == 31 {
-        p.v &= 0xFFE0
-        p.v ^= 0x0400
-    } else {
-        p.v += 1
-    }
-}
-
-@overflow(wrap)
 priv fn ppu_inc_y(mut p: Ppu) {
     if (p.v & 0x7000) != 0x7000 {
         p.v += 0x1000
@@ -261,7 +265,6 @@ priv fn ppu_fetch_a12(p: Ppu, dot: u32) -> bool {
 }
 
 @overflow(wrap)
-@overflow(wrap)
 priv fn ppu_apply_color(p: Ppu, color_idx: u8) -> u32 {
     let idx = if (p.mask & 0x01) != 0 { color_idx & 0x30 } else { color_idx & 0x3F }
     let rgba = PPU_PALETTE[idx.to_u64()]
@@ -277,12 +280,24 @@ priv fn ppu_apply_color(p: Ppu, color_idx: u8) -> u32 {
     0xFF00_0000 | r | (g << 8) | (b << 16)
 }
 
+priv fn ppu_rebuild_mask_lut(mut p: Ppu) {
+    for i in 0..64u64 {
+        p.mask_lut[i] = ppu_apply_color(p, i.to_u8())
+    }
+    p.mask_lut_key = p.mask & 0xE1
+}
+
 @overflow(wrap)
 priv fn ppu_eval_sprites(mut p: Ppu, mut cart: Cart, line: u32) {
+    if p.spr_line_dirty {
+        for i in 0..256u64 { p.spr_line_idx[i] = 0 }
+        p.spr_line_dirty = false
+    }
     p.spr_count = 0
     p.spr_has_zero = false
     let spr_h: u32 = if (p.ctrl & 0x20) != 0 { 16 } else { 8 }
     let found: u32 = 0
+    let wrote_any = false
     for i in 0..64u32 {
         let base = (i * 4).to_u64()
         let sy = p.oam[base].to_u32() + 1
@@ -314,25 +329,60 @@ priv fn ppu_eval_sprites(mut p: Ppu, mut cart: Cart, line: u32) {
             p.spr_lo[slot] = lo
             p.spr_hi[slot] = hi
             if i == 0 { p.spr_has_zero = true }
+            if (lo | hi) != 0 {
+                let pal_base: u8 = 16 + ((attr & 3) << 2)
+                let flag: u8 = (if (attr & 0x20) != 0 { 1u8 } else { 0u8 }) | (if i == 0 { 2u8 } else { 0u8 })
+                let flip_h = (attr & 0x40) != 0
+                let sx32 = sx.to_u32()
+                for dx in 0..8u32 {
+                    let x = sx32 + dx
+                    if x >= 256 { break }
+                    let xu = x.to_u64()
+                    if p.spr_line_idx[xu] != 0 { continue }
+                    let bit = if flip_h { dx.to_u8() } else { (7 - dx).to_u8() }
+                    let px = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1)
+                    if px != 0 {
+                        p.spr_line_idx[xu] = pal_base + px
+                        p.spr_line_flag[xu] = flag
+                        wrote_any = true
+                    }
+                }
+            }
             found += 1
         }
     }
     p.spr_count = found
+    if wrote_any { p.spr_line_dirty = true }
 }
 
 @overflow(wrap)
 priv fn ppu_render_span(mut p: Ppu, mut cart: Cart, line: u32, x0: u32, x1: u32) {
     if line >= 240 || x0 >= x1 { return }
     let end = std.num.min(x1, 256u32)
+    if (p.mask & 0xE1) != p.mask_lut_key { ppu_rebuild_mask_lut(mut p) }
     let show_bg = (p.mask & 0x08) != 0
     let show_spr = (p.mask & 0x10) != 0
     let left_bg = (p.mask & 0x02) != 0
     let left_spr = (p.mask & 0x04) != 0
-    let bg_table: u16 = if (p.ctrl & 0x10) != 0 { 0x1000 } else { 0x0000 }
     let universal = p.pal_ram[0] & 0x3F
     let row_off = line.to_u64() * 256
-    let v_cur = p.v
+    let has_spr = show_spr && p.line_eval_done && p.spr_count > 0 && p.spr_line_dirty
+
+    if !show_bg && !has_spr {
+        let col_idx = if !show_spr && p.v >= 0x3F00 {
+            p.pal_ram[ppu_pal_index(p.v)] & 0x3F
+        } else {
+            universal
+        }
+        let rgba = p.mask_lut[col_idx.to_u64()]
+        for x in x0..end { p.frame[row_off + x.to_u64()] = rgba }
+        return
+    }
+
+    let bg_table: u16 = if (p.ctrl & 0x10) != 0 { 0x1000 } else { 0x0000 }
     let fine_x = p.fine_x.to_u32()
+    let tv = p.v
+    let cur_step: u32 = 0
 
     // Track tile fetches relative to the current horizontal scroll state.
     let cached_tx: u32 = 0xFFFF
@@ -341,6 +391,7 @@ priv fn ppu_render_span(mut p: Ppu, mut cart: Cart, line: u32, x0: u32, x1: u32)
     let tile_pal: u8 = 0
 
     for x in x0..end {
+        let xu = x.to_u64()
         let bg_px: u8 = 0
         let bg_col = universal
         if show_bg && (x >= 8 || left_bg) {
@@ -349,13 +400,13 @@ priv fn ppu_render_span(mut p: Ppu, mut cart: Cart, line: u32, x0: u32, x1: u32)
             let px_in_tile = total_x & 7
             if tile_step != cached_tx {
                 cached_tx = tile_step
-                let tv = v_cur
-                for _ in 0..tile_step {
+                while cur_step < tile_step {
                     if (tv & 0x001F) == 31 {
                         tv = (tv & 0xFFE0) ^ 0x0400
                     } else {
                         tv += 1
                     }
+                    cur_step += 1
                 }
                 let nt_addr = 0x2000 | (tv & 0x0FFF)
                 let tile_id = p.ciram[ppu_nt_index(nt_addr, cart.mirroring)]
@@ -376,51 +427,24 @@ priv fn ppu_render_span(mut p: Ppu, mut cart: Cart, line: u32, x0: u32, x1: u32)
                 bg_col = p.pal_ram[(tile_pal | bg_px).to_u64()] & 0x3F
             }
         }
-        let spr_px: u8 = 0
-        let spr_col: u8 = 0
-        let spr_behind = false
-        let spr_is_zero = false
-        if show_spr && (x >= 8 || left_spr) {
-            for s in 0..p.spr_count {
-                let slot = s.to_u64()
-                let sx = p.spr_x[slot].to_u32()
-                if x >= sx && x < sx + 8 {
-                    let attr = p.spr_attr[slot]
-                    let dx = x - sx
-                    let bit = if (attr & 0x40) != 0 { dx.to_u8() } else { (7 - dx).to_u8() }
-                    let p0 = (p.spr_lo[slot] >> bit) & 1
-                    let p1 = (p.spr_hi[slot] >> bit) & 1
-                    let px = (p1 << 1) | p0
-                    if px != 0 {
-                        spr_px = px
-                        spr_col = p.pal_ram[(16 + ((attr & 3) << 2) + px).to_u64()] & 0x3F
-                        spr_behind = (attr & 0x20) != 0
-                        spr_is_zero = p.spr_indices[slot] == 0
-                        break
-                    }
-                }
+        let spr_idx: u8 = if has_spr && (x >= 8 || left_spr) { p.spr_line_idx[xu] } else { 0 }
+        let out_col: u8 = if spr_idx != 0 {
+            let sflag = p.spr_line_flag[xu]
+            // Sprite 0 hit detection (never at x == 255).
+            if (sflag & 2) != 0 && bg_px != 0 && x < 255 {
+                p.status |= 0x40
             }
-        }
-        // Sprite 0 hit detection (never at x == 255).
-        if spr_is_zero && spr_px != 0 && bg_px != 0 && x < 255 {
-            p.status |= 0x40
-        }
-        let out_col = if bg_px == 0 && spr_px == 0 {
-            if !show_bg && !show_spr && p.v >= 0x3F00 {
-                p.pal_ram[ppu_pal_index(p.v)] & 0x3F
+            if bg_px == 0 || (sflag & 1) == 0 {
+                p.pal_ram[spr_idx.to_u64()] & 0x3F
             } else {
-                universal
+                bg_col
             }
-        } else if bg_px == 0 {
-            spr_col
-        } else if spr_px == 0 {
-            bg_col
-        } else if spr_behind {
+        } else if bg_px != 0 {
             bg_col
         } else {
-            spr_col
+            universal
         }
-        p.frame[row_off + x.to_u64()] = ppu_apply_color(p, out_col)
+        p.frame[row_off + xu] = p.mask_lut[out_col.to_u64()]
     }
 
     // Advance v across whole tiles rendered in this span so mid-scanline splits accumulate cleanly.
@@ -428,7 +452,15 @@ priv fn ppu_render_span(mut p: Ppu, mut cart: Cart, line: u32, x0: u32, x1: u32)
         let total = (end - x0) + fine_x
         let tiles = total >> 3
         p.fine_x = (total & 7).to_u8()
-        for _ in 0..tiles { ppu_inc_x(mut p) }
+        while cur_step < tiles {
+            if (tv & 0x001F) == 31 {
+                tv = (tv & 0xFFE0) ^ 0x0400
+            } else {
+                tv += 1
+            }
+            cur_step += 1
+        }
+        p.v = tv
     }
 }
 
