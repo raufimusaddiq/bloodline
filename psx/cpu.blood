@@ -655,6 +655,7 @@ pub fn cpu_exec(mut m: Machine) {
             32 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
                     let v = ((w >> ((addr & 3) * 8)) & 0xFF).to_u8().to_i8().to_i32().to_u32()
                     cpu_set_pending(mut m, rt, v)
@@ -666,6 +667,7 @@ pub fn cpu_exec(mut m: Machine) {
             33 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0001) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
                     let v = (w >> ((addr & 2) * 8)).to_i16().to_i32().to_u32()
                     cpu_set_pending(mut m, rt, v)
@@ -677,6 +679,7 @@ pub fn cpu_exec(mut m: Machine) {
             35 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     cpu_set_pending(mut m, rt, m.ram[((addr >> 2) & 0x7FFFF).to_u64()])
                     m.cycle += 4
                 } else {
@@ -686,6 +689,7 @@ pub fn cpu_exec(mut m: Machine) {
             36 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
                     cpu_set_pending(mut m, rt, (w >> ((addr & 3) * 8)) & 0xFF)
                     m.cycle += 4
@@ -696,6 +700,7 @@ pub fn cpu_exec(mut m: Machine) {
             37 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0001) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
                     cpu_set_pending(mut m, rt, (w >> ((addr & 2) * 8)) & 0xFFFF)
                     m.cycle += 4
@@ -707,6 +712,7 @@ pub fn cpu_exec(mut m: Machine) {
             40 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     let idx = ((addr >> 2) & 0x7FFFF).to_u64()
                     let sh = (addr & 3) * 8
                     m.ram[idx] = (m.ram[idx] & ~(0xFFu32 << sh)) | ((m.cpu.r[rt] & 0xFF) << sh)
@@ -717,6 +723,7 @@ pub fn cpu_exec(mut m: Machine) {
             41 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0001) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     let idx = ((addr >> 2) & 0x7FFFF).to_u64()
                     let sh = (addr & 2) * 8
                     m.ram[idx] = (m.ram[idx] & ~(0xFFFFu32 << sh)) | ((m.cpu.r[rt] & 0xFFFF) << sh)
@@ -727,6 +734,7 @@ pub fn cpu_exec(mut m: Machine) {
             43 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     m.ram[((addr >> 2) & 0x7FFFF).to_u64()] = m.cpu.r[rt]
                 } else {
                     ok = cpu_do_store(mut m, op, rs, rt, imm)
@@ -736,6 +744,7 @@ pub fn cpu_exec(mut m: Machine) {
             50 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x4001_0002) == 0x4000_0000 {
+                    m.bus_error = 0
                     gte_write(mut m.gte, rt, m.ram[((addr >> 2) & 0x7FFFF).to_u64()])
                     m.cycle += 4
                 } else {
@@ -745,6 +754,7 @@ pub fn cpu_exec(mut m: Machine) {
             58 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x4001_0002) == 0x4000_0000 {
+                    m.bus_error = 0
                     m.ram[((addr >> 2) & 0x7FFFF).to_u64()] = gte_read(m.gte, rt)
                 } else {
                     ok = cpu_cop_mem(mut m, op, rs, rt, imm)
