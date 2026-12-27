@@ -1,6 +1,6 @@
 namespace nes
 
-// Frame loop and clock coupling: CPU, PPU (3 dots/CPU cycle), APU, DMC fetches, and interrupts.
+// Frame loop and clock coupling: CPU, PPU (3 dots/CPU cycle NTSC, 16/5 PAL), APU, DMC fetches, and interrupts.
 
 pub fn sys_reset(mut m: Machine) {
     for x in mut m.ram { x = 0 }
@@ -14,39 +14,82 @@ pub fn sys_reset(mut m: Machine) {
     m.pad_shift[1] = 0
     m.pad_strobe = false
     m.cycles = 0
+    m.ppu_phase = 0
+    m.access = 0
+    m.clocked = 0
+    m.irq_sample = false
     m.nmi_pending = false
     m.dma_stall = 0
     cpu_reset(mut m)
 }
 
-@overflow(wrap)
+// CPU polls the interrupt lines before the last bus cycle of an instruction.
+// Most accesses are ordinary RAM or ROM; batch those clocks until an I/O
+// operation, an interrupt poll or the end of the instruction.
+pub fn sys_clock(mut m: Machine, cycles: u32) {
+    if cycles == 0 { return }
+    m.cycles += cycles.to_u64()
+    let dots = cycles * 3
+    if m.ppu.pal {
+        let phase = m.ppu_phase + cycles
+        dots += phase / 5
+        m.ppu_phase = phase % 5
+    }
+    ppu_step(mut m.ppu, mut m.cart, dots)
+    apu_step(mut m.apu, cycles)
+}
+
+// IRQ is a level sampled at the start of the poll cycle. NMI is a latched edge.
+pub fn sys_until(mut m: Machine, tick: u32) {
+    if tick <= m.clocked { return }
+    sys_clock(mut m, tick - m.clocked - 1)
+    m.irq_sample = bus_irq_pending(m)
+    sys_clock(mut m, 1)
+    m.clocked = tick
+}
+
 pub fn sys_step(mut m: Machine) -> u32 {
-    let cyc: u32 = if m.dma_stall > 0 {
-        let s = std.num.min(m.dma_stall, 4u32)
-        m.dma_stall -= s
-        s
-    } else if ppu_take_nmi(mut m.ppu) {
+    if m.dma_stall != 0 {
+        let delay = m.dma_stall
+        m.dma_stall = 0
+        sys_clock(mut m, delay)
+        return delay
+    }
+    let nmi = m.nmi_pending
+    let irq = m.irq_sample
+    m.nmi_pending = false
+    m.irq_sample = false
+    m.access = 1
+    m.clocked = 0
+    let flags = m.cpu.p
+    let cycles = if nmi {
         cpu_nmi(mut m)
-    } else if bus_irq_pending(m) && (m.cpu.p & FLAG_I) == 0 {
+    } else if irq {
         cpu_irq(mut m)
     } else {
         cpu_step(mut m)
     }
-    if m.dma_stall > 0 {
-        let s = m.dma_stall
-        m.dma_stall = 0
-        cyc += s
+    m.access = 0
+    let op = m.cpu.op
+    if nmi || irq || op == 0x00 || m.cpu.jammed {
+        m.irq_sample = false
+    } else {
+        // A taken same-page branch polls before its extra cycle.
+        let branch = (op & 0x1F) == 0x10 && cycles == 3
+        sys_until(mut m, cycles - (if branch { 2u32 } else { 1u32 }))
+        // RTI restores P before polling; CLI, SEI and PLP change I after it.
+        let p = if op == 0x40 { m.cpu.p } else { flags }
+        m.irq_sample = m.irq_sample && (p & FLAG_I) == 0
+        m.nmi_pending = ppu_take_nmi(mut m.ppu)
     }
-    m.cycles += cyc.to_u64()
-    ppu_step(mut m.ppu, mut m.cart, cyc * 3)
-    apu_step(mut m.apu, cyc)
+    if cycles > m.clocked { sys_clock(mut m, cycles - m.clocked) }
     if m.apu.d_need_read && m.apu.d_bytes_rem > 0 {
         let addr = m.apu.d_cur_addr
         let sample = bus_read(mut m, addr)
         apu_supply_dmc(mut m.apu, sample)
         m.dma_stall += 4
     }
-    cyc
+    cycles
 }
 
 pub fn sys_run_frame(mut m: Machine) {

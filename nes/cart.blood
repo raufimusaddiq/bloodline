@@ -45,6 +45,8 @@ pub struct Cart {
     pub m3_irq_reload: bool
     pub m3_irq_enable: bool
     pub m3_irq_pending: bool
+    pub m3_a12: bool
+    pub m3_a12_low: u32
     // Mapper 9 (MMC2) / 10 (MMC4)
     pub m9_prg: u8
     pub m9_chr_fd0: u8
@@ -89,6 +91,8 @@ pub fn Cart.new() -> Cart {
         m3_irq_reload: false
         m3_irq_enable: false
         m3_irq_pending: false
+        m3_a12: false
+        m3_a12_low: 0
         m9_prg: 0
         m9_chr_fd0: 0
         m9_chr_fe0: 0
@@ -125,6 +129,8 @@ pub fn cart_reset(mut c: Cart) {
     c.m3_irq_reload = false
     c.m3_irq_enable = false
     c.m3_irq_pending = false
+    c.m3_a12 = false
+    c.m3_a12_low = 0
     c.m9_prg = 0
     c.m9_chr_fd0 = 0
     c.m9_chr_fe0 = 0
@@ -278,13 +284,16 @@ priv fn cart_prg_ram_offset(c: Cart, addr: u16) -> u64 {
 @overflow(wrap)
 priv fn cart_m1_prg_offset(c: Cart, addr: u16) -> u64 {
     let prg_mode = (c.m1_ctrl >> 2) & 0x03
-    let bank = (c.m1_prg & 0x0F).to_u32()
-    let last = c.prg_banks_16k - 1
+    // SUROM/SXROM: 512 KiB PRG with CHR RAM takes PRG A18 from CHR0 bit 4.
+    let surom = c.prg.len() == 524288 && c.chr_is_ram
+    let outer: u32 = if surom { (c.m1_chr0 & 0x10).to_u32() } else { 0 }
+    let bank = (c.m1_prg & 0x0F).to_u32() | outer
+    let last = if surom { 15 | outer } else { c.prg_banks_16k - 1 }
     let which: u32 = if prg_mode < 2 {
-        let b32 = bank & 0x0E
+        let b32 = bank & 0x1E
         if addr < 0xC000 { b32 } else { b32 + 1 }
     } else if prg_mode == 2 {
-        if addr < 0xC000 { 0 } else { bank }
+        if addr < 0xC000 { outer } else { bank }
     } else {
         if addr < 0xC000 { bank } else { last }
     }
@@ -556,6 +565,30 @@ pub fn cart_chr_write(mut c: Cart, addr: u16, val: u8) {
     if !c.chr_is_ram || c.chr.len() == 0 { return }
     let off = cart_chr_offset(c, addr) % c.chr.len()
     c.chr[off] = val
+}
+
+// MMC3 ignores short A12 low pulses (tile fetches and prefetch wrap gaps).
+pub const CART_MMC3_A12_FILTER: u32 = 10
+
+pub fn cart_a12_tick(mut c: Cart, dots: u32) {
+    if c.mapper != 4 || c.m3_a12 { return }
+    c.m3_a12_low = std.num.min(c.m3_a12_low + dots, CART_MMC3_A12_FILTER)
+}
+
+pub fn cart_a12_set(mut c: Cart, high: bool) {
+    if c.mapper != 4 { return }
+    if high {
+        if !c.m3_a12 {
+            if c.m3_a12_low >= CART_MMC3_A12_FILTER {
+                cart_scanline_irq(mut c)
+            }
+            c.m3_a12 = true
+        }
+        c.m3_a12_low = 0
+    } else {
+        if c.m3_a12 { c.m3_a12_low = 0 }
+        c.m3_a12 = false
+    }
 }
 
 pub fn cart_scanline_irq(mut c: Cart) {

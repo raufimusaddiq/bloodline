@@ -41,10 +41,12 @@ pub const APU_DMC_PAL: [u16; 16] = [
 
 pub struct Apu {
     pub pal: bool
+    pub next_mode: u8 = 0
     pub frame_mode: u8
     pub irq_inhibit: bool
     pub frame_irq: bool
     pub frame_cycle: u32
+    pub frame_reset_delay: u8
     // Pulse channels 0 and 1
     pub p_enable: [bool; 2]
     pub p_duty: [u8; 2]
@@ -122,6 +124,7 @@ pub fn Apu.new() -> Apu {
         irq_inhibit: false
         frame_irq: false
         frame_cycle: 0
+        frame_reset_delay: 0
         p_enable: [false; 2]
         p_duty: [0; 2]
         p_halt: [false; 2]
@@ -192,6 +195,11 @@ pub fn apu_reset(mut a: Apu) {
     let pal = a.pal
     a = Apu.new()
     a.pal = pal
+    if pal {
+        a.n_timer_period = APU_NOISE_PAL[0]
+        a.d_rate = APU_DMC_PAL[0]
+        a.d_timer = a.d_rate
+    }
 }
 
 pub fn apu_irq_pending(a: Apu) -> bool {
@@ -367,14 +375,12 @@ pub fn apu_write(mut a: Apu, addr: u16, val: u8) {
             }
         }
         0x4017 => {
-            a.frame_mode = (val >> 7) & 1
+            a.next_mode = (val >> 7) & 1
             a.irq_inhibit = (val & 0x40) != 0
             if a.irq_inhibit { a.frame_irq = false }
-            a.frame_cycle = 0
-            if a.frame_mode == 1 {
-                apu_clock_envelopes(mut a)
-                apu_clock_length_and_sweep(mut a)
-            }
+            // Hardware resets the frame counter 3 or 4 CPU cycles after the write,
+            // depending on CPU cycle parity (the source of the 1-cycle APU jitter).
+            a.frame_reset_delay = if a.cpu_odd { 3 } else { 4 }
         }
         _ => ()
     }
@@ -455,29 +461,33 @@ priv fn apu_push_sample(mut a: Apu, sample: f32) {
 }
 
 priv fn apu_tick_frame_counter(mut a: Apu) {
-    a.frame_cycle += 1
-    let c = a.frame_cycle
-    if a.frame_mode == 0 {
-        if c == 7457 || c == 22371 {
-            apu_clock_envelopes(mut a)
-        } else if c == 14913 {
-            apu_clock_envelopes(mut a)
-            apu_clock_length_and_sweep(mut a)
-        } else if c == 29829 {
-            apu_clock_envelopes(mut a)
-            apu_clock_length_and_sweep(mut a)
-            if !a.irq_inhibit { a.frame_irq = true }
+    if a.frame_reset_delay != 0 {
+        a.frame_reset_delay -= 1
+        if a.frame_reset_delay == 0 {
+            a.frame_mode = a.next_mode
             a.frame_cycle = 0
-        }
-    } else {
-        if c == 7457 || c == 22371 {
-            apu_clock_envelopes(mut a)
-        } else if c == 14913 || c == 37281 {
-            apu_clock_envelopes(mut a)
-            apu_clock_length_and_sweep(mut a)
-            if c == 37281 { a.frame_cycle = 0 }
+            if a.frame_mode == 1 {
+                apu_clock_envelopes(mut a)
+                apu_clock_length_and_sweep(mut a)
+            }
+            return
         }
     }
+    a.frame_cycle += 1
+    let c = a.frame_cycle
+    let first: u32 = if a.pal { 8313 } else { 7457 }
+    let half: u32 = if a.pal { 16627 } else { 14913 }
+    let third: u32 = if a.pal { 24939 } else { 22371 }
+    let last: u32 = if a.frame_mode == 0 {
+        if a.pal { 33253 } else { 29829 }
+    } else {
+        if a.pal { 41565 } else { 37281 }
+    }
+    if c == first || c == third || c == half || c == last { apu_clock_envelopes(mut a) }
+    if c == half || c == last { apu_clock_length_and_sweep(mut a) }
+    // Reading $4015 clears the flag, but each of these three clocks sets it again.
+    if a.frame_mode == 0 && c >= last - 1 && !a.irq_inhibit { a.frame_irq = true }
+    if c == last + 1 { a.frame_cycle = 0 }
 }
 
 pub fn apu_step(mut a: Apu, cpu_cycles: u32) {
@@ -490,7 +500,7 @@ pub fn apu_step(mut a: Apu, cpu_cycles: u32) {
         } else {
             a.t_timer -= 1
         }
-        // Pulse, Noise, DMC tick every other CPU cycle (APU cycle).
+        // Pulse timers tick on alternate CPU cycles. Noise and DMC periods use CPU clocks.
         a.cpu_odd = !a.cpu_odd
         if a.cpu_odd {
             for i in 0..2u64 {
@@ -504,7 +514,7 @@ pub fn apu_step(mut a: Apu, cpu_cycles: u32) {
         }
         // Noise timer uses CPU-cycle periods.
         if a.n_timer == 0 {
-            a.n_timer = a.n_timer_period
+            a.n_timer = a.n_timer_period - 1
             let tap: u16 = if a.n_mode { 6 } else { 1 }
             let fb = (a.n_lfsr ^ (a.n_lfsr >> tap)) & 1
             a.n_lfsr = (a.n_lfsr >> 1) | (fb << 14)
@@ -513,7 +523,7 @@ pub fn apu_step(mut a: Apu, cpu_cycles: u32) {
         }
         // DMC timer uses CPU-cycle periods.
         if a.d_timer == 0 {
-            a.d_timer = a.d_rate
+            a.d_timer = a.d_rate - 1
             if !a.d_silence {
                 if (a.d_shift & 1) != 0 {
                     if a.d_output <= 125 { a.d_output += 2 }

@@ -12,6 +12,10 @@ pub struct Machine {
     pub pad_shift: [u8; 2]
     pub pad_strobe: bool
     pub cycles: u64
+    pub ppu_phase: u32 = 0
+    pub access: u32 = 0
+    pub clocked: u32 = 0
+    pub irq_sample: bool = false
     pub nmi_pending: bool
     pub dma_stall: u32
 }
@@ -33,6 +37,10 @@ pub fn Machine.new() -> Machine {
 }
 
 pub fn bus_read(mut m: Machine, addr: u16) -> u8 {
+    if m.access != 0 {
+        if addr >= 0x2000 && addr <= 0x4017 { sys_until(mut m, m.access - 1) }
+        m.access += 1
+    }
     if addr < 0x2000 {
         m.ram[(addr & 0x07FF).to_u64()]
     } else if addr < 0x4000 {
@@ -72,11 +80,16 @@ pub fn bus_peek(m: Machine, addr: u16) -> u8 {
 }
 
 pub fn bus_write(mut m: Machine, addr: u16, val: u8) {
+    if m.access != 0 {
+        if addr >= 0x2000 { sys_until(mut m, m.access - 1) }
+        m.access += 1
+    }
     if addr < 0x2000 {
         m.ram[(addr & 0x07FF).to_u64()] = val
     } else if addr < 0x4000 {
         ppu_reg_write(mut m.ppu, mut m.cart, addr & 7, val)
     } else if addr == 0x4014 {
+        m.access = 0
         let page = val.to_u16() << 8
         let buf: [u8; 256] = [0; 256]
         for i in 0..256u16 {

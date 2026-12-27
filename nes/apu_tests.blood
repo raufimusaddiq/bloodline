@@ -29,7 +29,8 @@ test "APU 4-step frame counter raises IRQ and produces ~800 stereo frames per vi
     let got = apu_take(mut a, mut buf.items.slice_mut(0, 4096))
     let stereo_frames = got / 2
     assert stereo_frames > 790 && stereo_frames < 810
-    apu_step(mut a, 50)
+    // Hardware asserts frame IRQ at frame-counter step 29828 plus the 3/4-cycle write reset delay.
+    apu_step(mut a, 54)
     assert apu_irq_pending(a)
     let nonzero = false
     for i in 0..got {
@@ -40,6 +41,33 @@ test "APU 4-step frame counter raises IRQ and produces ~800 stereo frames per vi
     let st = apu_read_status(mut a)
     assert (st & 0x40) != 0
     assert !apu_irq_pending(a)
+}
+
+test "APU frame IRQ reset delay parity and three-cycle flag window" {
+    for phase in [false, true] {
+        let a = Apu.new()
+        a.cpu_odd = phase
+        apu_write(mut a, 0x4017, 0)
+        apu_step(mut a, if phase { 29830u32 } else { 29831u32 })
+        assert !apu_irq_pending(a)
+        for _ in 0..3 {
+            apu_step(mut a, 1)
+            assert (apu_read_status(mut a) & 0x40) != 0
+        }
+        apu_step(mut a, 1)
+        assert !apu_irq_pending(a)
+    }
+}
+
+test "APU PAL frame counter uses PAL sequencer timing" {
+    let a = Apu.new()
+    a.pal = true
+    apu_write(mut a, 0x4017, 0x00)
+    // PAL mode 0 step 33252 sets frame IRQ; write delay is 4 cycles here.
+    apu_step(mut a, 33255)
+    assert !apu_irq_pending(a)
+    apu_step(mut a, 1)
+    assert apu_irq_pending(a)
 }
 
 test "APU DMC sample fetch and IRQ" {

@@ -228,6 +228,24 @@ test "NES 2.0 MMC1 saves include only nonvolatile banks and reopen on a fresh ca
     }
 }
 
+test "SUROM uses CHR0 bit 4 for the switched and fixed PRG banks" {
+    let rom = make_ines(32, 0, 0x10, 0)
+    for b in 0..32u64 { rom[16 + b * 16384] = b.to_u8() }
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    m1_shift_write(mut c, 0xE000, 2)
+    for outer in [0u8, 16u8] {
+        m1_shift_write(mut c, 0xA000, outer)
+        for mode in 0..4u8 {
+            m1_shift_write(mut c, 0x8000, mode << 2)
+            let lo = if mode == 2 { 0u8 } else { 2u8 }
+            let hi = if mode < 2 { 3u8 } else if mode == 2 { 2u8 } else { 15u8 }
+            assert cart_cpu_read(c, 0x8000) == outer + lo
+            assert cart_cpu_read(c, 0xC000) == outer + hi
+        }
+    }
+}
+
 test "save imports cannot resize PRG RAM or turn volatile RAM into a battery" {
     let c = Cart.new()
     let rom = make_ines(1, 0, 0x02, 0x08)
@@ -244,4 +262,68 @@ test "save imports cannot resize PRG RAM or turn volatile RAM into a battery" {
     assert c.save_len == 0
     rom[10] = 0x97
     assert cart_load(mut c, rom) is .Err(_)
+}
+
+test "MMC3 filters short A12 pulses and clocks on a qualified rise even at reload zero" {
+    let c = Cart.new()
+    assert cart_load(mut c, make_ines(4, 2, 0x40, 0)) is .Ok(_)
+    cart_cpu_write(mut c, 0xC000, 0)
+    cart_cpu_write(mut c, 0xC001, 0)
+    cart_cpu_write(mut c, 0xE001, 0)
+    cart_a12_tick(mut c, 4)
+    cart_a12_set(mut c, true)
+    assert !cart_irq_pending(c)
+    for _ in 0..2 {
+        cart_a12_set(mut c, false)
+        cart_a12_tick(mut c, 12)
+        cart_a12_set(mut c, true)
+        assert cart_irq_pending(c)
+        cart_cpu_write(mut c, 0xE000, 0)
+        cart_cpu_write(mut c, 0xE001, 0)
+        cart_a12_set(mut c, true)
+        assert !cart_irq_pending(c)
+    }
+}
+
+test "PPU A12 hooks clock MMC3 on PPUADDR and PPUDATA transitions" {
+    let rom = make_ines(4, 2, 0x40, 0)
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    let p = Ppu.new()
+    cart_cpu_write(mut c, 0xC000, 1)
+    cart_cpu_write(mut c, 0xC001, 0)
+    cart_cpu_write(mut c, 0xE001, 0)
+    ppu_reg_write(mut p, mut c, 6, 0x00)
+    ppu_reg_write(mut p, mut c, 6, 0x00)
+    cart_a12_tick(mut c, CART_MMC3_A12_FILTER)
+    ppu_reg_write(mut p, mut c, 6, 0x10)
+    ppu_reg_write(mut p, mut c, 6, 0x00)
+    assert c.m3_irq_counter == 1 && !c.m3_irq_reload && !cart_irq_pending(c)
+    ppu_reg_write(mut p, mut c, 6, 0x0F)
+    ppu_reg_write(mut p, mut c, 6, 0xFF)
+    cart_a12_tick(mut c, CART_MMC3_A12_FILTER)
+    let _ = ppu_reg_read(mut p, mut c, 7)
+    assert cart_irq_pending(c)
+}
+
+test "MMC3 render A12 fetch timing follows pattern tables and filter" {
+    for ctrl in [0x00u8, 0x08u8, 0x10u8] {
+        let rom = make_ines(4, 2, 0x40, 0)
+        let c = Cart.new()
+        assert cart_load(mut c, rom) is .Ok(_)
+        let p = Ppu.new()
+        cart_cpu_write(mut c, 0xC000, 0)
+        cart_cpu_write(mut c, 0xC001, 0)
+        cart_cpu_write(mut c, 0xE001, 0)
+        p.ctrl = ctrl
+        p.mask = 0x18
+        p.scanline = 260
+        p.dot = 0
+        ppu_step(mut p, mut c, 341 * 2 + 300)
+        if ctrl == 0x00 {
+            assert !cart_irq_pending(c)
+        } else {
+            assert cart_irq_pending(c)
+        }
+    }
 }

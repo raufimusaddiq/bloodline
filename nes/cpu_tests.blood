@@ -56,3 +56,71 @@ test "unofficial LAX, SAX, DCP opcodes behave properly" {
     assert m.ram[0x10] == 0x3B
     assert (m.cpu.p & FLAG_C) != 0
 }
+
+test "unofficial ATX and LAS load their register pairs and set flags" {
+    let m = cpu_test_machine([0xAB, 0x81, 0xBB, 0xFF, 0x00])
+    assert cpu_step(mut m) == 2
+    assert m.cpu.a == 0x81 && m.cpu.x == 0x81 && (m.cpu.p & FLAG_N) != 0
+    m.cpu.sp = 0xF0
+    m.cpu.y = 1
+    m.ram[0x100] = 0x35
+    assert cpu_step(mut m) == 5
+    assert m.cpu.a == 0x30 && m.cpu.x == 0x30 && m.cpu.sp == 0x30
+    assert (m.cpu.p & (FLAG_N | FLAG_Z)) == 0
+}
+
+test "SHY and SHX replace the address high byte only on page crossing" {
+    let m = cpu_test_machine([0x9C, 0x34, 0x12, 0x9C, 0xF0, 0x12, 0x9E, 0xF8, 0x21])
+    m.cpu.x = 0x20
+    m.cpu.y = 0x0D
+    assert cpu_step(mut m) == 5
+    assert bus_read(mut m, 0x1254) == 1
+    assert cpu_step(mut m) == 5
+    assert bus_read(mut m, 0x0110) == 1
+    assert bus_read(mut m, 0x1310) == 0
+    m.cpu.x = 0x0F
+    m.cpu.y = 0x20
+    assert cpu_step(mut m) == 5
+    assert bus_read(mut m, 0x0218) == 2
+    assert m.cpu.pc == 0x8009
+}
+
+test "IRQ sees the previous I flag on CLI and SEI, but the restored flag on RTI" {
+    let m = cpu_test_machine([0x58, 0x78, 0xEA, 0x40])
+    m.cart.prg[0x7FFE] = 3
+    m.cart.prg[0x7FFF] = 0x80
+    m.apu.frame_irq = true
+    assert sys_step(mut m) == 2 // CLI
+    assert sys_step(mut m) == 2 // SEI
+    assert sys_step(mut m) == 7
+    assert m.cpu.pc == 0x8003
+    assert (m.ram[0x1FB] & FLAG_I) != 0
+    m.ram[0x1FB] &= ~FLAG_I
+    assert sys_step(mut m) == 6 // RTI
+    assert m.cpu.pc == 0x8002
+    assert sys_step(mut m) == 7
+    assert m.cpu.pc == 0x8003
+}
+
+test "NMI during BRK redirects the vector without changing the stacked return address or B bit" {
+    let m = cpu_test_machine([0x00, 0xEA])
+    m.cart.prg[0x7FFA] = 0x78
+    m.cart.prg[0x7FFB] = 0x90
+    m.ppu.scanline = 240
+    m.ppu.dot = 338
+    ppu_reg_write(mut m.ppu, mut m.cart, 0, 0x80)
+    assert sys_step(mut m) == 7
+    assert m.cpu.pc == 0x9078
+    assert (m.ram[0x1FB] & FLAG_B) != 0
+    assert m.ram[0x1FC] == 2 && m.ram[0x1FD] == 0x80
+    assert sys_step(mut m) == 2
+}
+
+test "indexed page crossing reads the uncorrected address first" {
+    // LDA $3FE0,X with X=$22 reads the $2002 mirror at $3F02 before $4002.
+    let m = cpu_test_machine([0xBD, 0xE0, 0x3F])
+    m.cpu.x = 0x22
+    m.ppu.status = 0x80
+    assert sys_step(mut m) == 5
+    assert (m.ppu.status & 0x80) == 0
+}

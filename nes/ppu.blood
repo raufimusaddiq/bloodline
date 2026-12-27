@@ -59,6 +59,9 @@ pub struct Ppu {
     pub line_eval_done: bool
     pub line_base_v: u16
     pub line_fine_x: u8
+    pub skip_dot340: bool
+    pub suppress_vblank: bool
+    pub nmi_delay: u32
 }
 
 pub fn Ppu.new() -> Ppu {
@@ -99,6 +102,9 @@ pub fn Ppu.new() -> Ppu {
         line_eval_done: false
         line_base_v: 0
         line_fine_x: 0
+        skip_dot340: false
+        suppress_vblank: false
+        nmi_delay: 0
     }
 }
 
@@ -125,6 +131,9 @@ pub fn ppu_reset(mut p: Ppu) {
     p.line_eval_done = false
     p.spr_count = 0
     p.spr_has_zero = false
+    p.skip_dot340 = false
+    p.suppress_vblank = false
+    p.nmi_delay = 0
 }
 
 pub fn ppu_frame_copy(p: Ppu, mut out: [u32]) {
@@ -135,8 +144,10 @@ pub fn ppu_frame_copy(p: Ppu, mut out: [u32]) {
 priv fn ppu_update_nmi(mut p: Ppu) {
     let next = p.nmi_output && p.nmi_occurred
     if next && !p.nmi_line {
-        p.nmi_edge = true
+        // A short NMI pulse can disappear before the CPU sees the edge.
+        p.nmi_delay = 2
     }
+    if !next { p.nmi_delay = 0 }
     p.nmi_line = next
 }
 
@@ -230,6 +241,26 @@ priv fn ppu_rendering(p: Ppu) -> bool {
     (p.mask & 0x18) != 0
 }
 
+priv fn ppu_a12_update(mut cart: Cart, addr: u16) {
+    if cart.mapper == 4 {
+        cart_a12_set(mut cart, (addr & 0x1000) != 0)
+    }
+}
+
+// During rendering each group of eight dots starts with four low A12
+// dots. The pattern address occupies the other four. Unfilled 8x16
+// sprite slots fetch tile $FF, which uses the high pattern table.
+priv fn ppu_fetch_a12(p: Ppu, dot: u32) -> bool {
+    if dot >= 336 || (dot & 4) == 0 { return false }
+    if dot < 256 || dot >= 320 { return (p.ctrl & 0x10) != 0 }
+    if (p.ctrl & 0x20) == 0 { return (p.ctrl & 0x08) != 0 }
+    let slot = (dot - 256) >> 3
+    if !p.line_eval_done || slot >= p.spr_count { return true }
+    let sprite = p.spr_indices[slot.to_u64()].to_u64()
+    (p.oam[sprite * 4 + 1] & 1) != 0
+}
+
+@overflow(wrap)
 @overflow(wrap)
 priv fn ppu_apply_color(p: Ppu, color_idx: u8) -> u32 {
     let idx = if (p.mask & 0x01) != 0 { color_idx & 0x30 } else { color_idx & 0x3F }
@@ -405,7 +436,7 @@ priv fn ppu_flush_line(mut p: Ppu, mut cart: Cart) {
     if p.scanline >= 240 || p.rendered_x >= 256 { return }
     let upto = std.num.min(p.dot, 256u32)
     if upto > p.rendered_x {
-        if !p.line_eval_done {
+        if ppu_rendering(p) && !p.line_eval_done {
             ppu_eval_sprites(mut p, mut cart, p.scanline)
             p.line_eval_done = true
         }
@@ -420,6 +451,7 @@ pub fn ppu_reg_read(mut p: Ppu, mut cart: Cart, reg: u16) -> u8 {
     let r = reg & 7
     match r {
         2 => {
+            if p.scanline == 241 && p.dot == 0 { p.suppress_vblank = true }
             let res = (p.status & 0xE0) | (p.open_bus & 0x1F)
             p.status &= 0x7F
             p.nmi_occurred = false
@@ -445,6 +477,7 @@ pub fn ppu_reg_read(mut p: Ppu, mut cart: Cart, reg: u16) -> u8 {
                 prev
             }
             ppu_inc_v(mut p)
+            ppu_a12_update(mut cart, p.v)
             p.open_bus = out
             out
         }
@@ -488,11 +521,13 @@ pub fn ppu_reg_write(mut p: Ppu, mut cart: Cart, reg: u16, val: u8) {
                 p.t = (p.t & 0x7F00) | val.to_u16()
                 p.v = p.t
                 p.w = false
+                ppu_a12_update(mut cart, p.v)
             }
         }
         7 => {
             ppu_mem_write(mut p, mut cart, p.v, val)
             ppu_inc_v(mut p)
+            ppu_a12_update(mut cart, p.v)
         }
         _ => ()
     }
@@ -512,26 +547,36 @@ pub fn ppu_step(mut p: Ppu, mut cart: Cart, dots: u32) {
     let pre_render: u32 = total_lines - 1
     let rem = dots
     while rem > 0 {
+        let line_len: u32 = if p.scanline == pre_render && p.skip_dot340 { 340 } else { 341 }
         let before = p.dot
-        let line_len: u32 = if !p.pal && p.scanline == pre_render && p.odd_frame && ppu_rendering(p) { 340 } else { 341 }
-        // Find next interesting dot on this scanline.
         let target: u32 = line_len
         if p.scanline < 240 {
             if before < 256 && 256 < target { target = 256 }
             if before < 257 && 257 < target { target = 257 }
-            if before < 260 && 260 < target { target = 260 }
         } else if p.scanline == 241 {
             if before < 1 && 1 < target { target = 1 }
         } else if p.scanline == pre_render {
             if before < 1 && 1 < target { target = 1 }
-            if before < 260 && 260 < target { target = 260 }
             if before < 280 && 280 < target { target = 280 }
+            if !p.pal && p.odd_frame && before < 338 && 338 < target { target = 338 }
+        }
+        if cart.mapper == 4 && ppu_rendering(p) && (p.scanline < 240 || p.scanline == pre_render) {
+            target = std.num.min(target, (before | 3) + 1)
         }
         let step = std.num.min(rem, target - before)
         p.dot = before + step
         rem -= step
+        if p.nmi_delay > 0 {
+            p.nmi_delay -= std.num.min(step, p.nmi_delay)
+            if p.nmi_delay == 0 { p.nmi_edge = true }
+        }
+        if cart.mapper == 4 {
+            cart_a12_tick(mut cart, step)
+            if ppu_rendering(p) && (p.scanline < 240 || p.scanline == pre_render) {
+                cart_a12_set(mut cart, ppu_fetch_a12(p, p.dot))
+            }
+        }
 
-        // Handle events at the exact dot reached.
         if p.scanline < 240 {
             if before < 256 && p.dot >= 256 {
                 ppu_flush_line(mut p, mut cart)
@@ -540,13 +585,13 @@ pub fn ppu_step(mut p: Ppu, mut cart: Cart, dots: u32) {
             if before < 257 && p.dot >= 257 {
                 if ppu_rendering(p) { ppu_copy_x(mut p) }
             }
-            if before < 260 && p.dot >= 260 {
-                if ppu_rendering(p) { cart_scanline_irq(mut cart) }
-            }
         } else if p.scanline == 241 && before < 1 && p.dot >= 1 {
-            p.status |= 0x80
-            p.nmi_occurred = true
-            ppu_update_nmi(mut p)
+            if !p.suppress_vblank {
+                p.status |= 0x80
+                p.nmi_occurred = true
+                ppu_update_nmi(mut p)
+            }
+            p.suppress_vblank = false
             p.frame_done = true
         } else if p.scanline == pre_render {
             if before < 1 && p.dot >= 1 {
@@ -554,11 +599,11 @@ pub fn ppu_step(mut p: Ppu, mut cart: Cart, dots: u32) {
                 p.nmi_occurred = false
                 ppu_update_nmi(mut p)
             }
-            if before < 260 && p.dot >= 260 {
-                if ppu_rendering(p) { cart_scanline_irq(mut cart) }
-            }
             if before < 280 && p.dot >= 280 {
                 if ppu_rendering(p) { ppu_copy_y(mut p) }
+            }
+            if !p.pal && p.odd_frame && before < 338 && p.dot >= 338 {
+                if ppu_rendering(p) { p.skip_dot340 = true }
             }
         }
 
@@ -571,6 +616,7 @@ pub fn ppu_step(mut p: Ppu, mut cart: Cart, dots: u32) {
                 p.scanline = 0
                 p.odd_frame = !p.odd_frame
             }
+            p.skip_dot340 = false
         }
     }
 }

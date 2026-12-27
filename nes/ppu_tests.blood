@@ -97,6 +97,37 @@ test "sprite overflow sets flag when more than 8 sprites sit on one line" {
     assert (p.status & 0x20) != 0
 }
 
+test "disabled rendering skips sprite overflow and sprite CHR latch fetches" {
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    for i in 0..9u64 {
+        p.oam[i * 4] = 10
+        p.oam[i * 4 + 1] = 0
+        p.oam[i * 4 + 2] = 0
+        p.oam[i * 4 + 3] = (i * 8).to_u8()
+    }
+    ppu_reg_write(mut p, mut c, 1, 0)
+    ppu_step(mut p, mut c, 341 * 12)
+    assert (p.status & 0x20) == 0
+
+    // MMC2 latches track CHR reads, so they expose any sprite pattern fetch.
+    let p2 = Ppu.new()
+    let c2 = ppu_test_cart()
+    c2.mapper = 9
+    c2.chr = Vec.zeroed_u8(16384)
+    c2.m9_latch0 = 0xFE
+    p2.oam[0] = 0
+    p2.oam[1] = 0xFD
+    p2.oam[2] = 0
+    p2.oam[3] = 0
+    ppu_reg_write(mut p2, mut c2, 1, 0)
+    ppu_step(mut p2, mut c2, 341 * 2)
+    assert c2.m9_latch0 == 0xFE
+    ppu_reg_write(mut p2, mut c2, 1, 0x10)
+    ppu_step(mut p2, mut c2, 341 * 262)
+    assert c2.m9_latch0 == 0xFD
+}
+
 test "VBlank raises NMI edge and sets frame_done at scanline 241" {
     let p = Ppu.new()
     let c = ppu_test_cart()
@@ -104,9 +135,55 @@ test "VBlank raises NMI edge and sets frame_done at scanline 241" {
     ppu_step(mut p, mut c, 341 * 241 + 2)
     assert p.frame_done
     assert (p.status & 0x80) != 0
+    assert !ppu_take_nmi(mut p)
+    ppu_step(mut p, mut c, 1)
     assert ppu_take_nmi(mut p)
     assert !ppu_take_nmi(mut p)
     // Reading PPUSTATUS clears VBlank
     assert (ppu_reg_read(mut p, mut c, 2) & 0x80) != 0
     assert (p.status & 0x80) == 0
+}
+
+test "reading STATUS around VBlank suppresses the flag or the NMI edge" {
+    for dot in 0..4u32 {
+        let p = Ppu.new()
+        let c = ppu_test_cart()
+        p.scanline = 241
+        ppu_reg_write(mut p, mut c, 0, 0x80)
+        ppu_step(mut p, mut c, dot)
+        let status = ppu_reg_read(mut p, mut c, 2)
+        assert ((status & 0x80) != 0) == (dot > 0)
+        ppu_step(mut p, mut c, 4)
+        assert (p.status & 0x80) == 0
+        assert ppu_take_nmi(mut p) == (dot == 3)
+    }
+}
+
+test "odd pre-render skip is decided at dot 338" {
+    // Rendering enabled before dot 338: 340 dots on odd pre-render line.
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    p.scanline = 261
+    p.dot = 0
+    p.odd_frame = true
+    p.mask = 0x08
+    ppu_step(mut p, mut c, 340)
+    assert p.scanline == 0
+    assert p.dot == 0
+    assert !p.odd_frame
+    // Enabling after dot 338: full 341 dots.
+    let p2 = Ppu.new()
+    p2.scanline = 261
+    p2.dot = 0
+    p2.odd_frame = true
+    p2.mask = 0
+    ppu_step(mut p2, mut c, 338)
+    assert p2.dot == 338
+    p2.mask = 0x08
+    ppu_step(mut p2, mut c, 2)
+    assert p2.scanline == 261
+    assert p2.dot == 340
+    ppu_step(mut p2, mut c, 1)
+    assert p2.scanline == 0
+    assert p2.dot == 0
 }
