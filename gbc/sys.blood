@@ -1,0 +1,219 @@
+namespace gbc
+
+// Top-level Game Boy / Game Boy Color machine state, timers, serial, and frame loop
+// with HALT skip fast-forwarding directly to the next Timer, Serial, or PPU event.
+
+pub const FRAME_BASE_CYCLES: u32 = 70224
+
+pub struct Machine {
+    pub cart: Cart
+    pub cpu: Cpu
+    pub ppu: Ppu
+    pub apu: Apu
+    pub wram: Vec<u8>
+    pub hram: Vec<u8>
+    pub svbk: u8
+    pub wram_off: u64
+    pub ie: u8
+    pub if_reg: u8
+    pub div_cnt: u16
+    pub tima: u8
+    pub tma: u8
+    pub tac: u8
+    pub joyp_sel: u8
+    pub pad: u8
+    pub dma_page: u8
+    pub sb: u8
+    pub sc: u8
+    pub serial_rem: u32
+    pub double_speed: bool
+    pub key1_armed: bool
+    pub hdma_src: u16
+    pub hdma_dst: u16
+    pub hdma_active: bool
+    pub hdma_remain: u8
+    pub rp: u8
+    pub ff72: u8
+    pub ff73: u8
+    pub ff74: u8
+    pub ff75: u8
+    pub frame_base: u32
+}
+
+pub fn Machine.new() -> Machine {
+    Machine {
+        cart: Cart.new()
+        cpu: Cpu.new()
+        ppu: Ppu.new()
+        apu: Apu.new()
+        wram: Vec.filled(32768, 0u8)
+        hram: Vec.filled(128, 0u8)
+        svbk: 1
+        wram_off: 4096
+        ie: 0
+        if_reg: 0x01
+        div_cnt: 0xABCC
+        tima: 0
+        tma: 0
+        tac: 0xF8
+        joyp_sel: 0x30
+        pad: 0
+        dma_page: 0xFF
+        sb: 0
+        sc: 0x7E
+        serial_rem: 0
+        double_speed: false
+        key1_armed: false
+        hdma_src: 0
+        hdma_dst: 0
+        hdma_active: false
+        hdma_remain: 0x7F
+        rp: 0
+        ff72: 0
+        ff73: 0
+        ff74: 0
+        ff75: 0
+        frame_base: 0
+    }
+}
+
+pub fn sys_reset(mut m: Machine) {
+    let cgb = m.cart.cgb
+    cart_reset_regs(mut m.cart)
+    cpu_reset(mut m.cpu, cgb)
+    ppu_reset(mut m.ppu, cgb)
+    apu_reset(mut m.apu)
+    for i in 0u64..32768 { m.wram[i] = 0 }
+    for i in 0u64..128 { m.hram[i] = 0 }
+    m.svbk = 1
+    m.wram_off = 4096
+    m.ie = 0
+    m.if_reg = 0x01
+    m.div_cnt = if cgb { 0x1EA0 } else { 0xABCC }
+    m.tima = 0
+    m.tma = 0
+    m.tac = 0x00
+    m.joyp_sel = 0x30
+    m.pad = 0
+    m.dma_page = 0xFF
+    m.sb = 0
+    m.sc = if cgb { 0x7C } else { 0x7E }
+    m.serial_rem = 0
+    m.double_speed = false
+    m.key1_armed = false
+    m.hdma_src = 0
+    m.hdma_dst = 0
+    m.hdma_active = false
+    m.hdma_remain = 0x7F
+    m.rp = 0
+    m.ff72 = 0
+    m.ff73 = 0
+    m.ff74 = 0
+    m.ff75 = 0
+    m.frame_base = 0
+}
+
+@overflow(wrap)
+pub fn sys_step_timer(mut m: Machine, cpu_cycles: u32) {
+    let old = m.div_cnt.to_u32()
+    let next = old + cpu_cycles
+    m.div_cnt = (next & 0xFFFF).to_u16()
+    if (m.tac & 0x04) == 0 { return }
+    let shift: u32 = match m.tac & 3 {
+        0 => 10
+        1 => 4
+        2 => 6
+        _ => 8
+    }
+    let edges = (next >> shift) - (old >> shift)
+    if edges == 0 { return }
+    let val = m.tima.to_u32() + edges
+    if val >= 256 {
+        let period = 256 - m.tma.to_u32()
+        let rem = (val - 256) % (if period > 0 { period } else { 256 })
+        m.tima = (m.tma.to_u32() + rem).to_u8()
+        m.if_reg |= 0x04
+    } else {
+        m.tima = val.to_u8()
+    }
+}
+
+priv fn sys_step_serial(mut m: Machine, cpu_cycles: u32) {
+    if m.serial_rem == 0 { return }
+    if cpu_cycles >= m.serial_rem {
+        m.serial_rem = 0
+        m.sb = 0xFF
+        m.sc = m.sc & 0x7F
+        m.if_reg |= 0x08
+    } else {
+        m.serial_rem -= cpu_cycles
+    }
+}
+
+/// Advances PPU, APU, and MBC3 RTC by `base_cycles` (used by both CPU steps and HDMA stalls).
+pub fn sys_tick_base(mut m: Machine, base_cycles: u32) {
+    if base_cycles == 0 { return }
+    let irq = ppu_step(mut m.ppu, base_cycles)
+    if irq != 0 { m.if_reg |= irq }
+    apu_step(mut m.apu, base_cycles)
+    cart_tick_rtc(mut m.cart, base_cycles)
+    m.frame_base += base_cycles
+}
+
+/// Computes safe CPU T-cycles we can fast-forward while the CPU is halted.
+priv fn halt_skip_cpu(m: Machine, rem_base: u32) -> u32 {
+    let shift: u32 = if m.double_speed { 1 } else { 0 }
+    let max_cpu = rem_base << shift
+    let skip = max_cpu
+
+    let ppu_ev = ppu_next_event_cycles(m.ppu) << shift
+    if ppu_ev < skip { skip = ppu_ev }
+
+    if (m.tac & 0x04) != 0 {
+        let tshift: u32 = match m.tac & 3 {
+            0 => 10
+            1 => 4
+            2 => 6
+            _ => 8
+        }
+        let step_c = 1u32 << tshift
+        let to_edge = step_c - (m.div_cnt.to_u32() & (step_c - 1))
+        let to_ovf = (255 - m.tima.to_u32()) * step_c + to_edge
+        if to_ovf < skip { skip = to_ovf }
+    }
+
+    if m.serial_rem > 0 && m.serial_rem < skip {
+        skip = m.serial_rem
+    }
+
+    // Align down to 4 CPU T-cycles (1 M-cycle), minimum 4.
+    let aligned = skip & 0xFFFF_FFFC
+    if aligned < 4 { 4 } else { aligned }
+}
+
+pub fn sys_run_frame(mut m: Machine) {
+    m.ppu.frame_done = false
+    m.frame_base = 0
+    while !m.ppu.frame_done && m.frame_base < FRAME_BASE_CYCLES {
+        let rem_base = FRAME_BASE_CYCLES - m.frame_base
+        if m.cpu.halted && (m.ie & m.if_reg & 0x1F) == 0 {
+            let cpu_t = halt_skip_cpu(m, rem_base)
+            sys_step_timer(mut m, cpu_t)
+            sys_step_serial(mut m, cpu_t)
+            let base_t = if m.double_speed { cpu_t >> 1 } else { cpu_t }
+            sys_tick_base(mut m, base_t)
+        } else {
+            let cpu_t = cpu_step(mut m)
+            sys_step_timer(mut m, cpu_t)
+            sys_step_serial(mut m, cpu_t)
+            let base_t = if m.double_speed { cpu_t >> 1 } else { cpu_t }
+            sys_tick_base(mut m, base_t)
+        }
+        if m.ppu.hblank_hdma {
+            m.ppu.hblank_hdma = false
+            if m.hdma_active {
+                hdma_run_hblank(mut m)
+            }
+        }
+    }
+}

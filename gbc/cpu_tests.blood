@@ -1,0 +1,122 @@
+namespace gbc
+
+priv fn machine_with_code(code: [u8], cgb: bool) -> Machine {
+    let rom = Vec.filled(32768, 0u8)
+    rom[0x0143] = if cgb { 0x80 } else { 0x00 }
+    rom[0x0147] = 0x00
+    for i in 0..code.len() { rom[0x0100 + i] = code[i] }
+    let m = Machine.new()
+    let _ = cart_load(mut m.cart, rom.view_of())
+    sys_reset(mut m)
+    m
+}
+
+test "CPU ALU, DAA, and signed SP+e8 wrap flags" {
+    // LD A, 0x15; ADD A, 0x27 (=0x3C, H=0); DAA (=0x42)
+    // LD SP, 0x0000; ADD SP, -1 (=0xFFFF, H=0, C=0)
+    let code: [u8; 13] = [
+        0x3E, 0x15,
+        0xC6, 0x27,
+        0x27,
+        0x31, 0x00, 0x00,
+        0xE8, 0xFF,
+        0x18, 0xFE,
+        0x00
+    ]
+    let m = machine_with_code(code, false)
+    assert cpu_step(mut m) == 8
+    assert cpu_step(mut m) == 8
+    assert cpu_step(mut m) == 4
+    assert m.cpu.a == 0x42
+    assert (m.cpu.f & FLAG_C) == 0
+    assert cpu_step(mut m) == 12
+    assert cpu_step(mut m) == 16
+    assert m.cpu.sp == 0xFFFF
+    assert (m.cpu.f & (FLAG_Z | FLAG_N | FLAG_H | FLAG_C)) == 0
+    // JR -2 loops safely
+    let pc_before = m.cpu.pc
+    assert cpu_step(mut m) == 12
+    assert m.cpu.pc == pc_before
+}
+
+test "CPU RLCA clears Z while CB RLC sets Z and BIT/SWAP/SET/RES work" {
+    // LD A, 0; RLCA (Z=0); CB RLC A (Z=1); LD B, 0x3A; CB SWAP B (=0xA3); CB SET 0,B; CB RES 1,B; CB BIT 7,B
+    let code: [u8; 15] = [
+        0x3E, 0x00,
+        0x07,
+        0xCB, 0x07,
+        0x06, 0x3A,
+        0xCB, 0x30,
+        0xCB, 0xC0,
+        0xCB, 0x88,
+        0xCB, 0x78
+    ]
+    let m = machine_with_code(code, false)
+    let _ = cpu_step(mut m)
+    let _ = cpu_step(mut m)
+    assert (m.cpu.f & FLAG_Z) == 0
+    let _ = cpu_step(mut m)
+    assert (m.cpu.f & FLAG_Z) != 0
+    let _ = cpu_step(mut m)
+    let _ = cpu_step(mut m)
+    assert m.cpu.b == 0xA3
+    let _ = cpu_step(mut m)
+    assert m.cpu.b == 0xA3
+    let _ = cpu_step(mut m)
+    assert m.cpu.b == 0xA1
+    let _ = cpu_step(mut m)
+    assert (m.cpu.f & FLAG_Z) == 0 && (m.cpu.f & FLAG_H) != 0
+}
+
+test "CPU EI has 1-instruction delay and dispatches highest-priority IRQ" {
+    // EI; NOP; NOP -> VBlank IRQ (0x40) must NOT fire before first NOP, MUST fire right after it.
+    let code: [u8; 4] = [0xFB, 0x00, 0x00, 0x00]
+    let m = machine_with_code(code, false)
+    m.ie = 0x05 // VBlank + Timer
+    m.if_reg = 0x05
+    assert cpu_step(mut m) == 4 // EI
+    assert !m.cpu.ime
+    assert cpu_step(mut m) == 4 // NOP executes before IRQ
+    assert m.cpu.pc == 0x0102
+    assert m.cpu.ime
+    assert cpu_step(mut m) == 20 // IRQ dispatch
+    assert m.cpu.pc == 0x0040
+    assert (m.if_reg & 0x01) == 0 && (m.if_reg & 0x04) != 0
+}
+
+test "CPU HALT bug prevents PC increment on next fetch" {
+    // HALT; INC B; NOP
+    let code: [u8; 3] = [0x76, 0x04, 0x00]
+    let m = machine_with_code(code, false)
+    m.cpu.ime = false
+    m.ie = 0x01
+    m.if_reg = 0x01
+    m.cpu.b = 0
+    assert cpu_step(mut m) == 4 // HALT triggers halt_bug
+    assert !m.cpu.halted && m.cpu.halt_bug
+    assert cpu_step(mut m) == 4 // Fetches 0x04 without advancing PC
+    assert m.cpu.b == 1 && m.cpu.pc == 0x0101
+    assert cpu_step(mut m) == 4 // Fetches 0x04 again and advances PC
+    assert m.cpu.b == 2 && m.cpu.pc == 0x0102
+}
+
+test "CPU STOP toggles CGB double-speed mode when KEY1 armed" {
+    // STOP 0x00
+    let code: [u8; 2] = [0x10, 0x00]
+    let m = machine_with_code(code, true)
+    assert !m.double_speed
+    mem_write(mut m, 0xFF4D, 0x01)
+    assert (mem_read(m, 0xFF4D) & 0x01) == 1
+    assert cpu_step(mut m) == 4
+    assert m.double_speed && !m.key1_armed
+    assert (mem_read(m, 0xFF4D) & 0x80) != 0
+}
+
+test "CPU JR wraps cleanly near address 0x0000" {
+    let m = machine_with_code([0x00u8; 1], false)
+    m.wram[0] = 0x18
+    m.wram[1] = 0xFB // -5 from 0xC002 -> 0xBFFD
+    m.cpu.pc = 0xC000
+    let _ = cpu_step(mut m)
+    assert m.cpu.pc == 0xBFFD
+}

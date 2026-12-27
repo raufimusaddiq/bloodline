@@ -1,0 +1,126 @@
+namespace gbc
+
+priv fn make_rom(banks: u64, ctype: u8, ram_code: u8, cgb_flag: u8) -> Vec<u8> {
+    let size = banks * 16384
+    let rom = Vec.filled(size, 0u8)
+    for b in 0..banks {
+        rom[b * 16384 + 0x10] = (b & 0xFF).to_u8()
+        rom[b * 16384 + 0x11] = ((b >> 8) & 0xFF).to_u8()
+    }
+    rom[0x0143] = cgb_flag
+    rom[0x0147] = ctype
+    rom[0x0149] = ram_code
+    rom
+}
+
+test "cart rejects invalid sizes and unsupported mappers" {
+    let c = Cart.new()
+    assert cart_load(mut c, Vec.filled(16384, 0u8).view_of()) is .Err(_)
+    assert cart_load(mut c, Vec.filled(8_388_609, 0u8).view_of()) is .Err(_)
+    let bad = make_rom(2, 0x0D, 0, 0)
+    assert cart_load(mut c, bad.view_of()) is .Err(_)
+}
+
+test "MBC1 handles bank 0 to 1 quirk, mode 1 ROM0 banking, and RAM banking" {
+    let rom = make_rom(64, 0x03, 0x03, 0x80)
+    let c = Cart.new()
+    assert cart_load(mut c, rom.view_of()) is .Ok(_)
+    assert c.cgb && c.has_battery && c.save_len == 32768
+    // Default ROM1 bank is 1
+    assert c.rom[c.rom1_off + 0x10] == 1
+    // Writing 0 to low bank maps to 1
+    cart_write_ctrl(mut c, 0x2000, 0x00)
+    assert c.rom[c.rom1_off + 0x10] == 1
+    // Upper bank bits = 1, mode 1 shifts ROM0 to bank 32 and ROM1 to bank 33
+    cart_write_ctrl(mut c, 0x4000, 0x01)
+    cart_write_ctrl(mut c, 0x6000, 0x01)
+    assert c.rom[c.rom0_off + 0x10] == 32
+    assert c.rom[c.rom1_off + 0x10] == 33
+    // RAM banking in mode 1
+    cart_write_ctrl(mut c, 0x0000, 0x0A)
+    cart_write_ram(mut c, 0xA000, 0x55)
+    cart_write_ctrl(mut c, 0x4000, 0x02)
+    cart_write_ram(mut c, 0xA000, 0x99)
+    assert cart_read_ram(c, 0xA000) == 0x99
+    cart_write_ctrl(mut c, 0x4000, 0x01)
+    assert cart_read_ram(c, 0xA000) == 0x55
+}
+
+test "MBC2 uses built-in 512x4-bit RAM with mirrored addresses" {
+    let rom = make_rom(4, 0x06, 0x00, 0x00)
+    let c = Cart.new()
+    assert cart_load(mut c, rom.view_of()) is .Ok(_)
+    assert c.save_len == 512
+    assert !c.ram_fast
+    // Bit 8 = 0 enables RAM; bit 8 = 1 sets ROM bank
+    cart_write_ctrl(mut c, 0x0000, 0x0A)
+    cart_write_ctrl(mut c, 0x0100, 0x03)
+    assert c.rom[c.rom1_off + 0x10] == 3
+    cart_write_ram(mut c, 0xA005, 0xAB)
+    assert cart_read_ram(c, 0xA205) == 0xFB
+    let save = Vec.filled(512, 0u8)
+    assert cart_save_read(c, mut save.items.slice_mut(0, 512)) == 512
+    assert save[5] == 0x0B
+}
+
+test "MBC3 RTC latches, advances via cart_clock, and persists 48B/44B/SRAM saves" {
+    let rom = make_rom(8, 0x10, 0x03, 0x80)
+    let c = Cart.new()
+    assert cart_load(mut c, rom.view_of()) is .Ok(_)
+    assert c.has_rtc && c.has_battery && c.save_len == 32768 + 48
+    cart_write_ctrl(mut c, 0x0000, 0x0A)
+    cart_write_ram(mut c, 0xA001, 0x77)
+    // Set initial clock and advance by 1 day + 1 hour + 2 minutes + 3 seconds
+    cart_clock(mut c, 1_700_000_000)
+    cart_clock(mut c, 1_700_000_000 + 86400 + 3600 + 120 + 3)
+    // Latch sequence 0x00 -> 0x01
+    cart_write_ctrl(mut c, 0x6000, 0x00)
+    cart_write_ctrl(mut c, 0x6000, 0x01)
+    cart_write_ctrl(mut c, 0x4000, 0x08); assert cart_read_ram(c, 0xA000) == 3
+    cart_write_ctrl(mut c, 0x4000, 0x09); assert cart_read_ram(c, 0xA000) == 2
+    cart_write_ctrl(mut c, 0x4000, 0x0A); assert cart_read_ram(c, 0xA000) == 1
+    cart_write_ctrl(mut c, 0x4000, 0x0B); assert cart_read_ram(c, 0xA000) == 1
+    // Save round-trip
+    let buf = Vec.filled(c.save_len, 0u8)
+    assert cart_save_read(c, mut buf.items.slice_mut(0, c.save_len)) == 32768 + 48
+    let c2 = Cart.new()
+    assert cart_load(mut c2, rom.view_of()) is .Ok(_)
+    assert !cart_load_save(mut c2, Vec.filled(100, 0u8).view_of())
+    assert cart_load_save(mut c2, buf.view_of())
+    assert c2.ram[1] == 0x77
+    assert c2.rtc_dl == 1 && c2.rtc_h == 1 && c2.rtc_m == 2 && c2.rtc_s == 3
+    // SRAM-only and 44-byte trailer imports also accepted
+    assert cart_load_save(mut c2, Vec.filled(32768, 0x22u8).view_of())
+    assert c2.ram[0] == 0x22
+    assert cart_load_save(mut c2, Vec.filled(32768 + 44, 0u8).view_of())
+    // Day carry test via 512 days
+    cart_write_ctrl(mut c2, 0x0000, 0x0A)
+    cart_write_ctrl(mut c2, 0x4000, 0x0C)
+    cart_write_ram(mut c2, 0xA000, 0x01)
+    cart_write_ctrl(mut c2, 0x4000, 0x0B)
+    cart_write_ram(mut c2, 0xA000, 0xFF)
+    cart_clock(mut c2, 1000)
+    cart_clock(mut c2, 1000 + 86400)
+    assert (c2.rtc_dh & 0x80) != 0
+}
+
+test "MBC5 supports bank 0 at 0x4000, 9-bit ROM bank, and 128 KiB RAM" {
+    let rom = make_rom(300, 0x1B, 0x04, 0x80)
+    let c = Cart.new()
+    assert cart_load(mut c, rom.view_of()) is .Ok(_)
+    assert c.save_len == 131072
+    // Bank 0 is valid at $4000..$7FFF on MBC5
+    cart_write_ctrl(mut c, 0x2000, 0x00)
+    cart_write_ctrl(mut c, 0x3000, 0x00)
+    assert c.rom1_off == 0
+    // Select bank 260 (bit 8 = 1, low = 4)
+    cart_write_ctrl(mut c, 0x2000, 0x04)
+    cart_write_ctrl(mut c, 0x3000, 0x01)
+    assert c.rom[c.rom1_off + 0x10] == 4
+    assert c.rom[c.rom1_off + 0x11] == 1
+    // Select RAM bank 15
+    cart_write_ctrl(mut c, 0x0000, 0x0A)
+    cart_write_ctrl(mut c, 0x4000, 0x0F)
+    cart_write_ram(mut c, 0xA123, 0xCC)
+    assert c.ram[15 * 8192 + 0x123] == 0xCC
+}

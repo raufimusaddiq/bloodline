@@ -1,0 +1,135 @@
+namespace gbc
+
+priv fn set_solid_tile(mut p: Ppu, bank: u64, tile_id: u64, color_idx: u8) {
+    let lo: u8 = if (color_idx & 1) != 0 { 0xFF } else { 0x00 }
+    let hi: u8 = if (color_idx & 2) != 0 { 0xFF } else { 0x00 }
+    let base = bank * 8192 + tile_id * 16
+    for y in 0u64..8 {
+        p.vram[base + y * 2] = lo
+        p.vram[base + y * 2 + 1] = hi
+    }
+}
+
+test "PPU renders DMG BG, Window, and OBJ with X-flip and X-priority" {
+    let p = Ppu.new()
+    ppu_reset(mut p, false)
+    ppu_write_bgp(mut p, 0xE4) // 0,1,2,3
+    ppu_write_obp0(mut p, 0xE4)
+    set_solid_tile(mut p, 0, 1, 1) // BG tile color 1
+    set_solid_tile(mut p, 0, 2, 2) // Window tile color 2
+    // Sprite tile 3: leftmost pixel color 3, rest transparent (0x80)
+    p.vram[3 * 16] = 0x80
+    p.vram[3 * 16 + 1] = 0x80
+    // Fill BG map 0 with tile 1, Win map 1 with tile 2
+    for i in 0u64..1024 {
+        p.vram[0x1800 + i] = 1
+        p.vram[0x1C00 + i] = 2
+    }
+    // Sprite 0 at screen x=8, y=0, X-flipped so pixel lands at screen x=15
+    p.oam[0] = 16
+    p.oam[1] = 16
+    p.oam[2] = 3
+    p.oam[3] = 0x20 // X-flip
+    p.lcdc = 0xF3 // LCD on, Win map 1, tile 8000, Win on, BG map 0, OBJ on, BG on
+    p.wy = 0
+    p.wx = 27 // window starts at x=20
+    p.ly = 0
+    ppu_render_line(mut p)
+    assert p.fb[0] == dmg_shade(1)
+    assert p.fb[15] == dmg_shade(3)
+    assert p.fb[20] == dmg_shade(2)
+}
+
+test "PPU CGB honors VRAM bank 1 attributes, RGB555 palettes, and BG-to-OAM priority" {
+    let p = Ppu.new()
+    ppu_reset(mut p, true)
+    // BG palette 2 color 1 = pure red (31,0,0 -> 0x001F)
+    p.bcps = 0x80 | (2 * 8 + 2)
+    ppu_write_bcpd(mut p, 0x1F)
+    ppu_write_bcpd(mut p, 0x00)
+    assert p.bcps == (0x80 | (2 * 8 + 4))
+    // OBJ palette 3 color 1 = pure blue (0,0,31 -> 0x7C00)
+    p.ocps = 0x80 | (3 * 8 + 2)
+    ppu_write_ocpd(mut p, 0x00)
+    ppu_write_ocpd(mut p, 0x7C)
+    set_solid_tile(mut p, 1, 5, 1) // tile in VRAM bank 1
+    set_solid_tile(mut p, 0, 6, 1) // sprite tile in bank 0
+    p.vram[0x1800] = 5
+    p.vram[8192 + 0x1800] = 0x88 | 2 // BG-to-OAM priority + bank 1 + pal 2
+    p.oam[0] = 16
+    p.oam[1] = 8
+    p.oam[2] = 6
+    p.oam[3] = 3 // OBJ pal 3
+    p.lcdc = 0x93 // LCDC.0=1 (master BG prio on)
+    p.ly = 0
+    ppu_render_line(mut p)
+    assert p.fb[0] == 0xFF0000FF // red BG wins due to BG-to-OAM priority bit
+    // With LCDC.0=0, CGB sprites always win over BG
+    p.lcdc = 0x92
+    ppu_render_line(mut p)
+    assert p.fb[0] == 0xFFFF0000 // blue OBJ wins
+}
+
+test "PPU enforces 10-sprite limit and front-to-back BG masking" {
+    let p = Ppu.new()
+    ppu_reset(mut p, false)
+    ppu_write_bgp(mut p, 0xE4)
+    ppu_write_obp0(mut p, 0xE4)
+    ppu_write_obp1(mut p, 0xE4)
+    set_solid_tile(mut p, 0, 1, 1) // non-zero BG color 1
+    set_solid_tile(mut p, 0, 2, 2) // OBJ tile color 2
+    set_solid_tile(mut p, 0, 3, 3) // OBJ tile color 3
+    p.vram[0x1800] = 1
+    // Sprite 0 at x=0 behind BG; Sprite 1 at x=0 in front of BG.
+    // On Game Boy hardware, Sprite 0 still claims the pixel so Sprite 1 does NOT show.
+    p.oam[0] = 16; p.oam[1] = 8; p.oam[2] = 2; p.oam[3] = 0x80
+    p.oam[4] = 16; p.oam[5] = 8; p.oam[6] = 3; p.oam[7] = 0x00
+    // Place 11th sprite at x=40 (should be ignored after 10 sprites on line 0)
+    for i in 2u64..11 {
+        let base = i * 4
+        p.oam[base] = 16
+        p.oam[base + 1] = (if i == 10 { 48u8 } else { (16 + i * 2).to_u8() })
+        p.oam[base + 2] = 3
+        p.oam[base + 3] = 0
+    }
+    p.lcdc = 0x93
+    p.ly = 0
+    ppu_render_line(mut p)
+    assert p.fb[0] == dmg_shade(1)
+    assert p.fb[40] == dmg_shade(0)
+}
+
+test "PPU emits VBlank and edge-blocked STAT LYC IRQs and resets on LCD off" {
+    let p = Ppu.new()
+    ppu_reset(mut p, false)
+    p.stat = 0x40 // LYC=LY interrupt enabled
+    p.lyc = 1
+    p.lcdc = 0x91
+    assert ppu_step(mut p, 456) == 2 // line 0 -> 1 hits LYC=1
+    assert ppu_step(mut p, 100) == 0 // stays high, no duplicate edge
+    p.lyc = 144
+    let vblank_irq: u8 = 0
+    for _ in 0..150 {
+        let q = ppu_step(mut p, 456)
+        vblank_irq |= q
+        if p.frame_done { break }
+    }
+    assert p.frame_done && (vblank_irq & 1) != 0 && (vblank_irq & 2) != 0
+    let _ = ppu_write_lcdc(mut p, 0x00)
+    assert p.ly == 0 && p.mode == 0 && !p.stat_irq_line
+}
+
+test "PPU obj_gen and win_line wrap safely past 255" {
+    let p = Ppu.new()
+    ppu_reset(mut p, false)
+    set_solid_tile(mut p, 0, 1, 1)
+    p.oam[0] = 16; p.oam[1] = 8; p.oam[2] = 1; p.oam[3] = 0
+    p.lcdc = 0xF3
+    p.wy = 0; p.wx = 7; p.ly = 0
+    p.obj_gen = 255
+    p.win_line = 255
+    ppu_render_line(mut p)
+    assert p.obj_gen == 1
+    assert p.win_line == 0
+}
+

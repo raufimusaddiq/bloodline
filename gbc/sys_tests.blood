@@ -1,0 +1,90 @@
+namespace gbc
+
+priv fn cgb_machine() -> Machine {
+    let rom = Vec.filled(32768, 0u8)
+    rom[0x0143] = 0x80
+    rom[0x0147] = 0x00
+    let m = Machine.new()
+    let _ = cart_load(mut m.cart, rom.view_of())
+    sys_reset(mut m)
+    m
+}
+
+test "Timer counts falling edges, reloads TMA on overflow, and honors DIV reset quirk" {
+    let m = cgb_machine()
+    m.div_cnt = 0
+    m.tma = 0x80
+    m.tima = 0xFE
+    m.tac = 0x05 // enabled, 16 T-cycles per tick (bit 3 falling edge)
+    sys_step_timer(mut m, 16)
+    assert m.tima == 0xFF
+    sys_step_timer(mut m, 16)
+    assert m.tima == 0x80 && (m.if_reg & 0x04) != 0
+    // DIV reset falling-edge quirk: bit 3 is 1 at div_cnt = 8
+    m.if_reg = 0
+    m.div_cnt = 8
+    m.tima = 0x10
+    mem_write(mut m, 0xFF04, 0x00)
+    assert m.tima == 0x11
+}
+
+test "OAM DMA and CGB General-Purpose / HBlank HDMA transfer blocks and cancel cleanly" {
+    let m = cgb_machine()
+    for i in 0u64..32 { m.wram[i] = (0xA0 + i).to_u8() }
+    mem_write(mut m, 0xFF46, 0xC0) // OAM DMA from 0xC000
+    assert m.ppu.oam[0] == 0xA0 && m.ppu.oam[31] == 0xBF
+    // General-Purpose HDMA: 2 blocks (32 bytes) from 0xC000 to VRAM bank 1 0x8100
+    mem_write(mut m, 0xFF4F, 1)
+    mem_write(mut m, 0xFF51, 0xC0)
+    mem_write(mut m, 0xFF52, 0x00)
+    mem_write(mut m, 0xFF53, 0x01)
+    mem_write(mut m, 0xFF54, 0x00)
+    mem_write(mut m, 0xFF55, 0x01)
+    assert !m.hdma_active
+    assert m.ppu.vram[8192 + 0x100] == 0xA0 && m.ppu.vram[8192 + 0x11F] == 0xBF
+    // HBlank HDMA: start 2 blocks, run 1, then cancel
+    mem_write(mut m, 0xFF51, 0xC0)
+    mem_write(mut m, 0xFF52, 0x00)
+    mem_write(mut m, 0xFF53, 0x02)
+    mem_write(mut m, 0xFF54, 0x00)
+    mem_write(mut m, 0xFF55, 0x81)
+    assert m.hdma_active && mem_read(m, 0xFF55) == 1
+    hdma_run_hblank(mut m)
+    assert m.hdma_active && mem_read(m, 0xFF55) == 0
+    assert m.ppu.vram[8192 + 0x200] == 0xA0
+    mem_write(mut m, 0xFF55, 0x00) // cancel
+    assert !m.hdma_active && mem_read(m, 0xFF55) == 0xFF
+}
+
+test "Joypad matrix is active-low and raises IRQ on press edge" {
+    let m = cgb_machine()
+    m.if_reg = 0
+    mem_write(mut m, 0xFF00, 0x20) // select directions (bit 4 = 0)
+    assert (mem_read(m, 0xFF00) & 0x0F) == 0x0F
+    joyp_set_pad(mut m, 0x10) // Right
+    assert (mem_read(m, 0xFF00) & 0x0F) == 0x0E
+    assert (m.if_reg & 0x10) != 0
+    mem_write(mut m, 0xFF00, 0x10) // select actions (bit 5 = 0)
+    joyp_set_pad(mut m, 0x01) // A
+    assert (mem_read(m, 0xFF00) & 0x0F) == 0x0E
+}
+
+test "HALT skip completes a full frame with VBlank wake and exact audio rate" {
+    let m = cgb_machine()
+    // At 0x0100: EI; HALT; JR -3
+    m.cart.rom[0x0100] = 0xFB
+    m.cart.rom[0x0101] = 0x76
+    m.cart.rom[0x0102] = 0x18
+    m.cart.rom[0x0103] = 0xFD
+    // At 0x0040 (VBlank): RETI
+    m.cart.rom[0x0040] = 0xD9
+    m.ie = 0x01
+    m.if_reg = 0x00
+    sys_run_frame(mut m)
+    assert m.ppu.frame_done
+    assert m.apu.out_len / 2 == 751
+    m.apu.out_len = 0
+    sys_run_frame(mut m)
+    assert m.ppu.frame_done
+    assert m.apu.out_len / 2 >= 803 && m.apu.out_len / 2 <= 805
+}

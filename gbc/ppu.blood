@@ -1,0 +1,599 @@
+namespace gbc
+
+// DMG / Game Boy Color scanline PPU (160x144, 0xAABBGGRR).
+// Speed optimizations:
+// - Precomputed 256-entry bit-reversal LUT (O(1) X-flip outside inner pixel loop)
+// - Cached BG/OBJ RGBA palette arrays (updated only on palette register writes)
+// - Tile-sliver BG/Window loops with fast zero-tile fill
+// - Generation-stamped OBJ line buffer (zero per-line clearing)
+// - Event-horizon fast path in ppu_step
+
+pub const PPU_W: u64 = 160
+pub const PPU_H: u64 = 144
+pub const PPU_PIXELS: u64 = 23040
+
+pub struct Ppu {
+    pub vram: Vec<u8>
+    pub oam: Vec<u8>
+    pub fb: Vec<u32>
+    pub bg_cram: Vec<u8>
+    pub obj_cram: Vec<u8>
+    pub bg_rgba: Vec<u32>
+    pub obj_rgba: Vec<u32>
+    pub rev_bits: Vec<u8>
+    pub bg_info: Vec<u8>
+    pub obj_mark: Vec<u8>
+    pub obj_gen: u8
+    pub spr_idx: [u8; 10]
+    pub spr_x: [i32; 10]
+
+    pub vram_bank: u8
+    pub vram_off: u64
+
+    pub lcdc: u8
+    pub stat: u8
+    pub scy: u8
+    pub scx: u8
+    pub ly: u8
+    pub lyc: u8
+    pub bgp: u8
+    pub obp0: u8
+    pub obp1: u8
+    pub wy: u8
+    pub wx: u8
+    pub bcps: u8
+    pub ocps: u8
+    pub opri: u8
+
+    pub cgb: bool
+    pub win_line: u8
+    pub dot: u32
+    pub mode: u8
+    pub stat_irq_line: bool
+    pub frame_done: bool
+    pub hblank_hdma: bool
+}
+
+priv fn make_rev_lut() -> Vec<u8> {
+    let lut = Vec.filled(256, 0u8)
+    for i in 0u64..256 {
+        let b = i.to_u8()
+        let r: u8 = 0
+        for k in 0u8..8 {
+            r = (r << 1) | ((b >> k) & 1)
+        }
+        lut[i] = r
+    }
+    lut
+}
+
+pub fn rgb555_to_rgba(lo: u8, hi: u8) -> u32 {
+    let c = lo.to_u32() | ((hi.to_u32() & 0x7F) << 8)
+    let r = (c & 31) * 255 / 31
+    let g = ((c >> 5) & 31) * 255 / 31
+    let b = ((c >> 10) & 31) * 255 / 31
+    0xFF000000 | (b << 16) | (g << 8) | r
+}
+
+priv fn dmg_shade(idx: u8) -> u32 {
+    match idx & 3 {
+        0 => 0xFFF0F8F8
+        1 => 0xFFA8B0B0
+        2 => 0xFF505858
+        _ => 0xFF101010
+    }
+}
+
+priv fn refresh_dmg_bg(mut p: Ppu) {
+    if p.cgb { return }
+    for i in 0u64..4 {
+        let shade = (p.bgp >> (i.to_u8() * 2)) & 3
+        p.bg_rgba[i] = dmg_shade(shade)
+    }
+}
+
+priv fn refresh_dmg_obj(mut p: Ppu, which: u64) {
+    if p.cgb { return }
+    let reg = if which == 0 { p.obp0 } else { p.obp1 }
+    let base = which * 4
+    for i in 0u64..4 {
+        let shade = (reg >> (i.to_u8() * 2)) & 3
+        p.obj_rgba[base + i] = dmg_shade(shade)
+    }
+}
+
+priv fn refresh_cgb_bg_entry(mut p: Ppu, idx: u64) {
+    let at = idx * 2
+    p.bg_rgba[idx] = rgb555_to_rgba(p.bg_cram[at], p.bg_cram[at + 1])
+}
+
+priv fn refresh_cgb_obj_entry(mut p: Ppu, idx: u64) {
+    let at = idx * 2
+    p.obj_rgba[idx] = rgb555_to_rgba(p.obj_cram[at], p.obj_cram[at + 1])
+}
+
+pub fn Ppu.new() -> Ppu {
+    let p = Ppu {
+        vram: Vec.filled(16384, 0u8)
+        oam: Vec.filled(160, 0u8)
+        fb: Vec.filled(PPU_PIXELS, 0xFFF0F8F8u32)
+        bg_cram: Vec.filled(64, 0xFFu8)
+        obj_cram: Vec.filled(64, 0u8)
+        bg_rgba: Vec.filled(32, 0xFFF0F8F8u32)
+        obj_rgba: Vec.filled(32, 0xFF000000u32)
+        rev_bits: make_rev_lut()
+        bg_info: Vec.filled(PPU_W, 0u8)
+        obj_mark: Vec.filled(PPU_W, 0u8)
+        obj_gen: 0
+        spr_idx: [0u8; 10]
+        spr_x: [0i32; 10]
+        vram_bank: 0
+        vram_off: 0
+        lcdc: 0x91
+        stat: 0x81
+        scy: 0
+        scx: 0
+        ly: 0
+        lyc: 0
+        bgp: 0xFC
+        obp0: 0xFF
+        obp1: 0xFF
+        wy: 0
+        wx: 0
+        bcps: 0
+        ocps: 0
+        opri: 0
+        cgb: false
+        win_line: 0
+        dot: 0
+        mode: 2
+        stat_irq_line: false
+        frame_done: false
+        hblank_hdma: false
+    }
+    refresh_dmg_bg(mut p)
+    refresh_dmg_obj(mut p, 0)
+    refresh_dmg_obj(mut p, 1)
+    p
+}
+
+pub fn ppu_reset(mut p: Ppu, cgb: bool) {
+    for i in 0u64..16384 { p.vram[i] = 0 }
+    for i in 0u64..160 { p.oam[i] = 0 }
+    for i in 0u64..64 {
+        p.bg_cram[i] = 0xFF
+        p.obj_cram[i] = 0
+    }
+    let fill = if cgb { 0xFFFFFFFFu32 } else { 0xFFF0F8F8u32 }
+    for i in 0u64..PPU_PIXELS { p.fb[i] = fill }
+    for i in 0u64..PPU_W { p.obj_mark[i] = 0 }
+    p.obj_gen = 0
+    p.vram_bank = 0
+    p.vram_off = 0
+    p.lcdc = 0x91
+    p.stat = 0x81
+    p.scy = 0
+    p.scx = 0
+    p.ly = 0
+    p.lyc = 0
+    p.bgp = 0xFC
+    p.obp0 = 0xFF
+    p.obp1 = 0xFF
+    p.wy = 0
+    p.wx = 0
+    p.bcps = 0
+    p.ocps = 0
+    p.opri = if cgb { 0 } else { 1 }
+    p.cgb = cgb
+    p.win_line = 0
+    p.dot = 0
+    p.mode = 2
+    p.stat_irq_line = false
+    p.frame_done = false
+    p.hblank_hdma = false
+    if cgb {
+        for i in 0u64..32 {
+            p.bg_rgba[i] = 0xFFFFFFFF
+            p.obj_rgba[i] = 0xFF000000
+        }
+    } else {
+        refresh_dmg_bg(mut p)
+        refresh_dmg_obj(mut p, 0)
+        refresh_dmg_obj(mut p, 1)
+    }
+}
+
+pub fn ppu_set_vram_bank(mut p: Ppu, val: u8) {
+    if p.cgb {
+        p.vram_bank = val & 1
+        p.vram_off = p.vram_bank.to_u64() * 8192
+    }
+}
+
+pub fn ppu_update_stat_irq(mut p: Ppu) -> u8 {
+    let coinc = p.ly == p.lyc
+    let s = (p.stat & 0x78) | (if coinc { 0x04 } else { 0 }) | (p.mode & 0x03)
+    p.stat = s
+    if (p.lcdc & 0x80) == 0 {
+        p.stat_irq_line = false
+        return 0
+    }
+    let line = (coinc && (s & 0x40) != 0)
+        || (p.mode == 0 && (s & 0x08) != 0)
+        || (p.mode == 1 && (s & 0x10) != 0)
+        || (p.mode == 2 && (s & 0x20) != 0)
+    let fired: u8 = if !p.stat_irq_line && line { 2 } else { 0 }
+    p.stat_irq_line = line
+    fired
+}
+
+pub fn ppu_write_lcdc(mut p: Ppu, val: u8) -> u8 {
+    let was_on = (p.lcdc & 0x80) != 0
+    p.lcdc = val
+    let now_on = (val & 0x80) != 0
+    if was_on && !now_on {
+        p.ly = 0
+        p.dot = 0
+        p.mode = 0
+        p.win_line = 0
+        p.hblank_hdma = false
+        p.stat_irq_line = false
+        p.stat = p.stat & 0xFC
+        return 0
+    } else if !was_on && now_on {
+        p.ly = 0
+        p.dot = 0
+        p.mode = 2
+        p.win_line = 0
+        return ppu_update_stat_irq(mut p)
+    }
+    0
+}
+
+pub fn ppu_write_bgp(mut p: Ppu, val: u8) {
+    if p.bgp != val {
+        p.bgp = val
+        refresh_dmg_bg(mut p)
+    }
+}
+
+pub fn ppu_write_obp0(mut p: Ppu, val: u8) {
+    if p.obp0 != val {
+        p.obp0 = val
+        refresh_dmg_obj(mut p, 0)
+    }
+}
+
+pub fn ppu_write_obp1(mut p: Ppu, val: u8) {
+    if p.obp1 != val {
+        p.obp1 = val
+        refresh_dmg_obj(mut p, 1)
+    }
+}
+
+pub fn ppu_read_bcpd(p: Ppu) -> u8 {
+    p.bg_cram[(p.bcps & 0x3F).to_u64()]
+}
+
+pub fn ppu_write_bcpd(mut p: Ppu, val: u8) {
+    let idx = (p.bcps & 0x3F).to_u64()
+    if p.bg_cram[idx] != val {
+        p.bg_cram[idx] = val
+        if p.cgb { refresh_cgb_bg_entry(mut p, idx >> 1) }
+    }
+    if (p.bcps & 0x80) != 0 {
+        p.bcps = 0x80 | ((p.bcps + 1) & 0x3F)
+    }
+}
+
+pub fn ppu_read_ocpd(p: Ppu) -> u8 {
+    p.obj_cram[(p.ocps & 0x3F).to_u64()]
+}
+
+pub fn ppu_write_ocpd(mut p: Ppu, val: u8) {
+    let idx = (p.ocps & 0x3F).to_u64()
+    if p.obj_cram[idx] != val {
+        p.obj_cram[idx] = val
+        if p.cgb { refresh_cgb_obj_entry(mut p, idx >> 1) }
+    }
+    if (p.ocps & 0x80) != 0 {
+        p.ocps = 0x80 | ((p.ocps + 1) & 0x3F)
+    }
+}
+
+pub fn ppu_next_event_cycles(p: Ppu) -> u32 {
+    if (p.lcdc & 0x80) == 0 { return 456 }
+    if p.mode == 2 {
+        if p.dot < 80 { 80 - p.dot } else { 4 }
+    } else if p.mode == 3 {
+        if p.dot < 252 { 252 - p.dot } else { 4 }
+    } else {
+        if p.dot < 456 { 456 - p.dot } else { 4 }
+    }
+}
+
+priv fn tile_data_addr(lcdc: u8, tile_id: u8, tile_y: u64) -> u64 {
+    if (lcdc & 0x10) != 0 {
+        tile_id.to_u64() * 16 + tile_y * 2
+    } else {
+        // Signed 0x8800 addressing: 0..127 -> 0x1000..0x17FF, 128..255 -> 0x0800..0x0FFF
+        let idx = if tile_id < 128 { tile_id.to_u64() + 256 } else { tile_id.to_u64() }
+        idx * 16 + tile_y * 2
+    }
+}
+
+priv fn render_bg_row(mut p: Ppu, row_off: u64) {
+    if !p.cgb && (p.lcdc & 0x01) == 0 {
+        let col0 = p.bg_rgba[0]
+        for x in 0u64..PPU_W {
+            p.fb[row_off + x] = col0
+            p.bg_info[x] = 0
+        }
+        return
+    }
+    let map_base: u64 = if (p.lcdc & 0x08) != 0 { 0x1C00 } else { 0x1800 }
+    let map_y = (p.ly.to_u64() + p.scy.to_u64()) & 255
+    let tile_row = map_base + ((map_y >> 3) << 5)
+    let fine_y = map_y & 7
+    let scx = p.scx.to_u64()
+    let cgb = p.cgb
+    let lcdc = p.lcdc
+
+    let x: u64 = 0
+    while x < PPU_W {
+        let map_x = (x + scx) & 255
+        let sub_x = map_x & 7
+        let span = std.num.min(8 - sub_x, PPU_W - x)
+        let map_idx = tile_row + (map_x >> 3)
+        let tile_id = p.vram[map_idx]
+        let attr = if cgb { p.vram[8192 + map_idx] } else { 0u8 }
+        let pal_off = (attr.to_u64() & 7) << 2
+        let bank_off: u64 = if (attr & 0x08) != 0 { 8192 } else { 0 }
+        let prio_bit: u8 = if (attr & 0x80) != 0 { 4 } else { 0 }
+        let ty = if (attr & 0x40) != 0 { 7 - fine_y } else { fine_y }
+        let taddr = bank_off + tile_data_addr(lcdc, tile_id, ty)
+        let lo = p.vram[taddr]
+        let hi = p.vram[taddr + 1]
+        if lo == 0 && hi == 0 {
+            let col0 = p.bg_rgba[pal_off]
+            for k in 0..span {
+                p.fb[row_off + x + k] = col0
+                p.bg_info[x + k] = prio_bit
+            }
+        } else {
+            // rev_bits turns MSB-first into LSB-first so we can shift right by 1 per pixel.
+            if (attr & 0x20) == 0 {
+                lo = p.rev_bits[lo.to_u64()]
+                hi = p.rev_bits[hi.to_u64()]
+            }
+            let s_lo = lo >> sub_x.to_u8()
+            let s_hi = hi >> sub_x.to_u8()
+            for k in 0..span {
+                let ci = ((s_hi & 1) << 1) | (s_lo & 1)
+                p.fb[row_off + x + k] = p.bg_rgba[pal_off + ci.to_u64()]
+                p.bg_info[x + k] = prio_bit | ci
+                s_lo = s_lo >> 1
+                s_hi = s_hi >> 1
+            }
+        }
+        x += span
+    }
+}
+
+priv fn render_window_row(mut p: Ppu, row_off: u64) {
+    if (p.lcdc & 0x20) == 0 { return }
+    if !p.cgb && (p.lcdc & 0x01) == 0 { return }
+    if p.ly < p.wy || p.wx > 166 { return }
+
+    let map_base: u64 = if (p.lcdc & 0x40) != 0 { 0x1C00 } else { 0x1800 }
+    let wy = p.win_line.to_u64()
+    let tile_row = map_base + ((wy >> 3) << 5)
+    let fine_y = wy & 7
+    let cgb = p.cgb
+    let lcdc = p.lcdc
+
+    let x: u64 = if p.wx >= 7 { (p.wx - 7).to_u64() } else { 0 }
+    let wx_pos: u64 = if p.wx < 7 { (7 - p.wx).to_u64() } else { 0 }
+    while x < PPU_W {
+        let sub_x = wx_pos & 7
+        let span = std.num.min(8 - sub_x, PPU_W - x)
+        let map_idx = tile_row + (wx_pos >> 3)
+        let tile_id = p.vram[map_idx]
+        let attr = if cgb { p.vram[8192 + map_idx] } else { 0u8 }
+        let pal_off = (attr.to_u64() & 7) << 2
+        let bank_off: u64 = if (attr & 0x08) != 0 { 8192 } else { 0 }
+        let prio_bit: u8 = if (attr & 0x80) != 0 { 4 } else { 0 }
+        let ty = if (attr & 0x40) != 0 { 7 - fine_y } else { fine_y }
+        let taddr = bank_off + tile_data_addr(lcdc, tile_id, ty)
+        let lo = p.vram[taddr]
+        let hi = p.vram[taddr + 1]
+        if lo == 0 && hi == 0 {
+            let col0 = p.bg_rgba[pal_off]
+            for k in 0..span {
+                p.fb[row_off + x + k] = col0
+                p.bg_info[x + k] = prio_bit
+            }
+        } else {
+            if (attr & 0x20) == 0 {
+                lo = p.rev_bits[lo.to_u64()]
+                hi = p.rev_bits[hi.to_u64()]
+            }
+            let s_lo = lo >> sub_x.to_u8()
+            let s_hi = hi >> sub_x.to_u8()
+            for k in 0..span {
+                let ci = ((s_hi & 1) << 1) | (s_lo & 1)
+                p.fb[row_off + x + k] = p.bg_rgba[pal_off + ci.to_u64()]
+                p.bg_info[x + k] = prio_bit | ci
+                s_lo = s_lo >> 1
+                s_hi = s_hi >> 1
+            }
+        }
+        x += span
+        wx_pos += span
+    }
+    p.win_line = if p.win_line == 255 { 0 } else { p.win_line + 1 }
+}
+
+priv fn render_obj_row(mut p: Ppu, row_off: u64) {
+    if (p.lcdc & 0x02) == 0 { return }
+    let spr_h: i32 = if (p.lcdc & 0x04) != 0 { 16 } else { 8 }
+    let ly_i = p.ly.to_i32()
+    let count: u64 = 0
+
+    for i in 0u64..40 {
+        let base = i * 4
+        let sy = p.oam[base].to_i32() - 16
+        let diff = ly_i - sy
+        if diff >= 0 && diff < spr_h {
+            p.spr_idx[count] = i.to_u8()
+            p.spr_x[count] = p.oam[base + 1].to_i32() - 8
+            count += 1
+            if count == 10 { break }
+        }
+    }
+    if count == 0 { return }
+
+    // DMG (and CGB with OPRI.0 set) prioritizes lower X first, then lower OAM index.
+    if !p.cgb || (p.opri & 1) != 0 {
+        for i in 1..count {
+            let ki = p.spr_idx[i]
+            let kx = p.spr_x[i]
+            let j = i
+            while j > 0 && p.spr_x[j - 1] > kx {
+                p.spr_idx[j] = p.spr_idx[j - 1]
+                p.spr_x[j] = p.spr_x[j - 1]
+                j -= 1
+            }
+            p.spr_idx[j] = ki
+            p.spr_x[j] = kx
+        }
+    }
+
+    // Generation-stamped line buffer avoids clearing 160 bytes every scanline.
+    let gen: u8 = if p.obj_gen == 255 {
+        for x in 0u64..PPU_W { p.obj_mark[x] = 0 }
+        1
+    } else {
+        p.obj_gen + 1
+    }
+    p.obj_gen = gen
+
+    let cgb = p.cgb
+    let master_bg_prio = !cgb || (p.lcdc & 0x01) != 0
+    for s in 0..count {
+        let base = p.spr_idx[s].to_u64() * 4
+        let sy = p.oam[base].to_i32() - 16
+        let sx_base = p.spr_x[s]
+        let tile = p.oam[base + 2]
+        let attr = p.oam[base + 3]
+
+        let ty = ly_i - sy
+        if (attr & 0x40) != 0 { ty = spr_h - 1 - ty }
+        if spr_h == 16 { tile = tile & 0xFE }
+        let bank_off: u64 = if cgb && (attr & 0x08) != 0 { 8192 } else { 0 }
+        let taddr = bank_off + tile.to_u64() * 16 + ty.to_u64() * 2
+        let lo = p.vram[taddr]
+        let hi = p.vram[taddr + 1]
+        if lo == 0 && hi == 0 { continue }
+
+        if (attr & 0x20) == 0 {
+            lo = p.rev_bits[lo.to_u64()]
+            hi = p.rev_bits[hi.to_u64()]
+        }
+        let pal_off: u64 = if cgb { (attr.to_u64() & 7) << 2 } else if (attr & 0x10) != 0 { 4 } else { 0 }
+        let behind = (attr & 0x80) != 0
+
+        let start_px: i32 = if sx_base < 0 { -sx_base } else { 0 }
+        let end_px: i32 = if sx_base + 8 > 160 { 160 - sx_base } else { 8 }
+        if start_px >= end_px { continue }
+
+        let s_lo = lo >> start_px.to_u8()
+        let s_hi = hi >> start_px.to_u8()
+        for px in start_px..end_px {
+            let ci = ((s_hi & 1) << 1) | (s_lo & 1)
+            if ci != 0 {
+                let sx = (sx_base + px).to_u64()
+                if p.obj_mark[sx] != gen {
+                    p.obj_mark[sx] = gen
+                    let bg_wins = if master_bg_prio {
+                        let bi = p.bg_info[sx]
+                        (bi & 3) != 0 && (behind || (bi & 4) != 0)
+                    } else {
+                        false
+                    }
+                    if !bg_wins {
+                        p.fb[row_off + sx] = p.obj_rgba[pal_off + ci.to_u64()]
+                    }
+                }
+            }
+            s_lo = s_lo >> 1
+            s_hi = s_hi >> 1
+        }
+    }
+}
+
+pub fn ppu_render_line(mut p: Ppu) {
+    let row_off = p.ly.to_u64() * PPU_W
+    render_bg_row(mut p, row_off)
+    render_window_row(mut p, row_off)
+    render_obj_row(mut p, row_off)
+}
+
+/// Steps the PPU by `cycles` base T-cycles (4.194 MHz).
+/// Returns IRQ bits: bit 0 = VBlank, bit 1 = STAT.
+pub fn ppu_step(mut p: Ppu, cycles: u32) -> u8 {
+    if (p.lcdc & 0x80) == 0 { return 0 }
+    // Event-horizon fast path: skip mode switch logic for interior dots.
+    let next_dot: u32 = if p.mode == 2 { 80 } else if p.mode == 3 { 252 } else { 456 }
+    if p.dot + cycles < next_dot {
+        p.dot += cycles
+        return 0
+    }
+
+    let irq: u8 = 0
+    let rem = cycles
+    while rem > 0 {
+        let target: u32 = if p.mode == 2 { 80 } else if p.mode == 3 { 252 } else { 456 }
+        let need = target - p.dot
+        if rem < need {
+            p.dot += rem
+            break
+        }
+        p.dot += need
+        rem -= need
+        if p.mode == 2 {
+            p.mode = 3
+            irq |= ppu_update_stat_irq(mut p)
+        } else if p.mode == 3 {
+            ppu_render_line(mut p)
+            p.mode = 0
+            p.hblank_hdma = true
+            irq |= ppu_update_stat_irq(mut p)
+        } else {
+            p.dot = 0
+            p.ly += 1
+            if p.ly == 144 {
+                p.mode = 1
+                p.win_line = 0
+                p.frame_done = true
+                irq |= 1
+                irq |= ppu_update_stat_irq(mut p)
+            } else if p.ly >= 154 {
+                p.ly = 0
+                p.mode = 2
+                irq |= ppu_update_stat_irq(mut p)
+            } else if p.ly < 144 {
+                p.mode = 2
+                irq |= ppu_update_stat_irq(mut p)
+            } else {
+                // Inside VBlank (lines 145..153): check LYC coincidence edge.
+                irq |= ppu_update_stat_irq(mut p)
+            }
+        }
+    }
+    irq
+}
+
+pub fn ppu_frame_copy(p: Ppu, mut out: [u32]) {
+    for i in 0u64..PPU_PIXELS { out[i] = p.fb[i] }
+}

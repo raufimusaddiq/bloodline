@@ -6,13 +6,18 @@ namespace menu
 priv const ADDRESS: str = "games.musaddiqr.com"
 
 /// A console's own picture shape.
-priv fn shape_of(kind: u32) -> f32 { if kind == 2 { 1.5 } else { 4.0 / 3.0 } }
+priv fn shape_of(kind: u32) -> f32 {
+    if kind == 2 { 1.5 }
+    else if kind == 7 { 160.0 / 144.0 }
+    else { 4.0 / 3.0 }
+}
 
 priv fn name_of(kind: u32) -> str {
     match kind {
         2 => "GBA"
         5 => "NES"
         6 => "SNES"
+        7 => "GBC"
         _ => "PSX"
     }
 }
@@ -22,6 +27,7 @@ priv fn station_of(kind: u32) -> u32 {
         2 => 2
         5 => 3
         6 => 4
+        7 => 5
         _ => 1
     }
 }
@@ -112,7 +118,7 @@ pub fn card(f: Font, w: i32, h: i32, kind: u32, shot: [u32], sw: i32, sh: i32) -
             let row = part(h, 0.797)
             let top = frame.y + frame.h + part(h, 0.012)
             let st = stand(Box { x: 0, y: top, w, h: row - part(h, 0.024) - top }, st_kind)
-            hall(mut c, st, Station {}, Station {}, Station {}, scale)
+            hall(mut c, st, Station {}, Station {}, Station {}, Station {}, scale)
             framed(mut c, frame, rim, shot, sw, sh, scale)
             altar(mut c, st, scale, true, 0)
             streams(mut c, st, 1.0, 0.0, false)
@@ -130,7 +136,7 @@ pub fn card(f: Font, w: i32, h: i32, kind: u32, shot: [u32], sw: i32, sh: i32) -
             let left = frame.x + frame.w + part(w, 0.012)
             let side = Box { x: left, y: 0, w: w - left - part(w, 0.02), h: frame.y + frame.h + part(h, 0.03) }
             let st = stand(side, st_kind)
-            hall(mut c, st, Station {}, Station {}, Station {}, scale)
+            hall(mut c, st, Station {}, Station {}, Station {}, Station {}, scale)
             framed(mut c, frame, rim, shot, sw, sh, scale)
             altar(mut c, st, scale, true, 0)
             streams(mut c, st, 1.0, 0.0, false)
@@ -143,34 +149,41 @@ pub fn card(f: Font, w: i32, h: i32, kind: u32, shot: [u32], sw: i32, sh: i32) -
     }
     if tall {
         let px = w.to_f32() * 0.086
-        let y = part(h, 0.145)
-        let under = y + (px * 1.7).to_i32()
-        let addr_y = part(h, 0.78)
-        let sign_px = w.to_f32() * 0.042
-        let half = part(w, 0.46)
-        let cell_h = (addr_y - part(h, 0.055) - under) / 2
+        let y = part(h, 0.13)
+        let under = y + (px * 1.65).to_i32()
+        let addr_y = part(h, 0.80)
+        let sign_px = w.to_f32() * 0.038
+        let half = part(w, 0.44)
+        let cell_h = (addr_y - part(h, 0.045) - under) / 3
         let row1_sign = under + cell_h - (sign_px * 0.7).to_i32()
         let row2_sign = under + cell_h * 2 - (sign_px * 0.7).to_i32()
+        let row3_sign = under + cell_h * 3 - (sign_px * 0.7).to_i32()
         let floor1 = row1_sign - sign_px.to_i32()
         let floor2 = row2_sign - sign_px.to_i32()
-        let row2_top = row1_sign + (sign_px * 0.8).to_i32()
+        let floor3 = row3_sign - sign_px.to_i32()
+        let row2_top = row1_sign + (sign_px * 0.75).to_i32()
+        let row3_top = row2_sign + (sign_px * 0.75).to_i32()
         let a = stand(Box { x: mid - half, y: under, w: half, h: std.num.max(floor1 - under, 1) }, 1)
         let b = stand(Box { x: mid, y: under, w: half, h: std.num.max(floor1 - under, 1) }, 2)
         let c_st = stand(Box { x: mid - half, y: row2_top, w: half, h: std.num.max(floor2 - row2_top, 1) }, 3)
         let d_st = stand(Box { x: mid, y: row2_top, w: half, h: std.num.max(floor2 - row2_top, 1) }, 4)
-        hall(mut c, a, b, c_st, d_st, scale)
+        let e_st = stand(Box { x: mid - half / 2, y: row3_top, w: half, h: std.num.max(floor3 - row3_top, 1) }, 5)
+        hall(mut c, a, b, c_st, d_st, e_st, scale)
         altar(mut c, a, scale, true, 0)
         altar(mut c, b, scale, true, 0)
         altar(mut c, c_st, scale, true, 0)
         altar(mut c, d_st, scale, true, 0)
+        altar(mut c, e_st, scale, true, 0)
         streams(mut c, a, 1.0, 0.0, false)
         streams(mut c, b, 1.0, 0.0, false)
         streams(mut c, c_st, 1.0, 0.0, false)
         streams(mut c, d_st, 1.0, 0.0, false)
+        streams(mut c, e_st, 1.0, 0.0, false)
         plaque(mut c, f, 1, a.cx, row1_sign, sign_px, scale, false)
         plaque(mut c, f, 2, b.cx, row1_sign, sign_px, scale, false)
         plaque(mut c, f, 5, c_st.cx, row2_sign, sign_px, scale, false)
         plaque(mut c, f, 6, d_st.cx, row2_sign, sign_px, scale, false)
+        plaque(mut c, f, 7, e_st.cx, row3_sign, sign_px, scale, false)
         words(mut c, f, "Bloodline", mid, y, w.to_f32() * 0.135)
         words(mut c, f, "Retro games in the browser", mid, y + (px * 1.1).to_i32(), w.to_f32() * 0.049)
         address(mut c, f, mid, addr_y, w.to_f32() * 0.042, scale)
@@ -179,28 +192,32 @@ pub fn card(f: Font, w: i32, h: i32, kind: u32, shot: [u32], sw: i32, sh: i32) -
         let y = (px * 1.55).to_i32()
         let under = y + (px * 0.7).to_i32()
         let row_sign = part(h, 0.785)
-        let sign_px = w.to_f32() * 0.025
-        let q = part(w, 0.23)
-        let x0 = mid - q * 2
+        let sign_px = w.to_f32() * 0.023
+        let q = part(w, 0.188)
+        let x0 = mid - (q * 5) / 2
         let floor = row_sign - part(h, 0.055)
         let box_h = std.num.max(floor - under, 1)
         let a = stand(Box { x: x0, y: under, w: q, h: box_h }, 1)
         let b = stand(Box { x: x0 + q, y: under, w: q, h: box_h }, 2)
         let c_st = stand(Box { x: x0 + q * 2, y: under, w: q, h: box_h }, 3)
         let d_st = stand(Box { x: x0 + q * 3, y: under, w: q, h: box_h }, 4)
-        hall(mut c, a, b, c_st, d_st, scale)
+        let e_st = stand(Box { x: x0 + q * 4, y: under, w: q, h: box_h }, 5)
+        hall(mut c, a, b, c_st, d_st, e_st, scale)
         altar(mut c, a, scale, true, 0)
         altar(mut c, b, scale, true, 0)
         altar(mut c, c_st, scale, true, 0)
         altar(mut c, d_st, scale, true, 0)
+        altar(mut c, e_st, scale, true, 0)
         streams(mut c, a, 1.0, 0.0, false)
         streams(mut c, b, 1.0, 0.0, false)
         streams(mut c, c_st, 1.0, 0.0, false)
         streams(mut c, d_st, 1.0, 0.0, false)
+        streams(mut c, e_st, 1.0, 0.0, false)
         plaque(mut c, f, 1, a.cx, row_sign, sign_px, scale, false)
         plaque(mut c, f, 2, b.cx, row_sign, sign_px, scale, false)
         plaque(mut c, f, 5, c_st.cx, row_sign, sign_px, scale, false)
         plaque(mut c, f, 6, d_st.cx, row_sign, sign_px, scale, false)
+        plaque(mut c, f, 7, e_st.cx, row_sign, sign_px, scale, false)
         words(mut c, f, "Bloodline", mid, y, px * 1.25)
         address(mut c, f, mid, part(h, 0.90), w.to_f32() * 0.0215, scale)
     }

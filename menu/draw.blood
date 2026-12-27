@@ -42,8 +42,10 @@ priv fn engrave_altar(mut c: Canvas, pen: Pen, st: Station, scale: f32, lit: boo
         draw_handheld(mut c, pen, st, scale, lit)
     } else if st.kind == 3 {
         draw_nes(mut c, pen, st, scale, lit)
-    } else {
+    } else if st.kind == 4 {
         draw_snes(mut c, pen, st, scale, lit)
+    } else {
+        draw_gbc(mut c, pen, st, scale, lit)
     }
 }
 
@@ -53,7 +55,8 @@ priv fn formats(kind: u32) -> str {
         1 => ".cue .bin .chd"
         2 => ".gba .agb"
         3 => ".nes"
-        _ => ".sfc .smc"
+        4 => ".sfc .smc"
+        _ => ".gbc .gb"
     }
 }
 
@@ -69,7 +72,7 @@ priv fn picker(mut s: State) {
     title(mut s, "Bloodline")
     if p.sub_y > 0 {
         let px = std.f32.clamp(p.title_px * 0.42, 16.0, 22.0) * k
-        let mid = (p.a.cx + p.d.cx).to_f32() * 0.5
+        let mid = p.home_mid.to_f32()
         caption(mut s, "Choose a console", mid, p.sub_y, px)
     }
     for i in 0..p.n {
@@ -195,6 +198,7 @@ pub fn compose(mut s: State) {
     draw_station(mut s, p.b)
     draw_station(mut s, p.c)
     draw_station(mut s, p.d)
+    draw_station(mut s, p.e)
     if s.at == HOME {
         picker(mut s)
     } else if s.at == MESSAGE {
@@ -337,6 +341,7 @@ priv fn flow_of(s: State, kind: u32) -> f32 {
         2 => s.flow2
         3 => s.flow3
         4 => s.flow4
+        5 => s.flow5
         _ => s.flow1
     }
 }
@@ -365,6 +370,11 @@ priv fn moving(mut s: State) {
         let f = flow_of(s, p.d.kind)
         streams(mut s.screen, p.d, f, time, !calm)
         touched(mut s, stream_box(p.d))
+    }
+    if p.e.u > 0.0 {
+        let f = flow_of(s, p.e.kind)
+        streams(mut s.screen, p.e, f, time, !calm)
+        touched(mut s, stream_box(p.e))
     }
     if s.at == LOADING { loading_moving(mut s) }
 }
@@ -443,16 +453,19 @@ pub fn tick(mut s: State, ms: f32) {
     let t2: f32 = if c == 2 { 1.0 } else { 0.0 }
     let t3: f32 = if c == 3 { 1.0 } else { 0.0 }
     let t4: f32 = if c == 4 { 1.0 } else { 0.0 }
+    let t5: f32 = if c == 5 { 1.0 } else { 0.0 }
     if calm {
         s.flow1 = t1
         s.flow2 = t2
         s.flow3 = t3
         s.flow4 = t4
+        s.flow5 = t5
     } else {
         s.flow1 = toward(s.flow1, t1, dt / 1100.0, dt / 600.0)
         s.flow2 = toward(s.flow2, t2, dt / 1100.0, dt / 600.0)
         s.flow3 = toward(s.flow3, t3, dt / 1100.0, dt / 600.0)
         s.flow4 = toward(s.flow4, t4, dt / 1100.0, dt / 600.0)
+        s.flow5 = toward(s.flow5, t5, dt / 1100.0, dt / 600.0)
     }
     if s.at == LOADING {
         let step = if calm { 5 } else { step_at(s.since) }

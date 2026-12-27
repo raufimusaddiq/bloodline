@@ -23,6 +23,10 @@ const CONSOLES = {
     bits: { b: 0, y: 1, select: 2, start: 3, up: 4, down: 5, left: 6, right: 7, a: 8, x: 9, l: 10, r: 11 },
     keys: { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", KeyZ: "b", KeyX: "a", KeyA: "y", KeyS: "x", KeyQ: "l", KeyW: "r", Enter: "start", Backspace: "select", ShiftRight: "select" },
     pad: ["b", "a", "y", "x", "l", "r", "l", "r", "select", "start", null, null, "up", "down", "left", "right"] },
+  gbc: { name: "GBC", aspect: 160 / 144, ext: ["gbc", "gb", "zip", "7z"],
+    bits: { a: 0, b: 1, select: 2, start: 3, right: 4, left: 5, up: 6, down: 7 },
+    keys: { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", KeyX: "a", KeyZ: "b", Enter: "start", Backspace: "select", ShiftRight: "select" },
+    pad: ["b", "a", "b", "a", null, null, null, null, "select", "start", null, null, "up", "down", "left", "right"] },
 };
 // Keys that work the page, not the game. They are kept per console, next to its own keys.
 const PAGE_KEYS = { KeyP: "pause", KeyM: "mute", KeyF: "full" };
@@ -122,7 +126,7 @@ function sync() {
 }
 const menuActions = {
   psx: () => openConsole("psx"), gba: () => openConsole("gba"),
-  nes: () => openConsole("nes"), snes: () => openConsole("snes"),
+  nes: () => openConsole("nes"), snes: () => openConsole("snes"), gbc: () => openConsole("gbc"),
   back: () => { if (!saving) return goHome(); saving = false; sync(); },
   // The menu has no Play item: the tap on Open unlocks sound, and picking the file starts the game.
   open: () => { unlockAudio(); $("open").click(); },
@@ -143,7 +147,7 @@ async function exportAll() {
 function askImport(card) {
   const key = saveKeys()[card];
   if (!key) return say("Open a game first.");
-  if ((kind === "nes" || kind === "snes") && !session?.ready) return say("Start the game, then import its save from the pause menu.");
+  if ((kind === "nes" || kind === "snes" || kind === "gbc") && !session?.ready) return say("Start the game, then import its save from the pause menu.");
   importing = { card, key, turn }; $("savefile").value = ""; $("savefile").click();
 }
 // The drawn menu has one Import: on PSX, ask which card. The tap on the card opens the file picker.
@@ -351,6 +355,7 @@ async function choose(list) {
     found = kind === "gba" ? await checkGba(files)
       : kind === "nes" ? await checkNes(files)
       : kind === "snes" ? await checkSnes(files)
+      : kind === "gbc" ? await checkGbc(files)
       : await checkPsx(files);
   }
   catch (e) { why = e.message; }
@@ -458,6 +463,19 @@ async function checkSnes(files) {
   if (f.size > 16 * MIB + 512) throw new Error("A SNES game is at most 16 MB.");
   if (f.size < 32 * 1024) throw new Error(f.name + " is too small to be a game.");
   return { media: "snes", files: [f], label, note, saveKeys: [await contentKey("snes", f)] };
+}
+
+async function checkGbc(files) {
+  if (files.length !== 1) throw new Error("Pick one .gbc or .gb file.");
+  let f = files[0], label = f.name, note = "";
+  if (["zip", "7z"].includes(ext(f.name))) {
+    const r = await probe("gbc", files);
+    f = new File([r.data], r.name);
+    note = r.note;
+  } else if (!["gbc", "gb"].includes(ext(f.name))) throw new Error(f.name + " is not a .gbc or .gb file.");
+  if (f.size > 8 * MIB) throw new Error("A GBC game is at most 8 MB.");
+  if (f.size < 32 * 1024) throw new Error(f.name + " is too small to be a game.");
+  return { media: "gbc", files: [f], label, note, saveKeys: [await contentKey("gbc", f)] };
 }
 
 const psxKeys = ["ps1:card1", "ps1:card2"];
@@ -570,10 +588,10 @@ async function importSave(file) {
   if (key !== saveKeys()[card]) return;
   say("");
   const here = { game: { saveKeys: [key] }, locks: [] };
-  // Bound the read here. The cartridge core knows the exact size, including mixed NES 2.0 RAM.
-  const cartridge = kind === "nes" || kind === "snes";
+  // Bound the read here. The cartridge core knows the exact size, including mixed NES 2.0 RAM and MBC3 RTC trailers.
+  const cartridge = kind === "nes" || kind === "snes" || kind === "gbc";
   if (cartridge && !s?.ready) return say("Open a game first.");
-  const fits = cartridge ? file.size > 0 && file.size <= (kind === "nes" ? 32768 : 131072)
+  const fits = cartridge ? file.size > 0 && file.size <= (kind === "nes" ? 32768 : kind === "gbc" ? 131072 + 48 : 131072)
     : kind === "psx" ? file.size === 131072 : [512, 8192, 32768, 65536, 131072].includes(file.size);
   const wrong = kind === "psx" ? "A memory card file is exactly 128 KB." : file.name + " is not a " + CONSOLES[kind].name + " save.";
   // Some emulators put a header before the card: DexDrive .gme, VGS, PSP .vmp.
@@ -739,7 +757,7 @@ async function play() {
   showSticks();
   speeds.length = 0; $("fps").textContent = "";
   const screen = $("screen");
-  const size = { psx: [320, 240], gba: [240, 160], nes: [256, 240], snes: [256, 224] }[kind] || [320, 240];
+  const size = { psx: [320, 240], gba: [240, 160], nes: [256, 240], snes: [256, 224], gbc: [160, 144] }[kind] || [320, 240];
   screen.width = size[0]; screen.height = size[1];
   s.ctx = screen.getContext("2d", { alpha: false });
   show("play");
@@ -1283,7 +1301,7 @@ async function drawShare() {
   try {
     const g = cv.getContext("2d");
     const shot = s && s.ready ? takeShot(s) : null;
-    const cardKind = { psx: 1, gba: 2, nes: 5, snes: 6 }[kind] || 1;
+    const cardKind = { psx: 1, gba: 2, nes: 5, snes: 6, gbc: 7 }[kind] || 1;
     g.putImageData(ui.card(w, h, cardKind, shot), 0, 0);
     drawLogo(g, w, h);
     previewShare(cv);

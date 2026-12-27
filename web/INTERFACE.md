@@ -1,12 +1,12 @@
 # Core interface
 
-`psx.wasm`, `gba.wasm`, `nes.wasm` and `snes.wasm` export the same functions, apart from the few marked below and PSX's
+`psx.wasm`, `gba.wasm`, `nes.wasm`, `snes.wasm` and `gbc.wasm` export the same functions, apart from the few marked below and PSX's
 `core_debug_*`, which the page never calls: they are for measuring a core from outside. The host is
-`worker.js`. The cores are `psx/surface.blood`, `gba/surface.blood`, `nes/surface.blood` and `snes/surface.blood`.
+`worker.js`. The cores are `psx/surface.blood`, `gba/surface.blood`, `nes/surface.blood`, `snes/surface.blood` and `gbc/surface.blood`.
 
 ## Building a core
 
-- Package name and namespace: `psx`, `gba`, `nes` or `snes`, in the folder of that name.
+- Package name and namespace: `psx`, `gba`, `nes`, `snes` or `gbc`, in the folder of that name.
 - The exports live in `<package>/surface.blood`.
 - `package.blood` needs `ffi: Ffi { symbols: ["core_*"] }`.
 - Build, from inside the folder: `blood build psx --release --opt 3 --target wasm32-unknown-unknown --emit cdylib -o ../dist/psx.wasm`.
@@ -49,7 +49,7 @@ core_save_changed(handle: u64, card: u32) -> u32
 core_reset(handle: u64)
 core_last_error(handle: u64, mut out: [u8]) -> u32
 
-// GBA only
+// GBA and GBC only
 core_clock(handle: u64, secs: f64)
 
 // PSX only
@@ -250,7 +250,7 @@ The host takes after every video frame. Cap what waits at about one second.
 
 ## Frame rate
 
-`core_frame_rate` is about 59.82 or 59.93 (NTSC), 49.75 or 49.99 (PAL), 59.73 (GBA), 60.0988 (NES/SNES NTSC), or 50.0070 (NES/SNES PAL). It is read every tick.
+`core_frame_rate` is about 59.82 or 59.93 (NTSC), 49.75 or 49.99 (PAL), 59.73 (GBA/GBC), 60.0988 (NES/SNES NTSC), or 50.0070 (NES/SNES PAL). It is read every tick.
 
 ## Saves
 
@@ -259,7 +259,7 @@ length. `core_save_changed(card)` is a counter that moves whenever the game writ
 card with `core_load` may or may not move it. The host writes to IndexedDB only when it moves (at most four
 times a second for each card), on pause, and on leaving the page.
 
-NES and SNES use the console and a local SHA-256 digest of the unpacked cartridge for both storage
+NES, SNES and GBC use the console and a local SHA-256 digest of the unpacked cartridge for both storage
 and Web Locks. Skip the SNES copier header using the same rule as the core. Renaming a game or putting
 it in a different archive preserves the save. Filename-only keys from early builds are ambiguous and
 are never loaded automatically.
@@ -268,29 +268,29 @@ are never loaded automatically.
 
 `mask` has a 1 for each held button, in the console's own bit order.
 
-| Bit | PSX | GBA | NES | SNES |
-| --- | --- | --- | --- | --- |
-| 0 | Select | A | A | B |
-| 1 | L3 | B | B | Y |
-| 2 | R3 | Select | Select | Select |
-| 3 | Start | Start | Start | Start |
-| 4 | Up | Right | Up | Up |
-| 5 | Right | Left | Down | Down |
-| 6 | Down | Up | Left | Left |
-| 7 | Left | Down | Right | Right |
-| 8 | L2 | R | | A |
-| 9 | R2 | L | | X |
-| 10 | L1 | | | L |
-| 11 | R1 | | | R |
-| 12 | Triangle | | | |
-| 13 | Circle | | | |
-| 14 | Cross | | | |
-| 15 | Square | | | |
+| Bit | PSX | GBA | NES | SNES | GBC |
+| --- | --- | --- | --- | --- | --- |
+| 0 | Select | A | A | B | A |
+| 1 | L3 | B | B | Y | B |
+| 2 | R3 | Select | Select | Select | Select |
+| 3 | Start | Start | Start | Start | Start |
+| 4 | Up | Right | Up | Up | Right |
+| 5 | Right | Left | Down | Down | Left |
+| 6 | Down | Up | Left | Left | Up |
+| 7 | Left | Down | Right | Right | Down |
+| 8 | L2 | R | | A | |
+| 9 | R2 | L | | X | |
+| 10 | L1 | | | L | |
+| 11 | R1 | | | R | |
+| 12 | Triangle | | | | |
+| 13 | Circle | | | | |
+| 14 | Cross | | | | |
+| 15 | Square | | | | |
 
 `core_sticks` values are 0..255 with 128 at rest, x then y, right stick then left. Keys and
 touch buttons leave them at 128; the touch sticks move those of pad 0. The PSX pads are DualShocks, which start without their sticks: `core_analog` is 1 once the
 game has switched them on, or the player has with `core_analog_press`, which a game can lock. Until then, and
-always on GBA, NES and SNES, the host turns the left stick into arrow presses.
+always on GBA, NES, SNES and GBC, the host turns the left stick into arrow presses.
 
 `core_rumble` is what the game asks of the motors now: bits 0 to 7 are the big one's strength, bit 8 the
 small one.

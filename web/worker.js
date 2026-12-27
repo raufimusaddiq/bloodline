@@ -205,8 +205,13 @@ async function probe(m) {
   const found = u.open(m.console);
   if (m.console === "psx") return postMessage({ t: "probed", note: found.note });
   const item = found.files[0];
-  const limit = m.console === "gba" ? 32 * 1048576 : 16 * 1048576 + (m.console === "snes" ? 512 : 0);
-  const label = m.console === "gba" ? "A GBA game is at most 32 MB." : m.console === "nes" ? "A NES game is at most 16 MB." : "A SNES game is at most 16 MB.";
+  const limit = m.console === "gba" ? 32 * 1048576
+    : m.console === "gbc" ? 8 * 1048576
+    : 16 * 1048576 + (m.console === "snes" ? 512 : 0);
+  const label = m.console === "gba" ? "A GBA game is at most 32 MB."
+    : m.console === "gbc" ? "A GBC game is at most 8 MB."
+    : m.console === "nes" ? "A NES game is at most 16 MB."
+    : "A SNES game is at most 16 MB.";
   if (item.size > limit) throw new Error(label);
   const data = new Uint8Array(item.size);
   u.extract(0, (piece, at) => data.set(piece, at));
@@ -218,7 +223,7 @@ async function card(m) {
   postMessage({ t: "card", data: found && found.buffer });
 }
 
-// A GBA cartridge with a clock shows the visitor's own time. The PSX has none.
+// A GBA or GBC cartridge with a clock shows the visitor's own time. The PSX has none.
 function setClock() {
   const now = new Date();
   if (x.core_clock) x.core_clock(h, now / 1000 - now.getTimezoneOffset() * 60);
@@ -300,7 +305,7 @@ async function boot(m) {
 
   const notes = [];
   if (m.bios && !load(3, new Uint8Array(m.bios))) notes.push(lastError());
-  disc = m.media !== "gba" && m.media !== "nes" && m.media !== "snes";
+  disc = m.media !== "gba" && m.media !== "nes" && m.media !== "snes" && m.media !== "gbc";
   if (disc) notes.push(await insert(m, false));
   else if (!load(1, readAll(m.files[0]))) throw new Error(lastError());
   m.saves.forEach((data, card) => {
