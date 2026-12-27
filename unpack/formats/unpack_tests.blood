@@ -390,4 +390,3 @@ test "NES and SNES archives extract the matching game" {
     assert why(["demo.nes"], [image(16)], CONSOLE_NES) == "demo.nes is not a .nes file."
     assert why(["demo.sfc"], [image(16)], CONSOLE_SNES) == "demo.sfc is not a SNES file."
 }
-

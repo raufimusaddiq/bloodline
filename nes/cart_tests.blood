@@ -25,11 +25,12 @@ test "header validation refuses bad, truncated, and unsupported mappers" {
     // Truncated ROM
     let short = make_ines(1, 0, 0, 0)
     assert cart_load(mut c, short.view_of()[0..100]) is .Err(_)
-    // DiskDude dirty bytes in 12..15 should mask flags7 to 0 (mapper 0, not 0x40)
-    let dirty = make_ines(1, 0, 0, 0x40)
-    dirty[12] = 'D'
+    // Old dumper text must not affect mapper, RAM size or region.
+    let dirty = make_ines(1, 0, 2, 0)
+    let tag: [u8] = "DiskDude!"
+    for i in 0..tag.len() { dirty[7 + i] = tag[i] }
     assert cart_load(mut c, dirty) is .Ok(_)
-    assert c.mapper == 0
+    assert c.mapper == 0 && c.save_len == 8192 && !c.pal
 }
 
 test "mapper 0 NROM mirrors 16KB PRG and supports CHR-RAM" {
@@ -191,4 +192,56 @@ test "battery PRG-RAM persists and bumps dirty counter" {
     buf[0x20] = 0x99
     assert cart_load_save(mut c, buf)
     assert cart_cpu_read(c, 0x6020) == 0x99
+}
+
+test "NES 2.0 MMC1 saves include only nonvolatile banks and reopen on a fresh cartridge" {
+    for layout in [0x76u8, 0x87u8] {
+        let rom = make_ines(2, 0, 0x12, 0x08)
+        rom[10] = layout
+        let size: u64 = if layout == 0x76 { 8192 } else { 16384 }
+        let bank = (size / 8192).to_u8()
+        let c = Cart.new()
+        assert cart_load(mut c, rom) is .Ok(_)
+        assert c.save_len == size && c.prg_ram.len() == size + size / 2
+        m1_shift_write(mut c, 0xA000, (bank - 1) << 2)
+        cart_cpu_write(mut c, 0x7FFF, 0xA5)
+        m1_shift_write(mut c, 0xA000, bank << 2)
+        cart_cpu_write(mut c, 0x7000, 0x77)
+        assert cart_cpu_read(c, 0x7000) == 0x77
+        assert c.changed == 1
+
+        let save = Vec.zeroed_u8(size)
+        assert cart_save_read(c, mut save) == size
+        assert save[size - 1] == 0xA5
+        assert cart_load(mut c, rom) is .Ok(_)
+        assert cart_load_save(mut c, save)
+        m1_shift_write(mut c, 0xA000, (bank - 1) << 2)
+        assert cart_cpu_read(c, 0x7FFF) == 0xA5
+
+        // Early exports included the volatile tail. Import only the persistent prefix.
+        let legacy = Vec.filled(c.prg_ram.len(), 0x3Cu8)
+        assert cart_load_save(mut c, legacy)
+        assert cart_cpu_read(c, 0x7FFF) == 0x3C
+        m1_shift_write(mut c, 0xA000, bank << 2)
+        assert cart_cpu_read(c, 0x6000) == 0
+        assert c.save_len == size
+    }
+}
+
+test "save imports cannot resize PRG RAM or turn volatile RAM into a battery" {
+    let c = Cart.new()
+    let rom = make_ines(1, 0, 0x02, 0x08)
+    rom[10] = 0x60
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert cart_load_save(mut c, Vec.filled(4096, 0x42u8))
+    assert !cart_load_save(mut c, Vec.zeroed_u8(2048))
+    assert !cart_load_save(mut c, Vec.zeroed_u8(8192))
+    assert c.prg_ram.len() == 4096 && c.save_len == 4096
+    assert cart_cpu_read(c, 0x6000) == 0x42
+
+    assert cart_load(mut c, make_ines(1, 0, 0, 0)) is .Ok(_)
+    assert !cart_load_save(mut c, Vec.zeroed_u8(8192))
+    assert c.save_len == 0
+    rom[10] = 0x97
+    assert cart_load(mut c, rom) is .Err(_)
 }

@@ -18,7 +18,6 @@ pub struct Cart {
     pub mapper: u32
     pub mirroring: u32
     pub pal: bool
-    pub has_battery: bool
     pub save_len: u64
     pub changed: u64
     pub prg_banks_16k: u32
@@ -66,7 +65,6 @@ pub fn Cart.new() -> Cart {
         mapper: 0
         mirroring: CART_MIRROR_H
         pal: false
-        has_battery: false
         save_len: 0
         changed: 0
         prg_banks_16k: 0
@@ -155,11 +153,9 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
     let flags6 = data[6]
     let raw_flags7 = data[7]
     let is_nes2 = (raw_flags7 & 0x0C) == 0x08
-    let flags7 = raw_flags7
-    if !is_nes2 && (data[12] != 0 || data[13] != 0 || data[14] != 0 || data[15] != 0) {
-        // Guard against legacy "DiskDude!" strings in bytes 7..15.
-        flags7 = 0
-    }
+    // Some old dumpers wrote "DiskDude!" over bytes 7–15, including the RAM count.
+    let dirty = !is_nes2 && (data[12] != 0 || data[13] != 0 || data[14] != 0 || data[15] != 0)
+    let flags7 = if dirty { 0u8 } else { raw_flags7 }
     let mapper = ((flags6 >> 4).to_u32()) | (flags7 & 0xF0).to_u32()
     if is_nes2 {
         mapper |= (data[8] & 0x0F).to_u32() << 8
@@ -215,20 +211,21 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
     let pal = if is_nes2 {
         (data[12] & 0x03) == 1
     } else {
-        (data[9] & 0x01) != 0 || (data[10] & 0x03) == 2
+        !dirty && ((data[9] & 0x01) != 0 || (data[10] & 0x03) == 2)
     }
-    let ram_size: u64 = if is_nes2 {
-        let vol = cart_parse_ram_size(data[10])
-        let nv = cart_parse_ram_size(data[10] >> 4)
-        let total = std.num.max(vol + nv, if has_battery { 8192u64 } else { 8192u64 })
-        std.num.clamp(total, 8192u64, 32768u64)
-    } else if data[8] > 0 {
-        std.num.clamp(data[8].to_u64() * 8192, 8192u64, 32768u64)
+    // Bank zero starts in battery-backed memory. Only that prefix belongs in a save.
+    let (ram_size, save_len) = if is_nes2 {
+        let volatile = cart_parse_ram_size(data[10])
+        let persistent = cart_parse_ram_size(data[10] >> 4)
+        (persistent + volatile, persistent)
     } else {
-        8192
+        let units: u64 = if dirty || data[8] == 0 { 1 } else { data[8].to_u64() }
+        let size = units * 8192
+        (size, if has_battery { size } else { 0u64 })
     }
-    // Keep existing save contents only when cart_load_save is called afterward.
-    let save_len: u64 = if has_battery { ram_size } else { 0 }
+    if ram_size > 32768 {
+        return .Err("This NES game needs more than 32 KB of program RAM.")
+    }
     c.prg = move prg
     c.chr = move chr
     c.prg_ram = Vec.zeroed_u8(ram_size)
@@ -236,7 +233,6 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
     c.mapper = mapper
     c.mirroring = mirroring
     c.pal = pal
-    c.has_battery = has_battery
     c.save_len = save_len
     c.changed = 0
     c.prg_banks_16k = std.num.max((prg_size / 16384).to_u32(), 1)
@@ -249,16 +245,11 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
 }
 
 pub fn cart_load_save(mut c: Cart, data: [u8]) -> bool {
-    let n = data.len()
-    if n != 8192 && n != 16384 && n != 32768 {
-        return false
-    }
-    if c.prg_ram.len() < n {
-        c.prg_ram = Vec.zeroed_u8(n)
-    }
+    let n = c.save_len
+    // Mixed NES 2.0 dumps from earlier builds include volatile bytes after the save.
+    let legacy = c.prg_ram.len() > n && data.len() == std.num.max(c.prg_ram.len(), 8192u64)
+    if n == 0 || (data.len() != n && !legacy) { return false }
     for i in 0..n { c.prg_ram[i] = data[i] }
-    if c.save_len < n { c.save_len = n }
-    c.has_battery = true
     true
 }
 
@@ -272,12 +263,15 @@ pub fn cart_save_read(c: Cart, mut out: [u8]) -> u64 {
 @overflow(wrap)
 priv fn cart_prg_ram_offset(c: Cart, addr: u16) -> u64 {
     let base = (addr - 0x6000).to_u64()
-    if c.mapper == 1 && c.prg_ram.len() > 8192 {
-        let bank = ((c.m1_chr0 >> 2) & 0x03).to_u64()
-        let off = bank * 8192 + base
-        off % c.prg_ram.len()
+    let size = c.prg_ram.len()
+    if c.mapper == 1 && size > 8192 {
+        let banks = (size + 8191) / 8192
+        let bank = ((c.m1_chr0 >> 2) & 0x03).to_u64() % banks
+        let start = bank * 8192
+        // Mirror a short final bank within itself so it cannot wrap into the save.
+        start + base % std.num.min(8192u64, size - start)
     } else {
-        base % c.prg_ram.len()
+        base % size
     }
 }
 
@@ -436,7 +430,7 @@ pub fn cart_cpu_write(mut c: Cart, addr: u16, val: u8) {
         let off = cart_prg_ram_offset(c, addr)
         if c.prg_ram[off] != val {
             c.prg_ram[off] = val
-            if c.has_battery { c.changed += 1 }
+            if off < c.save_len { c.changed += 1 }
         }
         return
     }

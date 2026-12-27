@@ -46,7 +46,7 @@ priv fn core_load_rom(mut c: Core, data: [u8]) -> bool {
 
 priv fn core_load_save(mut c: Core, data: [u8]) -> bool {
     if !cart_load_save(mut c.m.cart, data) {
-        return core_refuse(mut c, "This file is not a SNES save.")
+        return core_refuse(mut c, "The save size does not match this SNES cartridge.")
     }
     true
 }

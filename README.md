@@ -38,8 +38,10 @@ Every console gets its own altar. What each accepts so far:
 | **All** | `.zip` `.7z` |
 | **PSX memory cards** | Any plain 128 KB card (`.mcr` `.mcd` `.mc` `.srm`), `.gme` `.vgs` `.mem` `.vmp` |
 | **GBA saves** | `.sav` of 512 bytes, or 8, 32, 64 or 128 KB |
-| **NES saves** | `.sav` of 8, 16 or 32 KB |
-| **SNES saves** | `.srm` of 2, 4, 8, 16, 32, 64 or 128 KB |
+| **NES saves** | `.sav` matching the cartridge's battery-backed memory, up to 32 KB |
+| **SNES saves** | `.srm` matching the cartridge's SRAM, 2 to 128 KB |
+
+NES and SNES saves follow the cartridge when you rename it or switch between a raw file and an archive.
 
 For PSX, `.chd` (version 5) is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
 is unpacked into the browser's own storage. Many games start while the rest of the disc unpacks.

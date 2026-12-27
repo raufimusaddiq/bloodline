@@ -40,6 +40,19 @@ test "SMC copier header is stripped and LoROM/PAL/SRAM detected" {
     assert s[0x10] == 0x42
 }
 
+test "an incompatible save cannot change a cartridge's SRAM size or contents" {
+    let rom = Vec.zeroed_u8(32768)
+    write_header(mut rom, 0x7FC0, "TEST LOROM", 0x20, 0x05, 0x03, 0x02, 0x8000)
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert cart_load_save(mut c, Vec.filled(8192, 0xDDu8))
+    assert !cart_load_save(mut c, Vec.zeroed_u8(2048))
+    assert !cart_load_save(mut c, Vec.zeroed_u8(16384))
+    assert c.save_len == 8192
+    assert cart_read(c, 0x70, 0) == 0xDD
+    assert cart_read(c, 0x70, 4096) == 0xDD
+}
+
 test "HiROM header scoring and SRAM mapping" {
     let rom = Vec.filled(65536, 0u8)
     write_header(mut rom, 0xFFC0, "TEST HIROM", 0x21, 0x06, 0x03, 0x01, 0x8000)

@@ -549,7 +549,8 @@ const handle = {
       posted[m.card] = x.core_save_changed(h, m.card) >>> 0;
       handle.reset();
     }
-    postMessage({ t: "imported", ok, msg: ok ? "" : lastError() });
+    // Older NES exports may include volatile RAM after the persistent bytes.
+    postMessage({ t: "imported", ok, size: ok ? x.core_save_size(h, m.card) >>> 0 : 0, msg: ok ? "" : lastError() });
   },
 };
 

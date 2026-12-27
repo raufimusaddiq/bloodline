@@ -76,7 +76,7 @@ let turn = 0;              // counts file choices, so a slow one that was overta
 let kind = "psx";          // console on screen
 let picked = null;         // { media, files, cue, saveKeys, label, note }
 let session = null;        // the running game
-let importing = 0;         // card waiting for a file
+let importing = null;      // save slot waiting for a file
 
 /* ---------- messages ---------- */
 function say(text, where) {
@@ -141,8 +141,10 @@ async function exportAll() {
   if (!any) say(saveKeys().length ? "There is nothing saved yet." : "Open a game first.");
 }
 function askImport(card) {
-  if (!saveKeys()[card]) return say("Open a game first.");
-  importing = card; $("savefile").value = ""; $("savefile").click();
+  const key = saveKeys()[card];
+  if (!key) return say("Open a game first.");
+  if ((kind === "nes" || kind === "snes") && !session?.ready) return say("Start the game, then import its save from the pause menu.");
+  importing = { card, key, turn }; $("savefile").value = ""; $("savefile").click();
 }
 // The drawn menu has one Import: on PSX, ask which card. The tap on the card opens the file picker.
 function menuImport() {
@@ -432,7 +434,17 @@ async function checkNes(files) {
   if (f.size < 16) throw new Error(f.name + " is too small to be a game.");
   const head = new Uint8Array(await f.slice(0, 16).arrayBuffer());
   if (head[0] !== 0x4E || head[1] !== 0x45 || head[2] !== 0x53 || head[3] !== 0x1A) throw new Error(f.name + " is not a NES game.");
-  return { media: "nes", files: [f], label, note, saveKeys: ["nes:" + stem(f.name)] };
+  return { media: "nes", files: [f], label, note, saveKeys: [await contentKey("nes", f)] };
+}
+
+// Keep the cartridge identity separate from the old, ambiguous filename keys.
+async function contentKey(media, f) {
+  if (!globalThis.crypto?.subtle) throw new Error("Open Bloodline over HTTPS or on localhost to identify cartridges for saves.");
+  // Match the copier header rule in snes/cart.blood.
+  const bytes = media === "snes" && (f.size & 1023) === 512 ? f.slice(512) : f;
+  const digest = await crypto.subtle.digest("SHA-256", await bytes.arrayBuffer());
+  const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  return "cart:" + media + ":" + hex;
 }
 
 async function checkSnes(files) {
@@ -445,7 +457,7 @@ async function checkSnes(files) {
   } else if (!["sfc", "smc", "swc", "fig"].includes(ext(f.name))) throw new Error(f.name + " is not a SNES file.");
   if (f.size > 16 * MIB + 512) throw new Error("A SNES game is at most 16 MB.");
   if (f.size < 32 * 1024) throw new Error(f.name + " is too small to be a game.");
-  return { media: "snes", files: [f], label, note, saveKeys: ["snes:" + stem(f.name)] };
+  return { media: "snes", files: [f], label, note, saveKeys: [await contentKey("snes", f)] };
 }
 
 const psxKeys = ["ps1:card1", "ps1:card2"];
@@ -552,36 +564,43 @@ async function exportSave(card, quiet) {
 }
 
 async function importSave(file) {
+  if (!importing || importing.turn !== turn) return;
+  const { card, key } = importing, s = session;
+  importing = null;
+  if (key !== saveKeys()[card]) return;
   say("");
-  const card = importing, key = saveKeys()[card], here = { game: { saveKeys: [key] }, locks: [] };
-  const saveSizes = {
-    psx: [131072],
-    gba: [512, 8192, 32768, 65536, 131072],
-    nes: [8192, 16384, 32768],
-    snes: [2048, 4096, 8192, 16384, 32768, 65536, 131072],
-  };
-  const sizes = saveSizes[kind] || [];
+  const here = { game: { saveKeys: [key] }, locks: [] };
+  // Bound the read here. The cartridge core knows the exact size, including mixed NES 2.0 RAM.
+  const cartridge = kind === "nes" || kind === "snes";
+  if (cartridge && !s?.ready) return say("Open a game first.");
+  const fits = cartridge ? file.size > 0 && file.size <= (kind === "nes" ? 32768 : 131072)
+    : kind === "psx" ? file.size === 131072 : [512, 8192, 32768, 65536, 131072].includes(file.size);
   const wrong = kind === "psx" ? "A memory card file is exactly 128 KB." : file.name + " is not a " + CONSOLES[kind].name + " save.";
   // Some emulators put a header before the card: DexDrive .gme, VGS, PSP .vmp.
   const wrapped = kind === "psx" && [131136, 131200, 134976].includes(file.size);
-  if (!sizes.includes(file.size) && !wrapped) return say(wrong);
+  if (!fits && !wrapped) return say(wrong);
   let data = await file.arrayBuffer();
   if (wrapped) {
     try { data = (await ask({ t: "card", data })).data; }
     catch (e) { return say(e.message); }
     if (!data) return say(wrong);
   }
-  if (session ? !session.keeps : !await holdSaves(here)) return say("Another tab is using these saves. Close its game first.");
-  if (session) {
-    const s = session;
+  if (session !== s || key !== saveKeys()[card]) return;
+  if (s ? !s.keeps : !await holdSaves(here)) return say("Another tab is using these saves. Close its game first.");
+  if (s) {
     await flush(s);
+    if (session !== s) return;
     const reply = new Promise(done => { s.imported = done; });
     s.worker.postMessage({ t: "import", card, data: data.slice(0) });
     const r = await reply;
     if (!r.ok) return say(r.msg || "That save could not be loaded.");
+    if (kind === "nes" && r.size < data.byteLength) data = data.slice(0, r.size);
     s.dirty.delete(card);
   }
-  try { await put(key, data); } catch (e) { return say("This browser would not keep the save."); }
+  try {
+    if (session !== s || key !== saveKeys()[card]) return;
+    await put(key, data);
+  } catch (e) { return say("This browser would not keep the save."); }
   finally { freeSaves(here); }
   say(saveLabel(card) + " imported." + (session ? " The game restarted." : ""));
 }
@@ -1425,6 +1444,7 @@ $("open").addEventListener("click", () => {
   $("file").value = ""; $("file").click(); });
 $("file").addEventListener("change", e => whileOpening(choose(e.target.files)));
 $("savefile").addEventListener("change", e => { if (e.target.files[0]) whileOpening(importSave(e.target.files[0])); });
+$("savefile").addEventListener("cancel", () => { importing = null; });
 $("bios-load").addEventListener("click", () => { $("biosfile").value = ""; $("biosfile").click(); });
 $("biosfile").addEventListener("change", e => { if (e.target.files[0]) whileOpening(loadBios(e.target.files[0])); });
 $("bios-remove").addEventListener("click", async () => {

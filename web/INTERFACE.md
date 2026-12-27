@@ -101,8 +101,10 @@ A game that is refused ends the session. A refused BIOS, `.sbi` or save is only 
 
 Kinds 5 and 6 can also arrive later (the user imports a save). The host then calls `core_reset`.
 A PSX card is exactly 131072 bytes. A GBA save is 512, 8192, 32768, 65536 or 131072 bytes; accept
-the file as given even if the save type is not detected yet. A NES save is 8192, 16384 or 32768 bytes.
-A SNES save is a power of two from 2048 to 131072 bytes.
+the file as given even if the save type is not detected yet. The NES and SNES cores validate imports
+against the loaded cartridge's persistent memory size. NES 2.0 saves contain only nonvolatile PRG RAM.
+For mixed RAM, the core also accepts the earlier combined dump and keeps only the persistent prefix.
+The worker reports the accepted save size so the page stores that same prefix on manual import.
 
 ## Frames
 
@@ -256,6 +258,11 @@ The host takes after every video frame. Cap what waits at about one second.
 length. `core_save_changed(card)` is a counter that moves whenever the game writes the card. Loading a
 card with `core_load` may or may not move it. The host writes to IndexedDB only when it moves (at most four
 times a second for each card), on pause, and on leaving the page.
+
+NES and SNES use the console and a local SHA-256 digest of the unpacked cartridge for both storage
+and Web Locks. Skip the SNES copier header using the same rule as the core. Renaming a game or putting
+it in a different archive preserves the save. Filename-only keys from early builds are ambiguous and
+are never loaded automatically.
 
 ## Buttons
 

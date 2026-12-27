@@ -137,11 +137,8 @@ pub fn cart_load(mut c: Cart, raw: [u8]) -> Result<(), str> {
 
 pub fn cart_load_save(mut c: Cart, data: [u8]) -> bool {
     let n = data.len()
-    if n < 2048 || n > SRAM_MAX || (n & (n - 1)) != 0 {
-        return false
-    }
+    if n == 0 || n != c.save_len { return false }
     for i in 0..n { c.sram[i] = data[i] }
-    if c.save_len < n { c.save_len = n }
     true
 }
 
