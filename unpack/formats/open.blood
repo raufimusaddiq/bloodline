@@ -3,6 +3,8 @@ namespace unpack
 
 pub const CONSOLE_PSX: u64 = 1
 pub const CONSOLE_GBA: u64 = 2
+pub const CONSOLE_NES: u64 = 3
+pub const CONSOLE_SNES: u64 = 4
 
 /// What opening found. A disc with a cue sheet, a lone disc image, a PSX program, or an archive
 /// whose listed members must be taken out first.
@@ -12,6 +14,8 @@ pub const KIND_EXE: u64 = 3
 pub const KIND_EXTRACT: u64 = 5
 
 pub const GBA_MAX: u64 = 33_554_432
+pub const NES_MAX: u64 = 16_777_216
+pub const SNES_MAX: u64 = 16_777_728
 pub const PASSWORD: str = "This archive has a password, so it cannot be opened."
 
 pub struct Unpack {
@@ -462,6 +466,20 @@ priv fn open_archive(mut u: Unpack, main: u64, console: u64) needs { Source } fa
         chosen = base_name(a.members[i].name)
         if a.members[i].size > GBA_MAX { fail bad("A GBA game is at most 32 MB.") }
         picks.push(i)
+    } else if console == CONSOLE_NES {
+        let (found, n) = first_game(a) { k => k == "nes" }
+        let .Some(i) = found else { fail bad("There is no NES game in this archive.") }
+        games = n
+        chosen = base_name(a.members[i].name)
+        if a.members[i].size > NES_MAX { fail bad("A NES game is at most 16 MB.") }
+        picks.push(i)
+    } else if console == CONSOLE_SNES {
+        let (found, n) = first_game(a) { k => k == "sfc" || k == "smc" || k == "swc" || k == "fig" }
+        let .Some(i) = found else { fail bad("There is no SNES game in this archive.") }
+        games = n
+        chosen = base_name(a.members[i].name)
+        if a.members[i].size > SNES_MAX { fail bad("A SNES game is at most 16 MB.") }
+        picks.push(i)
     } else {
         let (list, _) = first_game(a) { k => k == "m3u" }
         if list is .Some(i) && a.near(i) {
@@ -562,6 +580,20 @@ pub fn Unpack.open(mut u: Unpack, console: u64) needs { Source } fails { Bad } {
         let kind = extension(u.inputs[0].name)
         if kind != "zip" && kind != "7z" { fail bad("${u.inputs[0].name} is not a .gba file.") }
         open_archive(mut u, 0, CONSOLE_GBA)?
+        return
+    }
+    if console == CONSOLE_NES {
+        if u.inputs.len() != 1 { fail bad("Pick one game at a time.") }
+        let kind = extension(u.inputs[0].name)
+        if kind != "zip" && kind != "7z" { fail bad("${u.inputs[0].name} is not a .nes file.") }
+        open_archive(mut u, 0, CONSOLE_NES)?
+        return
+    }
+    if console == CONSOLE_SNES {
+        if u.inputs.len() != 1 { fail bad("Pick one game at a time.") }
+        let kind = extension(u.inputs[0].name)
+        if kind != "zip" && kind != "7z" { fail bad("${u.inputs[0].name} is not a SNES file.") }
+        open_archive(mut u, 0, CONSOLE_SNES)?
         return
     }
     open_psx(mut u)?

@@ -199,13 +199,15 @@ async function unpackDisc(m, swap) {
   return disc;
 }
 
-// Asked by the page before a game starts: is this a game, and for GBA, the file inside.
+// Asked by the page before a game starts: is this a game, and for cartridge consoles, the file inside.
 async function probe(m) {
   const u = await unpacker(m.files.map(f => disk(f)));
   const found = u.open(m.console);
-  if (m.console !== "gba") return postMessage({ t: "probed", note: found.note });
+  if (m.console === "psx") return postMessage({ t: "probed", note: found.note });
   const item = found.files[0];
-  if (item.size > 32 * 1048576) throw new Error("A GBA game is at most 32 MB.");
+  const limit = m.console === "gba" ? 32 * 1048576 : 16 * 1048576 + (m.console === "snes" ? 512 : 0);
+  const label = m.console === "gba" ? "A GBA game is at most 32 MB." : m.console === "nes" ? "A NES game is at most 16 MB." : "A SNES game is at most 16 MB.";
+  if (item.size > limit) throw new Error(label);
   const data = new Uint8Array(item.size);
   u.extract(0, (piece, at) => data.set(piece, at));
   postMessage({ t: "probed", note: found.note, name: item.name, data: data.buffer }, [data.buffer]);
@@ -298,7 +300,7 @@ async function boot(m) {
 
   const notes = [];
   if (m.bios && !load(3, new Uint8Array(m.bios))) notes.push(lastError());
-  disc = m.media !== "gba";
+  disc = m.media !== "gba" && m.media !== "nes" && m.media !== "snes";
   if (disc) notes.push(await insert(m, false));
   else if (!load(1, readAll(m.files[0]))) throw new Error(lastError());
   m.saves.forEach((data, card) => {
@@ -547,7 +549,8 @@ const handle = {
       posted[m.card] = x.core_save_changed(h, m.card) >>> 0;
       handle.reset();
     }
-    postMessage({ t: "imported", ok, msg: ok ? "" : lastError() });
+    // Older NES exports may include volatile RAM after the persistent bytes.
+    postMessage({ t: "imported", ok, size: ok ? x.core_save_size(h, m.card) >>> 0 : 0, msg: ok ? "" : lastError() });
   },
 };
 

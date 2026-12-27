@@ -1,4 +1,4 @@
-/// Serves the games page, its scripts and the two emulator cores.
+/// Serves the games page, its scripts and the emulator cores.
 namespace server
 
 priv const PORT: u16 = 8080
@@ -21,7 +21,7 @@ priv struct Site {
 }
 
 priv fn server_names() -> Vec<str> {
-    ["index.html", "app.css", "app.js", "menu.js", "worker.js", "worklet.js", "unpack.js", "psx.wasm", "gba.wasm", "unpack.wasm", "menu.wasm",
+    ["index.html", "app.css", "app.js", "menu.js", "worker.js", "worklet.js", "unpack.js", "psx.wasm", "gba.wasm", "nes.wasm", "snes.wasm", "unpack.wasm", "menu.wasm",
         "OpenMonoKinky-Regular.woff2", "OpenMono-CondensedMedium.woff2", "OpenMono-Bold.woff2",
         "OFL.txt", "text.sdf", "icon.png", "touch.png", "gl.js", "og.png"]
 }

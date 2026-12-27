@@ -3,7 +3,7 @@
 "use strict";
 (() => {
 const BUF = 1 << 20;
-const CONSOLE = { psx: 1, gba: 2 };
+const CONSOLE = { psx: 1, gba: 2, nes: 3, snes: 4 };
 const KINDS = { 1: "cue", 2: "image", 3: "exe", 5: "extract" };
 
 // inputs: [{ name, size, read(at, length) -> Uint8Array (null while the disc is filling) }]

@@ -1,0 +1,121 @@
+namespace snes
+
+test "hardware multiply, divide, and divide-by-zero" {
+    let m = Machine.new()
+    bus_write(mut m, 0x00, 0x4202, 25)
+    bus_write(mut m, 0x00, 0x4203, 12)
+    assert bus_read(mut m, 0x00, 0x4216) == (300u16 & 0xFF).to_u8()
+    assert bus_read(mut m, 0x00, 0x4217) == (300u16 >> 8).to_u8()
+
+    bus_write(mut m, 0x00, 0x4204, 100)
+    bus_write(mut m, 0x00, 0x4205, 0)
+    bus_write(mut m, 0x00, 0x4206, 7)
+    assert bus_read(mut m, 0x00, 0x4214) == 14
+    assert bus_read(mut m, 0x00, 0x4216) == 2
+
+    bus_write(mut m, 0x00, 0x4206, 0)
+    assert bus_read(mut m, 0x00, 0x4214) == 0xFF
+    assert bus_read(mut m, 0x00, 0x4215) == 0xFF
+    assert bus_read(mut m, 0x00, 0x4216) == 100
+}
+
+test "auto-joypad maps 12-bit masks for pads 0 and 1" {
+    let m = Machine.new()
+    m.nmitimen = 0x01
+    m.pad[0] = 0x0109 // B(0) + Start(3) + A(8) -> bits 15, 12, 7 = 0x9080
+    m.pad[1] = 0x0C02 // Y(1) + L(10) + R(11) -> bits 14, 5, 4 = 0x4030
+    sys_auto_joypad(mut m)
+    assert m.joy_latch[0] == 0x9080
+    assert m.joy_latch[1] == 0x4030
+}
+
+test "auto-joypad busy starts early in VBlank, lasts 4224 clocks, and samples the pads once" {
+    let m = Machine.new()
+    m.nmitimen = 0x01
+    m.pad[0] = 0x0109
+    m.pad[1] = 0x0C02
+    m.line = 224
+    m.master_cycles = 224u64 * MASTER_PER_LINE.to_u64()
+    sys_debit(mut m, MASTER_PER_LINE)
+    assert m.line == 225
+    assert (bus_read(mut m, 0x00, 0x4212) & 1) == 0
+    sys_debit(mut m, JOY_START_CYC - 1)
+    assert m.joy_latch[0] == 0
+    assert (bus_read(mut m, 0x00, 0x4212) & 1) == 0
+    sys_debit(mut m, 1)
+    assert (bus_read(mut m, 0x00, 0x4212) & 1) == 1
+    sys_debit(mut m, JOY_DURATION - 1)
+    assert (bus_read(mut m, 0x00, 0x4212) & 1) == 1
+    sys_debit(mut m, 1)
+    assert (bus_read(mut m, 0x00, 0x4212) & 1) == 0
+    assert bus_read(mut m, 0x00, 0x4218) == 0x80
+    assert bus_read(mut m, 0x00, 0x4219) == 0x90
+    assert bus_read(mut m, 0x00, 0x421A) == 0x30
+    assert bus_read(mut m, 0x00, 0x421B) == 0x40
+}
+
+test "auto-joypad busy stays clear when $4200.0 is disabled" {
+    let m = Machine.new()
+    m.line = 224
+    m.master_cycles = 224u64 * MASTER_PER_LINE.to_u64()
+    sys_debit(mut m, MASTER_PER_LINE)
+    sys_debit(mut m, JOY_START_CYC + JOY_DURATION)
+    assert (bus_read(mut m, 0x00, 0x4212) & 1) == 0
+    assert m.joy_latch[0] == 0
+}
+
+test "masked H IRQ wakes WAI without vectoring" {
+    let m = Machine.new()
+    m.nmitimen = 0x10 // H IRQ, mode 1
+    m.htime = 128
+    m.cpu.pc = 0x0100
+    // WAI; LDA #$5A; STA $00; BRA self
+    let code: [u8; 7] = [0xCB, 0xA9, 0x5A, 0x85, 0x00, 0x80, 0xFE]
+    for i in 0..7u64 { m.wram[0x0100 + i] = code[i] }
+    assert (m.cpu.p & FLAG_I) != 0
+    sys_run_frame(mut m)
+    assert m.wram[0] == 0x5A
+    assert m.timeup == 0x80
+    assert m.cpu.pc == 0x0105
+}
+
+test "VIRQ at scanline 225 and HIRQ at H=0 fire" {
+    let m = Machine.new()
+    m.nmitimen = 0x20 // V IRQ, mode 2
+    m.vtime = 225
+    m.cpu.pc = 0x0100
+    m.wram[0x0100] = 0x80
+    m.wram[0x0101] = 0xFE
+    sys_run_frame(mut m)
+    assert m.line == 225
+    assert (m.timeup & 0x80) != 0
+    assert m.irq_pending
+
+    let h = Machine.new()
+    h.nmitimen = 0x10 // H IRQ, mode 1 at H=0
+    h.htime = 0
+    h.cpu.pc = 0x0100
+    h.wram[0x0100] = 0x80
+    h.wram[0x0101] = 0xFE
+    sys_run_frame(mut h)
+    assert (h.timeup & 0x80) != 0
+    assert h.irq_pending
+}
+
+test "SPC master conversion keeps exact fractional remainder for NTSC and PAL" {
+    let m = Machine.new()
+    m.master_cycles = 1
+    bus_sync_spc(mut m)
+    assert m.spc_master_at == 1
+    assert m.spc_frac == 1_024_000
+    m.master_cycles = 21
+    bus_sync_spc(mut m)
+    assert m.spc_master_at == 21
+    assert m.spc_frac == 26_730
+
+    let p = Machine.new()
+    p.cart.pal = true
+    p.master_cycles = 21
+    bus_sync_spc(mut p)
+    assert p.spc_frac == 222_630
+}

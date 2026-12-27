@@ -1,0 +1,129 @@
+namespace snes
+
+test "general DMA copies WRAM to VRAM and CGRAM" {
+    let m = Machine.new()
+    m.wram[0x0000] = 0x34
+    m.wram[0x0001] = 0x12
+    m.wram[0x0002] = 0x78
+    m.wram[0x0003] = 0x56
+    ppu_write(mut m.ppu, 0x2115, 0x80)
+    ppu_write(mut m.ppu, 0x2116, 0x00)
+    ppu_write(mut m.ppu, 0x2117, 0x00)
+    bus_write(mut m, 0x00, 0x4300, 0x01) // mode 1 (2 regs: $2118/$2119)
+    bus_write(mut m, 0x00, 0x4301, 0x18) // VMDATAL
+    bus_write(mut m, 0x00, 0x4302, 0x00)
+    bus_write(mut m, 0x00, 0x4303, 0x00)
+    bus_write(mut m, 0x00, 0x4304, 0x7E)
+    bus_write(mut m, 0x00, 0x4305, 0x04)
+    bus_write(mut m, 0x00, 0x4306, 0x00)
+    bus_write(mut m, 0x00, 0x420B, 0x01)
+    assert m.dma.pending == 1
+    let _ = dma_run(mut m, m.dma.pending)
+    assert m.ppu.vram[0] == 0x1234
+    assert m.ppu.vram[1] == 0x5678
+}
+
+test "HDMA updates PPU register per scanline" {
+    let m = Machine.new()
+    // Direct table at $7E:0100: 1 line = brightness 0x05, 1 line = 0x0A, end (0x00)
+    m.wram[0x0100] = 0x01; m.wram[0x0101] = 0x05
+    m.wram[0x0102] = 0x01; m.wram[0x0103] = 0x0A
+    m.wram[0x0104] = 0x00
+    bus_write(mut m, 0x00, 0x4300, 0x00) // mode 0, direct
+    bus_write(mut m, 0x00, 0x4301, 0x00) // INIDISP ($2100)
+    bus_write(mut m, 0x00, 0x4302, 0x00)
+    bus_write(mut m, 0x00, 0x4303, 0x01)
+    bus_write(mut m, 0x00, 0x4304, 0x7E)
+    bus_write(mut m, 0x00, 0x420C, 0x01)
+    hdma_init(mut m)
+    hdma_step(mut m)
+    assert m.ppu.inidisp == 0x05
+    hdma_step(mut m)
+    assert m.ppu.inidisp == 0x0A
+    assert m.dma.hdma_done[0]
+    assert m.master_cycles == 40
+    assert m.line_cyc == 40
+    assert m.spc_master_at == m.master_cycles
+}
+
+test "general DMA debits master, line and SPC across scanline boundaries" {
+    let m = Machine.new()
+    m.line = 10
+    m.master_cycles = 10u64 * MASTER_PER_LINE.to_u64()
+    m.spc_master_at = m.master_cycles
+    m.dma.ctrl[0] = 0x00 // A->B, mode 0, increment
+    m.dma.b_addr[0] = 0x00 // $2100 INIDISP
+    m.dma.a_addr[0] = 0x1000
+    m.dma.a_bank[0] = 0x7E
+    m.dma.size[0] = 512
+    let used = dma_run(mut m, 1)
+    assert used == 8 + 512 * 8
+    assert m.master_cycles == 10u64 * MASTER_PER_LINE.to_u64() + 4104u64
+    assert m.line == 13
+    assert m.line_cyc == 12
+    assert m.spc_master_at == m.master_cycles
+    assert m.spc_frac == 14_428_350
+}
+
+test "long DMA crosses VBlank frame boundary with IRQ and SPC in sync" {
+    let m = Machine.new()
+    m.nmitimen = 0xA0 // NMI + V IRQ mode 2
+    m.vtime = 225
+    m.line = 223
+    m.master_cycles = 223u64 * MASTER_PER_LINE.to_u64()
+    m.spc_master_at = m.master_cycles
+    m.dma.ctrl[0] = 0x00
+    m.dma.b_addr[0] = 0x00
+    m.dma.a_addr[0] = 0x1000
+    m.dma.a_bank[0] = 0x7E
+    m.dma.size[0] = 1024
+    let used = dma_run(mut m, 1)
+    assert used == 2 * MASTER_PER_LINE
+    assert m.line == 225 && m.dma.pending == 1
+    assert m.frame_done
+    assert m.nmi_pending
+    assert (m.timeup & 0x80) != 0
+    m.frame_done = false
+    let rest = dma_run(mut m, m.dma.pending)
+    assert used + rest == 8 + 1024 * 8
+    assert m.dma.pending == 0
+    assert m.line == 229
+    assert m.line_cyc == 16
+    assert m.master_cycles == 223u64 * MASTER_PER_LINE.to_u64() + 8200u64
+    assert m.spc_master_at == m.master_cycles
+}
+
+test "DMA writing $420B cannot recursively start another transfer" {
+    let m = Machine.new()
+    m.wm_addr = 0
+    m.wram[0] = 0x01
+    m.wram[1] = 0x00
+    m.wram[2] = 0x00
+    m.wram[3] = 0x00
+    m.dma.ctrl[0] = 0x80 // B->A
+    m.dma.b_addr[0] = 0x80 // $2180 WRAM read
+    m.dma.a_addr[0] = 0x420B // MDMAEN
+    m.dma.a_bank[0] = 0x00
+    m.dma.size[0] = 4
+    let used = dma_run(mut m, 1)
+    assert used == 8 + 4 * 8
+    assert m.master_cycles == 40
+    assert m.line_cyc == 40
+    assert !m.dma_busy
+}
+
+test "a manually prepared HDMA channel transfers at HBlank, then stops at the terminator" {
+    let m = Machine.new()
+    hdma_init(mut m)
+    m.dma.a_bank[0] = 0x7E
+    m.dma.hdma_addr[0] = 0x100
+    m.dma.hdma_line[0] = 1
+    m.wram[0x100] = 7
+    bus_write(mut m, 0, 0x420C, 1)
+    sys_debit(mut m, 278 * 4 - 1)
+    assert m.dma.hdma_addr[0] == 0x100
+    sys_debit(mut m, 1)
+    assert m.ppu.inidisp == 7
+    assert m.dma.hdma_addr[0] == 0x102
+    assert m.dma.hdma_done[0]
+}

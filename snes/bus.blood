@@ -1,0 +1,301 @@
+namespace snes
+
+// Shared SNES Machine state and A/B-bus memory routing, with continuous SPC700 port sync.
+
+pub struct Machine {
+    pub cpu: Cpu
+    pub wram: Vec<u8>
+    pub ppu: Ppu
+    pub spc: Spc
+    pub dma: Dma
+    pub cart: Cart
+    pub wm_addr: u32
+    // I/O registers ($4200-$421F)
+    pub nmitimen: u8
+    pub wrio: u8
+    pub wrmpya: u8
+    pub wrdiv: u16
+    pub rdmpy: u16
+    pub rddiv: u16
+    pub htime: u16
+    pub vtime: u16
+    pub memsel: u8
+    pub rdnmi: u8
+    pub timeup: u8
+    pub hvbjoy: u8
+    pub pad: [u16; 2]
+    pub pad_shift: [u16; 2]
+    pub pad_strobe: bool
+    pub joy_latch: [u16; 2]
+    // Clocks
+    pub master_cycles: u64
+    pub line: u32
+    pub line_cyc: u32
+    pub nmi_pending: bool
+    pub irq_pending: bool
+    pub odd_field: bool
+    pub frame_done: bool
+    pub open_bus: u8
+    pub spc_master_at: u64
+    pub spc_frac: u64
+    pub joy_busy_start: u64
+    pub joy_busy_end: u64
+    pub dma_busy: bool
+}
+
+pub fn Machine.new() -> Machine {
+    Machine {
+        cpu: Cpu.new()
+        wram: Vec.filled(131072, 0)
+        ppu: Ppu.new()
+        spc: Spc.new()
+        dma: Dma.new()
+        cart: Cart.new()
+        wm_addr: 0
+        nmitimen: 0
+        wrio: 0xFF
+        wrmpya: 0xFF
+        wrdiv: 0xFFFF
+        rdmpy: 0
+        rddiv: 0
+        htime: 0x1FF
+        vtime: 0x1FF
+        memsel: 0
+        rdnmi: 0
+        timeup: 0
+        hvbjoy: 0
+        pad: [0; 2]
+        pad_shift: [0; 2]
+        pad_strobe: false
+        joy_latch: [0; 2]
+        master_cycles: 0
+        line: 0
+        line_cyc: 0
+        nmi_pending: false
+        irq_pending: false
+        odd_field: false
+        frame_done: false
+        open_bus: 0
+        spc_master_at: 0
+        spc_frac: 0
+        joy_busy_start: 0
+        joy_busy_end: 0
+        dma_busy: false
+    }
+}
+
+/// Catch SPC700 up to current 65C816 master cycle with exact region ratio
+/// (1,024,000 / 21,477,270 NTSC or 1,024,000 / 21,281,370 PAL) and a fractional remainder.
+pub fn bus_sync_spc(mut m: Machine) {
+    if m.master_cycles <= m.spc_master_at { return }
+    let delta = m.master_cycles - m.spc_master_at
+    m.spc_master_at = m.master_cycles
+    let master_hz: u64 = if m.cart.pal { 21_281_370 } else { 21_477_270 }
+    let acc = m.spc_frac + delta * 1_024_000
+    let spc_cyc = acc / master_hz
+    m.spc_frac = acc % master_hz
+    if spc_cyc > 0 {
+        spc_run(mut m.spc, spc_cyc.to_i64())
+    }
+}
+
+priv fn bus_h_dot(m: Machine) -> u16 {
+    (m.line_cyc >> 2).to_u16()
+}
+
+pub fn bus_read_b(mut m: Machine, addr: u16) -> u8 {
+    if addr >= 0x2100 && addr <= 0x213F {
+        ppu_read(mut m.ppu, addr, bus_h_dot(m), m.line.to_u16())
+    } else if addr >= 0x2140 && addr <= 0x217F {
+        bus_sync_spc(mut m)
+        spc_cpu_port_read(m.spc, (addr & 3).to_u8())
+    } else if addr == 0x2180 {
+        let v = m.wram[m.wm_addr.to_u64()]
+        m.wm_addr = (m.wm_addr + 1) & 0x1FFFF
+        v
+    } else {
+        m.open_bus
+    }
+}
+
+pub fn bus_write_b(mut m: Machine, addr: u16, val: u8) {
+    if addr >= 0x2100 && addr <= 0x213F {
+        ppu_write(mut m.ppu, addr, val)
+    } else if addr >= 0x2140 && addr <= 0x217F {
+        bus_sync_spc(mut m)
+        spc_cpu_port_write(mut m.spc, (addr & 3).to_u8(), val)
+    } else if addr == 0x2180 {
+        m.wram[m.wm_addr.to_u64()] = val
+        m.wm_addr = (m.wm_addr + 1) & 0x1FFFF
+    } else if addr == 0x2181 {
+        m.wm_addr = (m.wm_addr & 0x1FF00) | val.to_u32()
+    } else if addr == 0x2182 {
+        m.wm_addr = (m.wm_addr & 0x100FF) | (val.to_u32() << 8)
+    } else if addr == 0x2183 {
+        m.wm_addr = (m.wm_addr & 0x0FFFF) | ((val & 1).to_u32() << 16)
+    }
+}
+
+pub fn bus_read_a(mut m: Machine, bank: u8, addr: u16) -> u8 {
+    if bank == 0x7E || bank == 0x7F {
+        return m.wram[((bank - 0x7E).to_u64() << 16) | addr.to_u64()]
+    }
+    let low_bank = bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)
+    if low_bank {
+        if addr < 0x2000 {
+            return m.wram[addr.to_u64()]
+        }
+        if addr >= 0x2100 && addr <= 0x21FF {
+            return bus_read_b(mut m, addr)
+        }
+        if addr == 0x4016 {
+            let bit = (m.pad_shift[0] & 1).to_u8()
+            if !m.pad_strobe { m.pad_shift[0] = (m.pad_shift[0] >> 1) | 0x8000 }
+            return bit
+        }
+        if addr == 0x4017 {
+            let bit = (m.pad_shift[1] & 1).to_u8()
+            if !m.pad_strobe { m.pad_shift[1] = (m.pad_shift[1] >> 1) | 0x8000 }
+            return bit | 0x1C
+        }
+        if addr >= 0x4200 && addr <= 0x421F {
+            return match addr {
+                0x4210 => {
+                    let v = (m.rdnmi & 0x80) | 0x02
+                    m.rdnmi = 0
+                    v
+                }
+                0x4211 => {
+                    let v = m.timeup & 0x80
+                    m.timeup = 0
+                    m.irq_pending = false
+                    v
+                }
+                0x4212 => {
+                    let v = m.hvbjoy & 0xFE
+                    if m.joy_busy_end > m.joy_busy_start && m.master_cycles >= m.joy_busy_start && m.master_cycles < m.joy_busy_end {
+                        v |= 1
+                    }
+                    v
+                }
+                0x4214 => (m.rddiv & 0xFF).to_u8()
+                0x4215 => (m.rddiv >> 8).to_u8()
+                0x4216 => (m.rdmpy & 0xFF).to_u8()
+                0x4217 => (m.rdmpy >> 8).to_u8()
+                0x4218 => (m.joy_latch[0] & 0xFF).to_u8()
+                0x4219 => (m.joy_latch[0] >> 8).to_u8()
+                0x421A => (m.joy_latch[1] & 0xFF).to_u8()
+                0x421B => (m.joy_latch[1] >> 8).to_u8()
+                _ => m.open_bus
+            }
+        }
+        if addr >= 0x4300 && addr <= 0x437F {
+            return dma_reg_read(m.dma, addr)
+        }
+        if addr < 0x8000 {
+            return cart_read(m.cart, bank, addr)
+        }
+    }
+    cart_read(m.cart, bank, addr)
+}
+
+pub fn bus_write_a(mut m: Machine, bank: u8, addr: u16, val: u8) {
+    if bank == 0x7E || bank == 0x7F {
+        m.wram[((bank - 0x7E).to_u64() << 16) | addr.to_u64()] = val
+        return
+    }
+    let low_bank = bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)
+    if low_bank {
+        if addr < 0x2000 {
+            m.wram[addr.to_u64()] = val
+            return
+        }
+        if addr >= 0x2100 && addr <= 0x21FF {
+            bus_write_b(mut m, addr, val)
+            return
+        }
+        if addr == 0x4016 {
+            let strobe = (val & 1) != 0
+            if m.pad_strobe && !strobe {
+                m.pad_shift[0] = m.pad[0]
+                m.pad_shift[1] = m.pad[1]
+            }
+            m.pad_strobe = strobe
+            if strobe {
+                m.pad_shift[0] = m.pad[0]
+                m.pad_shift[1] = m.pad[1]
+            }
+            return
+        }
+        if addr >= 0x4200 && addr <= 0x420F {
+            match addr {
+                0x4200 => {
+                    let prev_nmi = (m.nmitimen & 0x80) != 0
+                    m.nmitimen = val
+                    if !prev_nmi && (val & 0x80) != 0 && (m.rdnmi & 0x80) != 0 {
+                        m.nmi_pending = true
+                    }
+                    if (val & 0x30) == 0 {
+                        m.irq_pending = false
+                        m.timeup = 0
+                    }
+                }
+                0x4201 => { m.wrio = val }
+                0x4202 => { m.wrmpya = val }
+                0x4203 => {
+                    m.rdmpy = m.wrmpya.to_u16() * val.to_u16()
+                    m.rddiv = val.to_u16()
+                }
+                0x4204 => { m.wrdiv = (m.wrdiv & 0xFF00) | val.to_u16() }
+                0x4205 => { m.wrdiv = (m.wrdiv & 0x00FF) | (val.to_u16() << 8) }
+                0x4206 => {
+                    let denom = val.to_u16()
+                    if denom == 0 {
+                        m.rddiv = 0xFFFF
+                        m.rdmpy = m.wrdiv
+                    } else {
+                        m.rddiv = m.wrdiv / denom
+                        m.rdmpy = m.wrdiv % denom
+                    }
+                }
+                0x4207 => { m.htime = (m.htime & 0x100) | val.to_u16() }
+                0x4208 => { m.htime = (m.htime & 0x0FF) | ((val & 1).to_u16() << 8) }
+                0x4209 => { m.vtime = (m.vtime & 0x100) | val.to_u16() }
+                0x420A => { m.vtime = (m.vtime & 0x0FF) | ((val & 1).to_u16() << 8) }
+                0x420B => {
+                    if !m.dma_busy { m.dma.pending = val }
+                }
+                0x420C => { m.dma.hdma_en = val }
+                0x420D => { m.memsel = val & 1 }
+                _ => ()
+            }
+            return
+        }
+        if addr >= 0x4300 && addr <= 0x437F {
+            dma_reg_write(mut m.dma, addr, val)
+            return
+        }
+    }
+    cart_write(mut m.cart, bank, addr, val)
+}
+
+pub fn bus_read(mut m: Machine, bank: u8, addr: u16) -> u8 {
+    let v = bus_read_a(mut m, bank, addr)
+    m.open_bus = v
+    v
+}
+
+pub fn bus_write(mut m: Machine, bank: u8, addr: u16, val: u8) {
+    m.open_bus = val
+    bus_write_a(mut m, bank, addr, val)
+}
+
+pub fn bus_peek(m: Machine, bank: u8, addr: u16) -> u8 {
+    if bank == 0x7E || bank == 0x7F {
+        return m.wram[((bank - 0x7E).to_u64() << 16) | addr.to_u64()]
+    }
+    if (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && addr < 0x2000 {
+        return m.wram[addr.to_u64()]
+    }
+    cart_read(m.cart, bank, addr)
+}

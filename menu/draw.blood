@@ -2,7 +2,7 @@ namespace menu
 
 /// Which altar bleeds: the focused one at home, the chosen console everywhere else.
 pub fn chosen(s: State) -> u32 {
-    if s.at == HOME { if s.focus == 1 { 2 } else { 1 } } else { s.console }
+    if s.at == HOME { s.focus.to_u32() + 1 } else { s.console }
 }
 
 priv fn cell_of(s: State) -> i32 { std.num.max((s.scale * 1.5).to_i32(), 2) }
@@ -11,13 +11,25 @@ priv fn draw_station(mut s: State, st: Station) {
     let lit = chosen(s) == st.kind
     let open = if s.at == LOADING { lid_of(s.step) } else { 0 }
     let scale = s.scale
-    altar(mut s.base, st, scale, lit, open)
+    if st.u <= 0.0 { return }
+    let picker_art = s.at == HOME || setup_screen(s.at)
+    // Keep dots solid at phone scale so the thin console details survive downsampling.
+    let dot = if picker_art { std.num.clamp(st.u.to_i32(), 1, 2) } else { cell_of(s) }
+    let pen = Pen { cell: dot, gain: if lit { 256 } else { 196 } }
+    engrave_altar(mut s.base, pen, st, scale, lit, open)
+    if st.kind == 4 && picker_art {
+        seated_cart(mut s.base, pen, st, scale)
+    }
 }
 
 /// An altar with its machine; the lit one stands in blood. `open` is how far the disc lid is up.
 pub fn altar(mut c: Canvas, st: Station, scale: f32, lit: bool, open: i32) {
     if st.u <= 0.0 { return }
     let pen = Pen { cell: std.num.max((scale * 1.5).to_i32(), 2), gain: if lit { 256 } else { 196 } }
+    engrave_altar(mut c, pen, st, scale, lit, open)
+}
+
+priv fn engrave_altar(mut c: Canvas, pen: Pen, st: Station, scale: f32, lit: bool, open: i32) {
     let grain = std.num.max((scale + 0.5).to_i32(), 1)
     if lit { floor_pool(mut c, st, grain) }
     draw_stone(mut c, pen, st, scale)
@@ -26,17 +38,48 @@ pub fn altar(mut c: Canvas, st: Station, scale: f32, lit: bool, open: i32) {
     if st.kind == 1 {
         draw_console(mut c, pen, st, scale, lit)
         if open > 0 { draw_lid_open(mut c, pen, st, scale, open) } else { draw_lid_closed(mut c, pen, st, scale) }
-    } else {
+    } else if st.kind == 2 {
         draw_handheld(mut c, pen, st, scale, lit)
+    } else if st.kind == 3 {
+        draw_nes(mut c, pen, st, scale, lit)
+    } else {
+        draw_snes(mut c, pen, st, scale, lit)
     }
 }
 
-/// A console's name on the sign under its altar; the one not chosen hangs in less light.
-priv fn draw_name(mut s: State, i: u64) {
-    let it = s.items[i]
-    let px = s.plan.item_px * s.scale
-    let scale = s.scale
-    sign(mut s.base, s.body, label_of(it.action), it.tx.to_f32(), it.ty, px, scale, i == s.focus)
+/// A few common file types to help identify the right system before opening it.
+priv fn formats(kind: u32) -> str {
+    match kind {
+        1 => ".cue .bin .chd"
+        2 => ".gba .agb"
+        3 => ".nes"
+        _ => ".sfc .smc"
+    }
+}
+
+priv fn caption(mut s: State, text: str, cx: f32, y: i32, px: f32) {
+    let bytes: [u8] = text
+    let x = cx - s.body.width(bytes.len(), px, 0.0) * 0.5
+    draw_text(mut s.base, s.body, bytes, x, y, px, 0.0, Type { col: C_SILVER })
+}
+
+priv fn picker(mut s: State) {
+    let p = s.plan
+    let k = s.scale
+    title(mut s, "Bloodline")
+    if p.sub_y > 0 {
+        let px = std.f32.clamp(p.title_px * 0.42, 16.0, 22.0) * k
+        let mid = (p.a.cx + p.d.cx).to_f32() * 0.5
+        caption(mut s, "Choose a console", mid, p.sub_y, px)
+    }
+    for i in 0..p.n {
+        draw_word(mut s, i)
+        let it = s.items[i]
+        let cx = it.x.to_f32() + it.w.to_f32() * 0.5
+        let y = it.ty + ((p.item_px * 0.52 + p.text_px) * k).to_i32()
+        let text = if i == 0 && it.w.to_f32() < k * 120.0 { ".cue .bin" } else { formats(i.to_u32() + 1) }
+        caption(mut s, text, cx, y, p.text_px * k)
+    }
 }
 
 /// A screen's title on a sign hanging from the top of the picture.
@@ -150,9 +193,10 @@ pub fn compose(mut s: State) {
     let p = s.plan
     draw_station(mut s, p.a)
     draw_station(mut s, p.b)
+    draw_station(mut s, p.c)
+    draw_station(mut s, p.d)
     if s.at == HOME {
-        for i in 0..s.plan.n { draw_name(mut s, i) }
-        title(mut s, "Bloodline")
+        picker(mut s)
     } else if s.at == MESSAGE {
         message_text(mut s)
         draw_word(mut s, 0)
@@ -163,7 +207,16 @@ pub fn compose(mut s: State) {
         name_line(mut s, y, room)
     } else {
         for i in 0..s.plan.n { draw_word(mut s, i) }
-        title_sign(mut s, if s.at == PS1 { "PSX" } else if s.at == GBA { "GBA" } else if s.at == PAUSE { "Paused" } else { "Saves" })
+        if setup_screen(s.at) {
+            let label = system_name(s.console)
+            title(mut s, label)
+            let it = s.items[0]
+            let cx = it.x.to_f32() + it.w.to_f32() * 0.5
+            let kind = s.console
+            let px = p.text_px * s.scale
+            if p.sub_y > 0 { caption(mut s, formats(kind), cx, p.sub_y, px) }
+        } else if s.at == PAUSE { title_sign(mut s, "Paused") }
+        else { title_sign(mut s, "Saves") }
         if s.at == SAVES {
             let room = if s.css_w > s.css_h * 1.05 { s.base.w * 40 / 100 } else { s.base.w - s.plan.title_x * 2 }
             let y = s.plan.sub_y
@@ -278,20 +331,40 @@ priv fn move_lid(mut s: State) {
     if !s.melting() { s.screen.copy_rect(s.base, Box { x, y: top, w, h: st.base - (u * 40.0).to_i32() - top }) }
 }
 
+priv fn flow_of(s: State, kind: u32) -> f32 {
+    if kind != chosen(s) { return 0.0 }
+    match kind {
+        2 => s.flow2
+        3 => s.flow3
+        4 => s.flow4
+        _ => s.flow1
+    }
+}
+
 /// Draws what moves on top of the still picture and remembers where.
 priv fn moving(mut s: State) {
     let p = s.plan
     let calm = s.reduced()
     let time = s.time
-    let flow1 = s.flow1
-    let flow2 = s.flow2
     if p.a.u > 0.0 {
-        streams(mut s.screen, p.a, if p.a.kind == 1 { flow1 } else { flow2 }, time, !calm)
+        let f = flow_of(s, p.a.kind)
+        streams(mut s.screen, p.a, f, time, !calm)
         touched(mut s, stream_box(p.a))
     }
     if p.b.u > 0.0 {
-        streams(mut s.screen, p.b, if p.b.kind == 1 { flow1 } else { flow2 }, time, !calm)
+        let f = flow_of(s, p.b.kind)
+        streams(mut s.screen, p.b, f, time, !calm)
         touched(mut s, stream_box(p.b))
+    }
+    if p.c.u > 0.0 {
+        let f = flow_of(s, p.c.kind)
+        streams(mut s.screen, p.c, f, time, !calm)
+        touched(mut s, stream_box(p.c))
+    }
+    if p.d.u > 0.0 {
+        let f = flow_of(s, p.d.kind)
+        streams(mut s.screen, p.d, f, time, !calm)
+        touched(mut s, stream_box(p.d))
     }
     if s.at == LOADING { loading_moving(mut s) }
 }
@@ -368,12 +441,18 @@ pub fn tick(mut s: State, ms: f32) {
     let c = chosen(s)
     let t1: f32 = if c == 1 { 1.0 } else { 0.0 }
     let t2: f32 = if c == 2 { 1.0 } else { 0.0 }
+    let t3: f32 = if c == 3 { 1.0 } else { 0.0 }
+    let t4: f32 = if c == 4 { 1.0 } else { 0.0 }
     if calm {
         s.flow1 = t1
         s.flow2 = t2
+        s.flow3 = t3
+        s.flow4 = t4
     } else {
         s.flow1 = toward(s.flow1, t1, dt / 1100.0, dt / 600.0)
         s.flow2 = toward(s.flow2, t2, dt / 1100.0, dt / 600.0)
+        s.flow3 = toward(s.flow3, t3, dt / 1100.0, dt / 600.0)
+        s.flow4 = toward(s.flow4, t4, dt / 1100.0, dt / 600.0)
     }
     if s.at == LOADING {
         let step = if calm { 5 } else { step_at(s.since) }

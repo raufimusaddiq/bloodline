@@ -1,0 +1,666 @@
+namespace nes
+
+// Ricoh 2A03 6502 CPU: all 151 official opcodes + common unofficial opcodes, no BCD.
+
+pub const FLAG_C: u8 = 0x01
+pub const FLAG_Z: u8 = 0x02
+pub const FLAG_I: u8 = 0x04
+pub const FLAG_D: u8 = 0x08
+pub const FLAG_B: u8 = 0x10
+pub const FLAG_U: u8 = 0x20
+pub const FLAG_V: u8 = 0x40
+pub const FLAG_N: u8 = 0x80
+
+@derive(Copy)
+pub struct Cpu {
+    pub a: u8
+    pub x: u8
+    pub y: u8
+    pub sp: u8
+    pub p: u8
+    pub pc: u16
+    pub op: u8 = 0
+    pub jammed: bool
+}
+
+pub fn Cpu.new() -> Cpu {
+    Cpu { a: 0, x: 0, y: 0, sp: 0xFD, p: FLAG_I | FLAG_U, pc: 0x8000, jammed: false }
+}
+
+@overflow(wrap)
+pub fn cpu_reset(mut m: Machine) {
+    m.cpu = Cpu.new()
+    let lo = bus_peek(m, 0xFFFC).to_u16()
+    let hi = bus_peek(m, 0xFFFD).to_u16()
+    m.cpu.pc = lo | (hi << 8)
+}
+
+priv fn cpu_set_zn(mut c: Cpu, val: u8) {
+    c.p &= ~(FLAG_Z | FLAG_N)
+    if val == 0 { c.p |= FLAG_Z }
+    if (val & 0x80) != 0 { c.p |= FLAG_N }
+}
+
+@overflow(wrap)
+priv fn cpu_push(mut m: Machine, val: u8) {
+    let sp = m.cpu.sp
+    bus_write(mut m, 0x0100 + sp.to_u16(), val)
+    m.cpu.sp = sp - 1
+}
+
+@overflow(wrap)
+priv fn cpu_pop(mut m: Machine) -> u8 {
+    let sp = m.cpu.sp + 1
+    m.cpu.sp = sp
+    bus_read(mut m, 0x0100 + sp.to_u16())
+}
+
+@overflow(wrap)
+priv fn cpu_push16(mut m: Machine, val: u16) {
+    cpu_push(mut m, (val >> 8).to_u8())
+    cpu_push(mut m, (val & 0xFF).to_u8())
+}
+
+@overflow(wrap)
+priv fn cpu_pop16(mut m: Machine) -> u16 {
+    let lo = cpu_pop(mut m).to_u16()
+    let hi = cpu_pop(mut m).to_u16()
+    lo | (hi << 8)
+}
+
+@overflow(wrap)
+priv fn cpu_fetch(mut m: Machine) -> u8 {
+    let pc = m.cpu.pc
+    m.cpu.pc = pc + 1
+    bus_read(mut m, pc)
+}
+
+@overflow(wrap)
+priv fn cpu_fetch16(mut m: Machine) -> u16 {
+    let lo = cpu_fetch(mut m).to_u16()
+    let hi = cpu_fetch(mut m).to_u16()
+    lo | (hi << 8)
+}
+
+@overflow(wrap)
+priv fn cpu_read16_bug(mut m: Machine, addr: u16) -> u16 {
+    let lo = bus_read(mut m, addr).to_u16()
+    let hi_addr = (addr & 0xFF00) | ((addr + 1) & 0x00FF)
+    let hi = bus_read(mut m, hi_addr).to_u16()
+    lo | (hi << 8)
+}
+
+// NMI can redirect an IRQ or BRK during the stack pushes. The bytes
+// already pushed (including BRK's B bit) stay unchanged.
+priv fn cpu_vector(mut m: Machine, nmi: bool) -> u32 {
+    m.cpu.p |= FLAG_I
+    if m.access != 0 {
+        sys_clock(mut m, 4)
+        m.clocked = 4
+    }
+    let vector: u16 = if nmi || ppu_take_nmi(mut m.ppu) { 0xFFFA } else { 0xFFFE }
+    let lo = bus_read(mut m, vector).to_u16()
+    let hi = bus_read(mut m, vector + 1).to_u16()
+    m.cpu.pc = lo | (hi << 8)
+    7
+}
+
+pub fn cpu_nmi(mut m: Machine) -> u32 {
+    cpu_push16(mut m, m.cpu.pc)
+    cpu_push(mut m, (m.cpu.p & ~FLAG_B) | FLAG_U)
+    cpu_vector(mut m, true)
+}
+
+pub fn cpu_irq(mut m: Machine) -> u32 {
+    cpu_push16(mut m, m.cpu.pc)
+    cpu_push(mut m, (m.cpu.p & ~FLAG_B) | FLAG_U)
+    cpu_vector(mut m, false)
+}
+
+@overflow(wrap)
+priv fn cpu_adc(mut c: Cpu, val: u8) {
+    let carry: u16 = if (c.p & FLAG_C) != 0 { 1 } else { 0 }
+    let a = c.a.to_u16()
+    let v = val.to_u16()
+    let sum = a + v + carry
+    let res = (sum & 0xFF).to_u8()
+    c.p &= ~(FLAG_C | FLAG_V | FLAG_Z | FLAG_N)
+    if sum > 0xFF { c.p |= FLAG_C }
+    if ((~(c.a ^ val)) & (c.a ^ res) & 0x80) != 0 { c.p |= FLAG_V }
+    c.a = res
+    cpu_set_zn(mut c, res)
+}
+
+priv fn cpu_sbc(mut c: Cpu, val: u8) {
+    cpu_adc(mut c, val ^ 0xFF)
+}
+
+@overflow(wrap)
+priv fn cpu_cmp(mut c: Cpu, reg: u8, val: u8) {
+    c.p &= ~(FLAG_C | FLAG_Z | FLAG_N)
+    if reg >= val { c.p |= FLAG_C }
+    cpu_set_zn(mut c, reg - val)
+}
+
+@overflow(wrap)
+priv fn cpu_asl(mut c: Cpu, val: u8) -> u8 {
+    if (val & 0x80) != 0 { c.p |= FLAG_C } else { c.p &= ~FLAG_C }
+    let r = val << 1
+    cpu_set_zn(mut c, r)
+    r
+}
+
+@overflow(wrap)
+priv fn cpu_lsr(mut c: Cpu, val: u8) -> u8 {
+    if (val & 0x01) != 0 { c.p |= FLAG_C } else { c.p &= ~FLAG_C }
+    let r = val >> 1
+    cpu_set_zn(mut c, r)
+    r
+}
+
+@overflow(wrap)
+priv fn cpu_rol(mut c: Cpu, val: u8) -> u8 {
+    let cin: u8 = if (c.p & FLAG_C) != 0 { 1 } else { 0 }
+    if (val & 0x80) != 0 { c.p |= FLAG_C } else { c.p &= ~FLAG_C }
+    let r = (val << 1) | cin
+    cpu_set_zn(mut c, r)
+    r
+}
+
+@overflow(wrap)
+priv fn cpu_ror(mut c: Cpu, val: u8) -> u8 {
+    let cin: u8 = if (c.p & FLAG_C) != 0 { 0x80 } else { 0 }
+    if (val & 0x01) != 0 { c.p |= FLAG_C } else { c.p &= ~FLAG_C }
+    let r = (val >> 1) | cin
+    cpu_set_zn(mut c, r)
+    r
+}
+
+@overflow(wrap)
+priv fn cpu_branch(mut m: Machine, cond: bool) -> u32 {
+    let rel = cpu_fetch(mut m)
+    if !cond { return 2 }
+    let off = rel.to_i8().to_i32()
+    let base = m.cpu.pc
+    let target = (base.to_i32() + off).to_u16()
+    m.cpu.pc = target
+    if (base & 0xFF00) != (target & 0xFF00) { 4 } else { 3 }
+}
+
+// Addressing mode helpers returning (addr, page_crossed).
+priv fn am_zp(mut m: Machine) -> u16 { cpu_fetch(mut m).to_u16() }
+@overflow(wrap)
+priv fn am_zpx(mut m: Machine) -> u16 { (cpu_fetch(mut m) + m.cpu.x).to_u16() }
+@overflow(wrap)
+priv fn am_zpy(mut m: Machine) -> u16 { (cpu_fetch(mut m) + m.cpu.y).to_u16() }
+priv fn am_abs(mut m: Machine) -> u16 { cpu_fetch16(mut m) }
+// Indexed memory cycles first drive the original high byte and the
+// indexed low byte. The read is observable at I/O registers even if
+// a carry forces a second read or a write follows.
+@overflow(wrap)
+priv fn am_indexed(mut m: Machine, base: u16, index: u8, write: bool) -> (u16, bool) {
+    let addr = base + index.to_u16()
+    let cross = (base & 0xFF00) != (addr & 0xFF00)
+    if write || cross { let _ = bus_read(mut m, (base & 0xFF00) | (addr & 0xFF)) }
+    (addr, cross)
+}
+priv fn am_absx(mut m: Machine) -> (u16, bool) {
+    let b = cpu_fetch16(mut m)
+    am_indexed(mut m, b, m.cpu.x, false)
+}
+priv fn am_absy(mut m: Machine) -> (u16, bool) {
+    let b = cpu_fetch16(mut m)
+    am_indexed(mut m, b, m.cpu.y, false)
+}
+priv fn am_write_absx(mut m: Machine) -> u16 {
+    let b = cpu_fetch16(mut m)
+    let (addr, _) = am_indexed(mut m, b, m.cpu.x, true)
+    addr
+}
+priv fn am_write_absy(mut m: Machine) -> u16 {
+    let b = cpu_fetch16(mut m)
+    let (addr, _) = am_indexed(mut m, b, m.cpu.y, true)
+    addr
+}
+@overflow(wrap)
+priv fn am_indx(mut m: Machine) -> u16 {
+    let zp = cpu_fetch(mut m)
+    let _ = bus_read(mut m, zp.to_u16())
+    cpu_read16_bug(mut m, (zp + m.cpu.x).to_u16())
+}
+priv fn am_indy(mut m: Machine) -> (u16, bool) {
+    let zp = cpu_fetch(mut m).to_u16()
+    let b = cpu_read16_bug(mut m, zp)
+    am_indexed(mut m, b, m.cpu.y, false)
+}
+priv fn am_write_indy(mut m: Machine) -> u16 {
+    let zp = cpu_fetch(mut m).to_u16()
+    let b = cpu_read16_bug(mut m, zp)
+    let (addr, _) = am_indexed(mut m, b, m.cpu.y, true)
+    addr
+}
+
+// Unstable high-byte store: value is reg & (base_hi + 1); crossing a page
+// replaces the effective address high byte with the stored value.
+@overflow(wrap)
+priv fn cpu_high_store(mut m: Machine, base: u16, index: u8, reg: u8) {
+    let (addr, cross) = am_indexed(mut m, base, index, true)
+    let v = reg & ((base >> 8).to_u8() + 1)
+    let dst = if cross {
+        (v.to_u16() << 8) | (addr & 0x00FF)
+    } else {
+        addr
+    }
+    bus_write(mut m, dst, v)
+}
+
+@overflow(wrap)
+priv fn cpu_rmw(mut m: Machine, addr: u16, kind: u32) {
+    let v = bus_read(mut m, addr)
+    bus_write(mut m, addr, v)
+    let out: u8 = match kind {
+        0 => cpu_asl(mut m.cpu, v)
+        1 => cpu_lsr(mut m.cpu, v)
+        2 => cpu_rol(mut m.cpu, v)
+        3 => cpu_ror(mut m.cpu, v)
+        4 => { let r = v + 1; cpu_set_zn(mut m.cpu, r); r }
+        _ => { let r = v - 1; cpu_set_zn(mut m.cpu, r); r }
+    }
+    bus_write(mut m, addr, out)
+}
+
+@overflow(wrap)
+priv fn cpu_unofficial_rmw(mut m: Machine, addr: u16, kind: u32) {
+    let v = bus_read(mut m, addr)
+    bus_write(mut m, addr, v)
+    match kind {
+        0 => { // SLO
+            let r = cpu_asl(mut m.cpu, v)
+            bus_write(mut m, addr, r)
+            m.cpu.a |= r
+            cpu_set_zn(mut m.cpu, m.cpu.a)
+        }
+        1 => { // RLA
+            let r = cpu_rol(mut m.cpu, v)
+            bus_write(mut m, addr, r)
+            m.cpu.a &= r
+            cpu_set_zn(mut m.cpu, m.cpu.a)
+        }
+        2 => { // SRE
+            let r = cpu_lsr(mut m.cpu, v)
+            bus_write(mut m, addr, r)
+            m.cpu.a ^= r
+            cpu_set_zn(mut m.cpu, m.cpu.a)
+        }
+        3 => { // RRA
+            let r = cpu_ror(mut m.cpu, v)
+            bus_write(mut m, addr, r)
+            cpu_adc(mut m.cpu, r)
+        }
+        4 => { // DCP
+            let r = v - 1
+            bus_write(mut m, addr, r)
+            cpu_cmp(mut m.cpu, m.cpu.a, r)
+        }
+        _ => { // ISB
+            let r = v + 1
+            bus_write(mut m, addr, r)
+            cpu_sbc(mut m.cpu, r)
+        }
+    }
+}
+
+/// Execute one 6502 instruction and return CPU cycles consumed.
+@overflow(wrap)
+pub fn cpu_step(mut m: Machine) -> u32 {
+    if m.cpu.jammed { return 2 }
+    let op = cpu_fetch(mut m)
+    m.cpu.op = op
+    match op {
+        // BRK
+        0x00 => {
+            m.cpu.pc += 1
+            cpu_push16(mut m, m.cpu.pc)
+            cpu_push(mut m, m.cpu.p | FLAG_B | FLAG_U)
+            cpu_vector(mut m, false)
+        }
+        // ORA
+        0x01 => { let a = am_indx(mut m); m.cpu.a |= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 6 }
+        0x05 => { let a = am_zp(mut m); m.cpu.a |= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 3 }
+        0x09 => { m.cpu.a |= cpu_fetch(mut m); cpu_set_zn(mut m.cpu, m.cpu.a); 2 }
+        0x0D => { let a = am_abs(mut m); m.cpu.a |= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0x11 => { let (a, x) = am_indy(mut m); m.cpu.a |= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 6 } else { 5 } }
+        0x15 => { let a = am_zpx(mut m); m.cpu.a |= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0x19 => { let (a, x) = am_absy(mut m); m.cpu.a |= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        0x1D => { let (a, x) = am_absx(mut m); m.cpu.a |= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        // AND
+        0x21 => { let a = am_indx(mut m); m.cpu.a &= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 6 }
+        0x25 => { let a = am_zp(mut m); m.cpu.a &= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 3 }
+        0x29 => { m.cpu.a &= cpu_fetch(mut m); cpu_set_zn(mut m.cpu, m.cpu.a); 2 }
+        0x2D => { let a = am_abs(mut m); m.cpu.a &= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0x31 => { let (a, x) = am_indy(mut m); m.cpu.a &= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 6 } else { 5 } }
+        0x35 => { let a = am_zpx(mut m); m.cpu.a &= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0x39 => { let (a, x) = am_absy(mut m); m.cpu.a &= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        0x3D => { let (a, x) = am_absx(mut m); m.cpu.a &= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        // EOR
+        0x41 => { let a = am_indx(mut m); m.cpu.a ^= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 6 }
+        0x45 => { let a = am_zp(mut m); m.cpu.a ^= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 3 }
+        0x49 => { m.cpu.a ^= cpu_fetch(mut m); cpu_set_zn(mut m.cpu, m.cpu.a); 2 }
+        0x4D => { let a = am_abs(mut m); m.cpu.a ^= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0x51 => { let (a, x) = am_indy(mut m); m.cpu.a ^= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 6 } else { 5 } }
+        0x55 => { let a = am_zpx(mut m); m.cpu.a ^= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0x59 => { let (a, x) = am_absy(mut m); m.cpu.a ^= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        0x5D => { let (a, x) = am_absx(mut m); m.cpu.a ^= bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        // ADC
+        0x61 => { let a = am_indx(mut m); let v = bus_read(mut m, a); cpu_adc(mut m.cpu, v); 6 }
+        0x65 => { let a = am_zp(mut m); let v = bus_read(mut m, a); cpu_adc(mut m.cpu, v); 3 }
+        0x69 => { let v = cpu_fetch(mut m); cpu_adc(mut m.cpu, v); 2 }
+        0x6D => { let a = am_abs(mut m); let v = bus_read(mut m, a); cpu_adc(mut m.cpu, v); 4 }
+        0x71 => { let (a, x) = am_indy(mut m); let v = bus_read(mut m, a); cpu_adc(mut m.cpu, v); if x { 6 } else { 5 } }
+        0x75 => { let a = am_zpx(mut m); let v = bus_read(mut m, a); cpu_adc(mut m.cpu, v); 4 }
+        0x79 => { let (a, x) = am_absy(mut m); let v = bus_read(mut m, a); cpu_adc(mut m.cpu, v); if x { 5 } else { 4 } }
+        0x7D => { let (a, x) = am_absx(mut m); let v = bus_read(mut m, a); cpu_adc(mut m.cpu, v); if x { 5 } else { 4 } }
+        // STA
+        0x81 => { let a = am_indx(mut m); bus_write(mut m, a, m.cpu.a); 6 }
+        0x85 => { let a = am_zp(mut m); bus_write(mut m, a, m.cpu.a); 3 }
+        0x8D => { let a = am_abs(mut m); bus_write(mut m, a, m.cpu.a); 4 }
+        0x91 => { let a = am_write_indy(mut m); bus_write(mut m, a, m.cpu.a); 6 }
+        0x95 => { let a = am_zpx(mut m); bus_write(mut m, a, m.cpu.a); 4 }
+        0x99 => { let a = am_write_absy(mut m); bus_write(mut m, a, m.cpu.a); 5 }
+        0x9D => { let a = am_write_absx(mut m); bus_write(mut m, a, m.cpu.a); 5 }
+        // LDA
+        0xA1 => { let a = am_indx(mut m); m.cpu.a = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 6 }
+        0xA5 => { let a = am_zp(mut m); m.cpu.a = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 3 }
+        0xA9 => { m.cpu.a = cpu_fetch(mut m); cpu_set_zn(mut m.cpu, m.cpu.a); 2 }
+        0xAD => { let a = am_abs(mut m); m.cpu.a = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0xB1 => { let (a, x) = am_indy(mut m); m.cpu.a = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 6 } else { 5 } }
+        0xB5 => { let a = am_zpx(mut m); m.cpu.a = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0xB9 => { let (a, x) = am_absy(mut m); m.cpu.a = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        0xBD => { let (a, x) = am_absx(mut m); m.cpu.a = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.a); if x { 5 } else { 4 } }
+        // CMP
+        0xC1 => { let a = am_indx(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.a, v); 6 }
+        0xC5 => { let a = am_zp(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.a, v); 3 }
+        0xC9 => { let v = cpu_fetch(mut m); cpu_cmp(mut m.cpu, m.cpu.a, v); 2 }
+        0xCD => { let a = am_abs(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.a, v); 4 }
+        0xD1 => { let (a, x) = am_indy(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.a, v); if x { 6 } else { 5 } }
+        0xD5 => { let a = am_zpx(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.a, v); 4 }
+        0xD9 => { let (a, x) = am_absy(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.a, v); if x { 5 } else { 4 } }
+        0xDD => { let (a, x) = am_absx(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.a, v); if x { 5 } else { 4 } }
+        // SBC (including unofficial 0xEB)
+        0xE1 => { let a = am_indx(mut m); let v = bus_read(mut m, a); cpu_sbc(mut m.cpu, v); 6 }
+        0xE5 => { let a = am_zp(mut m); let v = bus_read(mut m, a); cpu_sbc(mut m.cpu, v); 3 }
+        0xE9 | 0xEB => { let v = cpu_fetch(mut m); cpu_sbc(mut m.cpu, v); 2 }
+        0xED => { let a = am_abs(mut m); let v = bus_read(mut m, a); cpu_sbc(mut m.cpu, v); 4 }
+        0xF1 => { let (a, x) = am_indy(mut m); let v = bus_read(mut m, a); cpu_sbc(mut m.cpu, v); if x { 6 } else { 5 } }
+        0xF5 => { let a = am_zpx(mut m); let v = bus_read(mut m, a); cpu_sbc(mut m.cpu, v); 4 }
+        0xF9 => { let (a, x) = am_absy(mut m); let v = bus_read(mut m, a); cpu_sbc(mut m.cpu, v); if x { 5 } else { 4 } }
+        0xFD => { let (a, x) = am_absx(mut m); let v = bus_read(mut m, a); cpu_sbc(mut m.cpu, v); if x { 5 } else { 4 } }
+        // LDX / STX / CPX
+        0xA2 => { m.cpu.x = cpu_fetch(mut m); cpu_set_zn(mut m.cpu, m.cpu.x); 2 }
+        0xA6 => { let a = am_zp(mut m); m.cpu.x = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.x); 3 }
+        0xAE => { let a = am_abs(mut m); m.cpu.x = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.x); 4 }
+        0xB6 => { let a = am_zpy(mut m); m.cpu.x = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.x); 4 }
+        0xBE => { let (a, x) = am_absy(mut m); m.cpu.x = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.x); if x { 5 } else { 4 } }
+        0x86 => { let a = am_zp(mut m); bus_write(mut m, a, m.cpu.x); 3 }
+        0x8E => { let a = am_abs(mut m); bus_write(mut m, a, m.cpu.x); 4 }
+        0x96 => { let a = am_zpy(mut m); bus_write(mut m, a, m.cpu.x); 4 }
+        0xE0 => { let v = cpu_fetch(mut m); cpu_cmp(mut m.cpu, m.cpu.x, v); 2 }
+        0xE4 => { let a = am_zp(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.x, v); 3 }
+        0xEC => { let a = am_abs(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.x, v); 4 }
+        // LDY / STY / CPY
+        0xA0 => { m.cpu.y = cpu_fetch(mut m); cpu_set_zn(mut m.cpu, m.cpu.y); 2 }
+        0xA4 => { let a = am_zp(mut m); m.cpu.y = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.y); 3 }
+        0xAC => { let a = am_abs(mut m); m.cpu.y = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.y); 4 }
+        0xB4 => { let a = am_zpx(mut m); m.cpu.y = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.y); 4 }
+        0xBC => { let (a, x) = am_absx(mut m); m.cpu.y = bus_read(mut m, a); cpu_set_zn(mut m.cpu, m.cpu.y); if x { 5 } else { 4 } }
+        0x84 => { let a = am_zp(mut m); bus_write(mut m, a, m.cpu.y); 3 }
+        0x8C => { let a = am_abs(mut m); bus_write(mut m, a, m.cpu.y); 4 }
+        0x94 => { let a = am_zpx(mut m); bus_write(mut m, a, m.cpu.y); 4 }
+        0xC0 => { let v = cpu_fetch(mut m); cpu_cmp(mut m.cpu, m.cpu.y, v); 2 }
+        0xC4 => { let a = am_zp(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.y, v); 3 }
+        0xCC => { let a = am_abs(mut m); let v = bus_read(mut m, a); cpu_cmp(mut m.cpu, m.cpu.y, v); 4 }
+        // BIT
+        0x24 | 0x2C => {
+            let a = if op == 0x24 { am_zp(mut m) } else { am_abs(mut m) }
+            let v = bus_read(mut m, a)
+            m.cpu.p &= ~(FLAG_Z | FLAG_V | FLAG_N)
+            if (m.cpu.a & v) == 0 { m.cpu.p |= FLAG_Z }
+            m.cpu.p |= v & (FLAG_V | FLAG_N)
+            if op == 0x24 { 3 } else { 4 }
+        }
+        // Shifts & rotates on A
+        0x0A => { m.cpu.a = cpu_asl(mut m.cpu, m.cpu.a); 2 }
+        0x2A => { m.cpu.a = cpu_rol(mut m.cpu, m.cpu.a); 2 }
+        0x4A => { m.cpu.a = cpu_lsr(mut m.cpu, m.cpu.a); 2 }
+        0x6A => { m.cpu.a = cpu_ror(mut m.cpu, m.cpu.a); 2 }
+        // RMW memory ops: ASL
+        0x06 => { let a = am_zp(mut m); cpu_rmw(mut m, a, 0); 5 }
+        0x0E => { let a = am_abs(mut m); cpu_rmw(mut m, a, 0); 6 }
+        0x16 => { let a = am_zpx(mut m); cpu_rmw(mut m, a, 0); 6 }
+        0x1E => { let a = am_write_absx(mut m); cpu_rmw(mut m, a, 0); 7 }
+        // LSR
+        0x46 => { let a = am_zp(mut m); cpu_rmw(mut m, a, 1); 5 }
+        0x4E => { let a = am_abs(mut m); cpu_rmw(mut m, a, 1); 6 }
+        0x56 => { let a = am_zpx(mut m); cpu_rmw(mut m, a, 1); 6 }
+        0x5E => { let a = am_write_absx(mut m); cpu_rmw(mut m, a, 1); 7 }
+        // ROL
+        0x26 => { let a = am_zp(mut m); cpu_rmw(mut m, a, 2); 5 }
+        0x2E => { let a = am_abs(mut m); cpu_rmw(mut m, a, 2); 6 }
+        0x36 => { let a = am_zpx(mut m); cpu_rmw(mut m, a, 2); 6 }
+        0x3E => { let a = am_write_absx(mut m); cpu_rmw(mut m, a, 2); 7 }
+        // ROR
+        0x66 => { let a = am_zp(mut m); cpu_rmw(mut m, a, 3); 5 }
+        0x6E => { let a = am_abs(mut m); cpu_rmw(mut m, a, 3); 6 }
+        0x76 => { let a = am_zpx(mut m); cpu_rmw(mut m, a, 3); 6 }
+        0x7E => { let a = am_write_absx(mut m); cpu_rmw(mut m, a, 3); 7 }
+        // INC
+        0xE6 => { let a = am_zp(mut m); cpu_rmw(mut m, a, 4); 5 }
+        0xEE => { let a = am_abs(mut m); cpu_rmw(mut m, a, 4); 6 }
+        0xF6 => { let a = am_zpx(mut m); cpu_rmw(mut m, a, 4); 6 }
+        0xFE => { let a = am_write_absx(mut m); cpu_rmw(mut m, a, 4); 7 }
+        // DEC
+        0xC6 => { let a = am_zp(mut m); cpu_rmw(mut m, a, 5); 5 }
+        0xCE => { let a = am_abs(mut m); cpu_rmw(mut m, a, 5); 6 }
+        0xD6 => { let a = am_zpx(mut m); cpu_rmw(mut m, a, 5); 6 }
+        0xDE => { let a = am_write_absx(mut m); cpu_rmw(mut m, a, 5); 7 }
+        // Transfers & reg inc/dec
+        0xAA => { m.cpu.x = m.cpu.a; cpu_set_zn(mut m.cpu, m.cpu.x); 2 }
+        0xA8 => { m.cpu.y = m.cpu.a; cpu_set_zn(mut m.cpu, m.cpu.y); 2 }
+        0xBA => { m.cpu.x = m.cpu.sp; cpu_set_zn(mut m.cpu, m.cpu.x); 2 }
+        0x8A => { m.cpu.a = m.cpu.x; cpu_set_zn(mut m.cpu, m.cpu.a); 2 }
+        0x9A => { m.cpu.sp = m.cpu.x; 2 }
+        0x98 => { m.cpu.a = m.cpu.y; cpu_set_zn(mut m.cpu, m.cpu.a); 2 }
+        0xE8 => { m.cpu.x += 1; cpu_set_zn(mut m.cpu, m.cpu.x); 2 }
+        0xC8 => { m.cpu.y += 1; cpu_set_zn(mut m.cpu, m.cpu.y); 2 }
+        0xCA => { m.cpu.x -= 1; cpu_set_zn(mut m.cpu, m.cpu.x); 2 }
+        0x88 => { m.cpu.y -= 1; cpu_set_zn(mut m.cpu, m.cpu.y); 2 }
+        // Stack ops
+        0x48 => { cpu_push(mut m, m.cpu.a); 3 }
+        0x08 => { cpu_push(mut m, m.cpu.p | FLAG_B | FLAG_U); 3 }
+        0x68 => { m.cpu.a = cpu_pop(mut m); cpu_set_zn(mut m.cpu, m.cpu.a); 4 }
+        0x28 => { m.cpu.p = (cpu_pop(mut m) & ~FLAG_B) | FLAG_U; 4 }
+        // Jumps & subroutines
+        0x4C => { m.cpu.pc = cpu_fetch16(mut m); 3 }
+        0x6C => { let p = cpu_fetch16(mut m); m.cpu.pc = cpu_read16_bug(mut m, p); 5 }
+        0x20 => { let target = cpu_fetch16(mut m); cpu_push16(mut m, m.cpu.pc - 1); m.cpu.pc = target; 6 }
+        0x60 => { m.cpu.pc = cpu_pop16(mut m) + 1; 6 }
+        0x40 => {
+            m.cpu.p = (cpu_pop(mut m) & ~FLAG_B) | FLAG_U
+            m.cpu.pc = cpu_pop16(mut m)
+            6
+        }
+        // Branches
+        0x10 => cpu_branch(mut m, (m.cpu.p & FLAG_N) == 0)
+        0x30 => cpu_branch(mut m, (m.cpu.p & FLAG_N) != 0)
+        0x50 => cpu_branch(mut m, (m.cpu.p & FLAG_V) == 0)
+        0x70 => cpu_branch(mut m, (m.cpu.p & FLAG_V) != 0)
+        0x90 => cpu_branch(mut m, (m.cpu.p & FLAG_C) == 0)
+        0xB0 => cpu_branch(mut m, (m.cpu.p & FLAG_C) != 0)
+        0xD0 => cpu_branch(mut m, (m.cpu.p & FLAG_Z) == 0)
+        0xF0 => cpu_branch(mut m, (m.cpu.p & FLAG_Z) != 0)
+        // Flags
+        0x18 => { m.cpu.p &= ~FLAG_C; 2 }
+        0x38 => { m.cpu.p |= FLAG_C; 2 }
+        0x58 => { m.cpu.p &= ~FLAG_I; 2 }
+        0x78 => { m.cpu.p |= FLAG_I; 2 }
+        0xB8 => { m.cpu.p &= ~FLAG_V; 2 }
+        0xD8 => { m.cpu.p &= ~FLAG_D; 2 }
+        0xF8 => { m.cpu.p |= FLAG_D; 2 }
+        // Official & unofficial NOPs
+        0xEA | 0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA => 2
+        0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 => { let _ = cpu_fetch(mut m); 2 }
+        0x04 | 0x44 | 0x64 => { let _ = am_zp(mut m); 3 }
+        0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => { let _ = am_zpx(mut m); 4 }
+        0x0C => { let a = am_abs(mut m); let _ = bus_read(mut m, a); 4 }
+        0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC => {
+            let (a, x) = am_absx(mut m)
+            let _ = bus_read(mut m, a)
+            if x { 5 } else { 4 }
+        }
+        // Unofficial LAX
+        0xA3 => { let a = am_indx(mut m); let v = bus_read(mut m, a); m.cpu.a = v; m.cpu.x = v; cpu_set_zn(mut m.cpu, v); 6 }
+        0xA7 => { let a = am_zp(mut m); let v = bus_read(mut m, a); m.cpu.a = v; m.cpu.x = v; cpu_set_zn(mut m.cpu, v); 3 }
+        0xAF => { let a = am_abs(mut m); let v = bus_read(mut m, a); m.cpu.a = v; m.cpu.x = v; cpu_set_zn(mut m.cpu, v); 4 }
+        0xB3 => { let (a, x) = am_indy(mut m); let v = bus_read(mut m, a); m.cpu.a = v; m.cpu.x = v; cpu_set_zn(mut m.cpu, v); if x { 6 } else { 5 } }
+        0xB7 => { let a = am_zpy(mut m); let v = bus_read(mut m, a); m.cpu.a = v; m.cpu.x = v; cpu_set_zn(mut m.cpu, v); 4 }
+        0xBF => { let (a, x) = am_absy(mut m); let v = bus_read(mut m, a); m.cpu.a = v; m.cpu.x = v; cpu_set_zn(mut m.cpu, v); if x { 5 } else { 4 } }
+        // Unofficial SAX
+        0x83 => { let a = am_indx(mut m); bus_write(mut m, a, m.cpu.a & m.cpu.x); 6 }
+        0x87 => { let a = am_zp(mut m); bus_write(mut m, a, m.cpu.a & m.cpu.x); 3 }
+        0x8F => { let a = am_abs(mut m); bus_write(mut m, a, m.cpu.a & m.cpu.x); 4 }
+        0x97 => { let a = am_zpy(mut m); bus_write(mut m, a, m.cpu.a & m.cpu.x); 4 }
+        // Unofficial SLO
+        0x03 => { let a = am_indx(mut m); cpu_unofficial_rmw(mut m, a, 0); 8 }
+        0x07 => { let a = am_zp(mut m); cpu_unofficial_rmw(mut m, a, 0); 5 }
+        0x0F => { let a = am_abs(mut m); cpu_unofficial_rmw(mut m, a, 0); 6 }
+        0x13 => { let a = am_write_indy(mut m); cpu_unofficial_rmw(mut m, a, 0); 8 }
+        0x17 => { let a = am_zpx(mut m); cpu_unofficial_rmw(mut m, a, 0); 6 }
+        0x1B => { let a = am_write_absy(mut m); cpu_unofficial_rmw(mut m, a, 0); 7 }
+        0x1F => { let a = am_write_absx(mut m); cpu_unofficial_rmw(mut m, a, 0); 7 }
+        // Unofficial RLA
+        0x23 => { let a = am_indx(mut m); cpu_unofficial_rmw(mut m, a, 1); 8 }
+        0x27 => { let a = am_zp(mut m); cpu_unofficial_rmw(mut m, a, 1); 5 }
+        0x2F => { let a = am_abs(mut m); cpu_unofficial_rmw(mut m, a, 1); 6 }
+        0x33 => { let a = am_write_indy(mut m); cpu_unofficial_rmw(mut m, a, 1); 8 }
+        0x37 => { let a = am_zpx(mut m); cpu_unofficial_rmw(mut m, a, 1); 6 }
+        0x3B => { let a = am_write_absy(mut m); cpu_unofficial_rmw(mut m, a, 1); 7 }
+        0x3F => { let a = am_write_absx(mut m); cpu_unofficial_rmw(mut m, a, 1); 7 }
+        // Unofficial SRE
+        0x43 => { let a = am_indx(mut m); cpu_unofficial_rmw(mut m, a, 2); 8 }
+        0x47 => { let a = am_zp(mut m); cpu_unofficial_rmw(mut m, a, 2); 5 }
+        0x4F => { let a = am_abs(mut m); cpu_unofficial_rmw(mut m, a, 2); 6 }
+        0x53 => { let a = am_write_indy(mut m); cpu_unofficial_rmw(mut m, a, 2); 8 }
+        0x57 => { let a = am_zpx(mut m); cpu_unofficial_rmw(mut m, a, 2); 6 }
+        0x5B => { let a = am_write_absy(mut m); cpu_unofficial_rmw(mut m, a, 2); 7 }
+        0x5F => { let a = am_write_absx(mut m); cpu_unofficial_rmw(mut m, a, 2); 7 }
+        // Unofficial RRA
+        0x63 => { let a = am_indx(mut m); cpu_unofficial_rmw(mut m, a, 3); 8 }
+        0x67 => { let a = am_zp(mut m); cpu_unofficial_rmw(mut m, a, 3); 5 }
+        0x6F => { let a = am_abs(mut m); cpu_unofficial_rmw(mut m, a, 3); 6 }
+        0x73 => { let a = am_write_indy(mut m); cpu_unofficial_rmw(mut m, a, 3); 8 }
+        0x77 => { let a = am_zpx(mut m); cpu_unofficial_rmw(mut m, a, 3); 6 }
+        0x7B => { let a = am_write_absy(mut m); cpu_unofficial_rmw(mut m, a, 3); 7 }
+        0x7F => { let a = am_write_absx(mut m); cpu_unofficial_rmw(mut m, a, 3); 7 }
+        // Unofficial DCP
+        0xC3 => { let a = am_indx(mut m); cpu_unofficial_rmw(mut m, a, 4); 8 }
+        0xC7 => { let a = am_zp(mut m); cpu_unofficial_rmw(mut m, a, 4); 5 }
+        0xCF => { let a = am_abs(mut m); cpu_unofficial_rmw(mut m, a, 4); 6 }
+        0xD3 => { let a = am_write_indy(mut m); cpu_unofficial_rmw(mut m, a, 4); 8 }
+        0xD7 => { let a = am_zpx(mut m); cpu_unofficial_rmw(mut m, a, 4); 6 }
+        0xDB => { let a = am_write_absy(mut m); cpu_unofficial_rmw(mut m, a, 4); 7 }
+        0xDF => { let a = am_write_absx(mut m); cpu_unofficial_rmw(mut m, a, 4); 7 }
+        // Unofficial ISB
+        0xE3 => { let a = am_indx(mut m); cpu_unofficial_rmw(mut m, a, 5); 8 }
+        0xE7 => { let a = am_zp(mut m); cpu_unofficial_rmw(mut m, a, 5); 5 }
+        0xEF => { let a = am_abs(mut m); cpu_unofficial_rmw(mut m, a, 5); 6 }
+        0xF3 => { let a = am_write_indy(mut m); cpu_unofficial_rmw(mut m, a, 5); 8 }
+        0xF7 => { let a = am_zpx(mut m); cpu_unofficial_rmw(mut m, a, 5); 6 }
+        0xFB => { let a = am_write_absy(mut m); cpu_unofficial_rmw(mut m, a, 5); 7 }
+        0xFF => { let a = am_write_absx(mut m); cpu_unofficial_rmw(mut m, a, 5); 7 }
+        // Unofficial immediate ops: ANC, ALR, ARR, AXS
+        0x0B | 0x2B => {
+            m.cpu.a &= cpu_fetch(mut m)
+            cpu_set_zn(mut m.cpu, m.cpu.a)
+            if (m.cpu.p & FLAG_N) != 0 { m.cpu.p |= FLAG_C } else { m.cpu.p &= ~FLAG_C }
+            2
+        }
+        0x4B => {
+            m.cpu.a &= cpu_fetch(mut m)
+            m.cpu.a = cpu_lsr(mut m.cpu, m.cpu.a)
+            2
+        }
+        0x6B => {
+            m.cpu.a &= cpu_fetch(mut m)
+            m.cpu.a = cpu_ror(mut m.cpu, m.cpu.a)
+            let b6 = (m.cpu.a >> 6) & 1
+            let b5 = (m.cpu.a >> 5) & 1
+            if b6 != 0 { m.cpu.p |= FLAG_C } else { m.cpu.p &= ~FLAG_C }
+            if (b6 ^ b5) != 0 { m.cpu.p |= FLAG_V } else { m.cpu.p &= ~FLAG_V }
+            2
+        }
+        0xCB => {
+            let v = cpu_fetch(mut m)
+            let t = m.cpu.a & m.cpu.x
+            if t >= v { m.cpu.p |= FLAG_C } else { m.cpu.p &= ~FLAG_C }
+            m.cpu.x = t - v
+            cpu_set_zn(mut m.cpu, m.cpu.x)
+            2
+        }
+        // Model the $FF variant of the unstable XAA and ATX immediate instructions.
+        0x8B => {
+            m.cpu.a = m.cpu.x & cpu_fetch(mut m)
+            cpu_set_zn(mut m.cpu, m.cpu.a)
+            2
+        }
+        0xAB => {
+            let v = cpu_fetch(mut m)
+            m.cpu.a = v
+            m.cpu.x = v
+            cpu_set_zn(mut m.cpu, v)
+            2
+        }
+        // Unofficial unstable high-byte stores: SHA/SHX/SHY/TAS
+        0x93 => {
+            let zp = cpu_fetch(mut m).to_u16()
+            let base = cpu_read16_bug(mut m, zp)
+            cpu_high_store(mut m, base, m.cpu.y, m.cpu.a & m.cpu.x)
+            6
+        }
+        0x9B => {
+            let base = cpu_fetch16(mut m)
+            m.cpu.sp = m.cpu.a & m.cpu.x
+            cpu_high_store(mut m, base, m.cpu.y, m.cpu.sp)
+            5
+        }
+        0x9C => {
+            let base = cpu_fetch16(mut m)
+            cpu_high_store(mut m, base, m.cpu.x, m.cpu.y)
+            5
+        }
+        0x9E => {
+            let base = cpu_fetch16(mut m)
+            cpu_high_store(mut m, base, m.cpu.y, m.cpu.x)
+            5
+        }
+        0x9F => {
+            let base = cpu_fetch16(mut m)
+            cpu_high_store(mut m, base, m.cpu.y, m.cpu.a & m.cpu.x)
+            5
+        }
+        // LAS transfers memory AND the stack pointer to A, X, and SP.
+        0xBB => {
+            let (a, x) = am_absy(mut m)
+            let v = bus_read(mut m, a) & m.cpu.sp
+            m.cpu.a = v
+            m.cpu.x = v
+            m.cpu.sp = v
+            cpu_set_zn(mut m.cpu, v)
+            if x { 5 } else { 4 }
+        }
+        // KIL / JAM
+        0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 | 0x92 | 0xB2 | 0xD2 | 0xF2 => {
+            m.cpu.jammed = true
+            2
+        }
+    }
+}

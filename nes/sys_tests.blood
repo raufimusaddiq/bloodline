@@ -1,0 +1,86 @@
+namespace nes
+
+test "OAM DMA copies 256 bytes and stalls CPU" {
+    let m = Machine.new()
+    for i in 0..256u64 { m.ram[0x0200 + i] = (i ^ 0x5A).to_u8() }
+    bus_write(mut m, 0x4014, 0x02)
+    assert m.ppu.oam[0] == 0x5A
+    assert m.ppu.oam[255] == 0xA5
+    assert m.dma_stall >= 513
+}
+
+test "two-player joypad strobe and serial shift registers" {
+    let m = Machine.new()
+    m.pad[0] = 0b1010_0101
+    m.pad[1] = 0b0101_1010
+    bus_write(mut m, 0x4016, 1)
+    bus_write(mut m, 0x4016, 0)
+    let got0: u8 = 0
+    let got1: u8 = 0
+    for i in 0..8u8 {
+        let r0 = bus_read(mut m, 0x4016)
+        let r1 = bus_read(mut m, 0x4017)
+        assert (r0 & 0x40) != 0 && (r1 & 0x40) != 0
+        got0 |= (r0 & 1) << i
+        got1 |= (r1 & 1) << i
+    }
+    assert got0 == 0b1010_0101
+    assert got1 == 0b0101_1010
+    // After 8 reads, subsequent reads return 1 (bit 0)
+    assert (bus_read(mut m, 0x4016) & 1) == 1
+}
+
+test "PAL PPU runs 16/5 dots per CPU cycle with phase carry" {
+    let m = cpu_test_machine([0xA9, 0x00, 0xEA, 0xA9, 0x00, 0xEA, 0xEA, 0xEA])
+    m.cart.pal = true
+    m.ppu.pal = true
+    m.ppu.scanline = 10
+    m.ppu.dot = 0
+    // 3 instructions x 2 cycles = 6 CPU cycles => 96/5 = 19 dots, phase 1
+    for _ in 0..3 { let _ = sys_step(mut m) }
+    assert m.ppu.dot == 19
+    assert m.ppu_phase == 1
+    // +4 CPU cycles => total 10 cycles = 32 dots, phase 0
+    for _ in 0..2 { let _ = sys_step(mut m) }
+    assert m.ppu.dot == 32
+    assert m.ppu_phase == 0
+}
+
+test "PPU status read happens on the instruction's bus cycle, suppressing VBL" {
+    // $8000: LDA $2002 (4 cycles, 12 PPU dots)
+    let m = cpu_test_machine([0xAD, 0x02, 0x20])
+    ppu_reg_write(mut m.ppu, mut m.cart, 0, 0x80)
+    m.ppu.scanline = 240
+    m.ppu.dot = 332
+    let cyc = sys_step(mut m)
+    assert cyc == 4
+    assert m.ppu.scanline == 241
+    assert m.ppu.dot == 3
+    assert (m.ppu.status & 0x80) == 0
+    assert !m.ppu.nmi_line
+    assert !m.nmi_pending
+}
+
+test "enabling NMI during VBlank is serviced after the next instruction" {
+    // $8000: LDA #$80; STA $2000; STX $20; LDA $20
+    // $8020: INC $20; RTI
+    let m = cpu_test_machine([0xA9, 0x80, 0x8D, 0x00, 0x20, 0x86, 0x20, 0xA5, 0x20])
+    m.cart.prg[0x7FFA] = 0x20
+    m.cart.prg[0x7FFB] = 0x80
+    m.cart.prg[0x20] = 0xE6
+    m.cart.prg[0x21] = 0x20
+    m.cart.prg[0x22] = 0x40
+    m.ppu.status = 0x80
+    m.ppu.nmi_occurred = true
+    let _ = sys_step(mut m) // LDA #$80
+    let _ = sys_step(mut m) // STA $2000 enables NMI while VBL set
+    assert !m.nmi_pending
+    let _ = sys_step(mut m) // STX $20 is the next instruction
+    assert m.ram[0x20] == 0
+    assert m.nmi_pending
+    assert m.cpu.pc == 0x8007
+    assert sys_step(mut m) == 7 // NMI entry after STX
+    assert m.cpu.pc == 0x8020
+    let _ = sys_step(mut m) // INC $20
+    assert m.ram[0x20] == 1
+}

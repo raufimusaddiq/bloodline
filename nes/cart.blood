@@ -1,0 +1,609 @@
+namespace nes
+
+// Cartridge parsing (iNES 1.0 / NES 2.0), battery PRG-RAM, and common mappers.
+
+pub const CART_MIRROR_H: u32 = 0
+pub const CART_MIRROR_V: u32 = 1
+pub const CART_MIRROR_SINGLE0: u32 = 2
+pub const CART_MIRROR_SINGLE1: u32 = 3
+pub const CART_MIRROR_FOUR: u32 = 4
+
+pub const CART_ROM_MAX: u64 = 16_777_216
+
+pub struct Cart {
+    pub prg: Vec<u8>
+    pub chr: Vec<u8>
+    pub prg_ram: Vec<u8>
+    pub chr_is_ram: bool
+    pub mapper: u32
+    pub mirroring: u32
+    pub pal: bool
+    pub save_len: u64
+    pub changed: u64
+    pub prg_banks_16k: u32
+    pub prg_banks_8k: u32
+    pub chr_banks_8k: u32
+    pub chr_banks_4k: u32
+    pub chr_banks_1k: u32
+    // Mapper 1 (MMC1)
+    pub m1_shift: u8
+    pub m1_count: u8
+    pub m1_ctrl: u8
+    pub m1_chr0: u8
+    pub m1_chr1: u8
+    pub m1_prg: u8
+    pub m1_ram_disable: bool
+    // Mapper 2 / 3 / 7 / 11 / 66 / 71
+    pub bank_reg: u32
+    pub chr_reg: u32
+    // Mapper 4 (MMC3)
+    pub m3_select: u8
+    pub m3_regs: [u8; 8]
+    pub m3_ram_ctrl: u8
+    pub m3_irq_latch: u8
+    pub m3_irq_counter: u8
+    pub m3_irq_reload: bool
+    pub m3_irq_enable: bool
+    pub m3_irq_pending: bool
+    pub m3_a12: bool
+    pub m3_a12_low: u32
+    // Mapper 9 (MMC2) / 10 (MMC4)
+    pub m9_prg: u8
+    pub m9_chr_fd0: u8
+    pub m9_chr_fe0: u8
+    pub m9_chr_fd1: u8
+    pub m9_chr_fe1: u8
+    pub m9_latch0: u8
+    pub m9_latch1: u8
+    pub prg_ram_enable: bool
+}
+
+pub fn Cart.new() -> Cart {
+    Cart {
+        prg: []
+        chr: Vec.zeroed_u8(8192)
+        prg_ram: Vec.zeroed_u8(8192)
+        chr_is_ram: true
+        mapper: 0
+        mirroring: CART_MIRROR_H
+        pal: false
+        save_len: 0
+        changed: 0
+        prg_banks_16k: 0
+        prg_banks_8k: 0
+        chr_banks_8k: 1
+        chr_banks_4k: 2
+        chr_banks_1k: 8
+        m1_shift: 0
+        m1_count: 0
+        m1_ctrl: 0x0C
+        m1_chr0: 0
+        m1_chr1: 0
+        m1_prg: 0
+        m1_ram_disable: false
+        bank_reg: 0
+        chr_reg: 0
+        m3_select: 0
+        m3_regs: [0; 8]
+        m3_ram_ctrl: 0x80
+        m3_irq_latch: 0
+        m3_irq_counter: 0
+        m3_irq_reload: false
+        m3_irq_enable: false
+        m3_irq_pending: false
+        m3_a12: false
+        m3_a12_low: 0
+        m9_prg: 0
+        m9_chr_fd0: 0
+        m9_chr_fe0: 0
+        m9_chr_fd1: 0
+        m9_chr_fe1: 0
+        m9_latch0: 0xFE
+        m9_latch1: 0xFE
+        prg_ram_enable: true
+    }
+}
+
+pub fn cart_mapper_supported(mapper: u32) -> bool {
+    match mapper {
+        0 | 1 | 2 | 3 | 4 | 7 | 9 | 10 | 11 | 66 | 71 => true
+        _ => false
+    }
+}
+
+pub fn cart_reset(mut c: Cart) {
+    c.m1_shift = 0
+    c.m1_count = 0
+    c.m1_ctrl = 0x0C
+    c.m1_chr0 = 0
+    c.m1_chr1 = 0
+    c.m1_prg = 0
+    c.m1_ram_disable = false
+    c.bank_reg = 0
+    c.chr_reg = 0
+    c.m3_select = 0
+    for i in 0..8u64 { c.m3_regs[i] = 0 }
+    c.m3_ram_ctrl = 0x80
+    c.m3_irq_latch = 0
+    c.m3_irq_counter = 0
+    c.m3_irq_reload = false
+    c.m3_irq_enable = false
+    c.m3_irq_pending = false
+    c.m3_a12 = false
+    c.m3_a12_low = 0
+    c.m9_prg = 0
+    c.m9_chr_fd0 = 0
+    c.m9_chr_fe0 = 0
+    c.m9_chr_fd1 = 0
+    c.m9_chr_fe1 = 0
+    c.m9_latch0 = 0xFE
+    c.m9_latch1 = 0xFE
+    c.prg_ram_enable = true
+}
+
+priv fn cart_parse_ram_size(byte: u8) -> u64 {
+    let shift = (byte & 0x0F).to_u32()
+    if shift == 0 { 0 } else { 64u64 << shift }
+}
+
+pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
+    if data.len() < 16 {
+        return .Err("This file is too small to be a NES game.")
+    }
+    if data.len() > CART_ROM_MAX {
+        return .Err("A NES game is at most 16 MB.")
+    }
+    if data[0] != 'N' || data[1] != 'E' || data[2] != 'S' || data[3] != 0x1A {
+        return .Err("This is not a NES game.")
+    }
+    let flags6 = data[6]
+    let raw_flags7 = data[7]
+    let is_nes2 = (raw_flags7 & 0x0C) == 0x08
+    // Some old dumpers wrote "DiskDude!" over bytes 7–15, including the RAM count.
+    let dirty = !is_nes2 && (data[12] != 0 || data[13] != 0 || data[14] != 0 || data[15] != 0)
+    let flags7 = if dirty { 0u8 } else { raw_flags7 }
+    let mapper = ((flags6 >> 4).to_u32()) | (flags7 & 0xF0).to_u32()
+    if is_nes2 {
+        mapper |= (data[8] & 0x0F).to_u32() << 8
+    }
+    if !cart_mapper_supported(mapper) {
+        return .Err("This NES game uses mapper ${mapper}, which is not supported yet.")
+    }
+    let has_trainer = (flags6 & 0x04) != 0
+    let has_battery = (flags6 & 0x02) != 0
+    let mirroring = if (flags6 & 0x08) != 0 {
+        CART_MIRROR_FOUR
+    } else if (flags6 & 0x01) != 0 {
+        CART_MIRROR_V
+    } else {
+        CART_MIRROR_H
+    }
+    let prg_units = data[4].to_u64()
+    let chr_units = data[5].to_u64()
+    if is_nes2 {
+        let prg_msb = (data[9] & 0x0F).to_u64()
+        let chr_msb = (data[9] >> 4).to_u64()
+        if prg_msb == 0x0F {
+            return .Err("This NES 2.0 ROM size format is not supported.")
+        }
+        prg_units |= prg_msb << 8
+        if chr_msb == 0x0F {
+            return .Err("This NES 2.0 CHR size format is not supported.")
+        }
+        chr_units |= chr_msb << 8
+    }
+    let prg_size = prg_units * 16384
+    let chr_size = chr_units * 8192
+    if prg_size == 0 || prg_size > CART_ROM_MAX {
+        return .Err("This NES game has an invalid program size.")
+    }
+    let offset: u64 = if has_trainer { 16 + 512 } else { 16 }
+    if data.len() < offset + prg_size {
+        return .Err("This NES game file is incomplete.")
+    }
+    let prg = Vec.with_capacity<u8>(prg_size)
+    for i in 0..prg_size { prg.push(data[offset + i]) }
+    let chr_is_ram = chr_size == 0
+    let chr: Vec<u8> = if chr_is_ram {
+        Vec.zeroed_u8(8192)
+    } else {
+        if data.len() < offset + prg_size + chr_size {
+            return .Err("This NES game file is incomplete.")
+        }
+        let v = Vec.with_capacity<u8>(chr_size)
+        for i in 0..chr_size { v.push(data[offset + prg_size + i]) }
+        v
+    }
+    let pal = if is_nes2 {
+        (data[12] & 0x03) == 1
+    } else {
+        !dirty && ((data[9] & 0x01) != 0 || (data[10] & 0x03) == 2)
+    }
+    // Bank zero starts in battery-backed memory. Only that prefix belongs in a save.
+    let (ram_size, save_len) = if is_nes2 {
+        let volatile = cart_parse_ram_size(data[10])
+        let persistent = cart_parse_ram_size(data[10] >> 4)
+        (persistent + volatile, persistent)
+    } else {
+        let units: u64 = if dirty || data[8] == 0 { 1 } else { data[8].to_u64() }
+        let size = units * 8192
+        (size, if has_battery { size } else { 0u64 })
+    }
+    if ram_size > 32768 {
+        return .Err("This NES game needs more than 32 KB of program RAM.")
+    }
+    c.prg = move prg
+    c.chr = move chr
+    c.prg_ram = Vec.zeroed_u8(ram_size)
+    c.chr_is_ram = chr_is_ram
+    c.mapper = mapper
+    c.mirroring = mirroring
+    c.pal = pal
+    c.save_len = save_len
+    c.changed = 0
+    c.prg_banks_16k = std.num.max((prg_size / 16384).to_u32(), 1)
+    c.prg_banks_8k = std.num.max((prg_size / 8192).to_u32(), 1)
+    c.chr_banks_8k = std.num.max((c.chr.len() / 8192).to_u32(), 1)
+    c.chr_banks_4k = std.num.max((c.chr.len() / 4096).to_u32(), 1)
+    c.chr_banks_1k = std.num.max((c.chr.len() / 1024).to_u32(), 1)
+    cart_reset(mut c)
+    .Ok(())
+}
+
+pub fn cart_load_save(mut c: Cart, data: [u8]) -> bool {
+    let n = c.save_len
+    // Mixed NES 2.0 dumps from earlier builds include volatile bytes after the save.
+    let legacy = c.prg_ram.len() > n && data.len() == std.num.max(c.prg_ram.len(), 8192u64)
+    if n == 0 || (data.len() != n && !legacy) { return false }
+    for i in 0..n { c.prg_ram[i] = data[i] }
+    true
+}
+
+pub fn cart_save_read(c: Cart, mut out: [u8]) -> u64 {
+    let n = c.save_len
+    if n == 0 || out.len() < n { return 0 }
+    for i in 0..n { out[i] = c.prg_ram[i] }
+    n
+}
+
+@overflow(wrap)
+priv fn cart_prg_ram_offset(c: Cart, addr: u16) -> u64 {
+    let base = (addr - 0x6000).to_u64()
+    let size = c.prg_ram.len()
+    if c.mapper == 1 && size > 8192 {
+        let banks = (size + 8191) / 8192
+        let bank = ((c.m1_chr0 >> 2) & 0x03).to_u64() % banks
+        let start = bank * 8192
+        // Mirror a short final bank within itself so it cannot wrap into the save.
+        start + base % std.num.min(8192u64, size - start)
+    } else {
+        base % size
+    }
+}
+
+@overflow(wrap)
+priv fn cart_m1_prg_offset(c: Cart, addr: u16) -> u64 {
+    let prg_mode = (c.m1_ctrl >> 2) & 0x03
+    // SUROM/SXROM: 512 KiB PRG with CHR RAM takes PRG A18 from CHR0 bit 4.
+    let surom = c.prg.len() == 524288 && c.chr_is_ram
+    let outer: u32 = if surom { (c.m1_chr0 & 0x10).to_u32() } else { 0 }
+    let bank = (c.m1_prg & 0x0F).to_u32() | outer
+    let last = if surom { 15 | outer } else { c.prg_banks_16k - 1 }
+    let which: u32 = if prg_mode < 2 {
+        let b32 = bank & 0x1E
+        if addr < 0xC000 { b32 } else { b32 + 1 }
+    } else if prg_mode == 2 {
+        if addr < 0xC000 { outer } else { bank }
+    } else {
+        if addr < 0xC000 { bank } else { last }
+    }
+    ((which % c.prg_banks_16k).to_u64() * 16384) + ((addr & 0x3FFF).to_u64())
+}
+
+@overflow(wrap)
+priv fn cart_m3_prg_offset(c: Cart, addr: u16) -> u64 {
+    let slot = ((addr - 0x8000) >> 13).to_u32()
+    let mode = (c.m3_select & 0x40) != 0
+    let last = c.prg_banks_8k - 1
+    let second_last = if c.prg_banks_8k >= 2 { c.prg_banks_8k - 2 } else { 0 }
+    let r6 = (c.m3_regs[6] & 0x3F).to_u32()
+    let r7 = (c.m3_regs[7] & 0x3F).to_u32()
+    let which: u32 = match slot {
+        0 => if mode { second_last } else { r6 }
+        1 => r7
+        2 => if mode { r6 } else { second_last }
+        _ => last
+    }
+    ((which % c.prg_banks_8k).to_u64() * 8192) + ((addr & 0x1FFF).to_u64())
+}
+
+@overflow(wrap)
+pub fn cart_cpu_read(c: Cart, addr: u16) -> u8 {
+    if addr >= 0x6000 && addr < 0x8000 {
+        if c.mapper == 1 && c.m1_ram_disable { return 0 }
+        if c.mapper == 4 && (c.m3_ram_ctrl & 0x80) == 0 { return 0 }
+        if c.prg_ram.len() == 0 { return 0 }
+        return c.prg_ram[cart_prg_ram_offset(c, addr)]
+    }
+    if addr < 0x8000 || c.prg.len() == 0 { return 0 }
+    let off: u64 = match c.mapper {
+        0 | 3 => (addr - 0x8000).to_u64() % c.prg.len()
+        1 => cart_m1_prg_offset(c, addr)
+        2 | 71 => {
+            let which = if addr < 0xC000 { c.bank_reg % c.prg_banks_16k } else { c.prg_banks_16k - 1 }
+            which.to_u64() * 16384 + (addr & 0x3FFF).to_u64()
+        }
+        4 => cart_m3_prg_offset(c, addr)
+        7 | 11 | 66 => {
+            let b32 = c.bank_reg * 32768
+            (b32.to_u64() + (addr - 0x8000).to_u64()) % c.prg.len()
+        }
+        9 => {
+            let slot = ((addr - 0x8000) >> 13).to_u32()
+            let n = c.prg_banks_8k
+            let which: u32 = match slot {
+                0 => (c.m9_prg & 0x0F).to_u32() % n
+                1 => (n - 3) % n
+                2 => (n - 2) % n
+                _ => n - 1
+            }
+            which.to_u64() * 8192 + (addr & 0x1FFF).to_u64()
+        }
+        10 => {
+            let n = c.prg_banks_16k
+            let which: u32 = if addr < 0xC000 { (c.m9_prg & 0x0F).to_u32() % n } else { n - 1 }
+            which.to_u64() * 16384 + (addr & 0x3FFF).to_u64()
+        }
+        _ => (addr - 0x8000).to_u64() % c.prg.len()
+    }
+    c.prg[off % c.prg.len()]
+}
+
+priv fn cart_m1_update_mirror(mut c: Cart) {
+    c.mirroring = match c.m1_ctrl & 0x03 {
+        0 => CART_MIRROR_SINGLE0
+        1 => CART_MIRROR_SINGLE1
+        2 => CART_MIRROR_V
+        _ => CART_MIRROR_H
+    }
+}
+
+@overflow(wrap)
+priv fn cart_m1_write(mut c: Cart, addr: u16, val: u8) {
+    if (val & 0x80) != 0 {
+        c.m1_shift = 0
+        c.m1_count = 0
+        c.m1_ctrl |= 0x0C
+        cart_m1_update_mirror(mut c)
+        return
+    }
+    c.m1_shift = (c.m1_shift >> 1) | ((val & 1) << 4)
+    c.m1_count += 1
+    if c.m1_count < 5 { return }
+    let data = c.m1_shift
+    c.m1_shift = 0
+    c.m1_count = 0
+    if addr < 0xA000 {
+        c.m1_ctrl = data
+        cart_m1_update_mirror(mut c)
+    } else if addr < 0xC000 {
+        c.m1_chr0 = data
+    } else if addr < 0xE000 {
+        c.m1_chr1 = data
+    } else {
+        c.m1_prg = data & 0x0F
+        c.m1_ram_disable = (data & 0x10) != 0
+    }
+}
+
+priv fn cart_m3_write(mut c: Cart, addr: u16, val: u8) {
+    let even = (addr & 1) == 0
+    if addr < 0xA000 {
+        if even {
+            c.m3_select = val
+        } else {
+            let idx = (c.m3_select & 0x07).to_u64()
+            c.m3_regs[idx] = val
+        }
+    } else if addr < 0xC000 {
+        if even {
+            if c.mirroring != CART_MIRROR_FOUR {
+                c.mirroring = if (val & 1) == 0 { CART_MIRROR_V } else { CART_MIRROR_H }
+            }
+        } else {
+            c.m3_ram_ctrl = val
+        }
+    } else if addr < 0xE000 {
+        if even {
+            c.m3_irq_latch = val
+        } else {
+            c.m3_irq_counter = 0
+            c.m3_irq_reload = true
+        }
+    } else {
+        if even {
+            c.m3_irq_enable = false
+            c.m3_irq_pending = false
+        } else {
+            c.m3_irq_enable = true
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn cart_cpu_write(mut c: Cart, addr: u16, val: u8) {
+    if addr >= 0x6000 && addr < 0x8000 {
+        if c.mapper == 1 && c.m1_ram_disable { return }
+        if c.mapper == 4 && ((c.m3_ram_ctrl & 0x80) == 0 || (c.m3_ram_ctrl & 0x40) != 0) { return }
+        if c.prg_ram.len() == 0 { return }
+        let off = cart_prg_ram_offset(c, addr)
+        if c.prg_ram[off] != val {
+            c.prg_ram[off] = val
+            if off < c.save_len { c.changed += 1 }
+        }
+        return
+    }
+    if addr < 0x8000 { return }
+    match c.mapper {
+        1 => cart_m1_write(mut c, addr, val)
+        2 => { c.bank_reg = (val & 0x3F).to_u32() }
+        3 => { c.chr_reg = val.to_u32() }
+        4 => cart_m3_write(mut c, addr, val)
+        7 => {
+            c.bank_reg = (val & 0x07).to_u32()
+            c.mirroring = if (val & 0x10) != 0 { CART_MIRROR_SINGLE1 } else { CART_MIRROR_SINGLE0 }
+        }
+        9 => {
+            if addr >= 0xA000 && addr < 0xB000 { c.m9_prg = val & 0x0F }
+            else if addr >= 0xB000 && addr < 0xC000 { c.m9_chr_fd0 = val & 0x1F }
+            else if addr >= 0xC000 && addr < 0xD000 { c.m9_chr_fe0 = val & 0x1F }
+            else if addr >= 0xD000 && addr < 0xE000 { c.m9_chr_fd1 = val & 0x1F }
+            else if addr >= 0xE000 && addr < 0xF000 { c.m9_chr_fe1 = val & 0x1F }
+            else if addr >= 0xF000 { c.mirroring = if (val & 1) == 0 { CART_MIRROR_V } else { CART_MIRROR_H } }
+        }
+        10 => {
+            if addr >= 0xA000 && addr < 0xB000 { c.m9_prg = val & 0x0F }
+            else if addr >= 0xB000 && addr < 0xC000 { c.m9_chr_fd0 = val & 0x1F }
+            else if addr >= 0xC000 && addr < 0xD000 { c.m9_chr_fe0 = val & 0x1F }
+            else if addr >= 0xD000 && addr < 0xE000 { c.m9_chr_fd1 = val & 0x1F }
+            else if addr >= 0xE000 && addr < 0xF000 { c.m9_chr_fe1 = val & 0x1F }
+            else if addr >= 0xF000 { c.mirroring = if (val & 1) == 0 { CART_MIRROR_V } else { CART_MIRROR_H } }
+        }
+        11 => {
+            c.bank_reg = (val & 0x03).to_u32()
+            c.chr_reg = ((val >> 4) & 0x0F).to_u32()
+        }
+        66 => {
+            c.bank_reg = ((val >> 4) & 0x03).to_u32()
+            c.chr_reg = (val & 0x03).to_u32()
+        }
+        71 => {
+            if addr >= 0x9000 && addr < 0xA000 {
+                c.mirroring = if (val & 0x10) != 0 { CART_MIRROR_SINGLE1 } else { CART_MIRROR_SINGLE0 }
+            } else if addr >= 0xC000 {
+                c.bank_reg = (val & 0x0F).to_u32()
+            }
+        }
+        _ => ()
+    }
+}
+
+@overflow(wrap)
+priv fn cart_chr_offset(c: Cart, addr: u16) -> u64 {
+    let a = addr & 0x1FFF
+    match c.mapper {
+        1 => {
+            let mode4k = (c.m1_ctrl & 0x10) != 0
+            if !mode4k {
+                let b = ((c.m1_chr0 & 0x1E) >> 1).to_u32() % c.chr_banks_8k
+                b.to_u64() * 8192 + a.to_u64()
+            } else if a < 0x1000 {
+                let b = (c.m1_chr0 & 0x1F).to_u32() % c.chr_banks_4k
+                b.to_u64() * 4096 + a.to_u64()
+            } else {
+                let b = (c.m1_chr1 & 0x1F).to_u32() % c.chr_banks_4k
+                b.to_u64() * 4096 + (a - 0x1000).to_u64()
+            }
+        }
+        3 | 11 | 66 => {
+            let b = c.chr_reg % c.chr_banks_8k
+            b.to_u64() * 8192 + a.to_u64()
+        }
+        4 => {
+            let inv = (c.m3_select & 0x80) != 0
+            let slot = (a >> 10).to_u32()
+            let eff = if inv { slot ^ 4 } else { slot }
+            let bank: u32 = match eff {
+                0 => (c.m3_regs[0] & 0xFE).to_u32()
+                1 => (c.m3_regs[0] & 0xFE).to_u32() + 1
+                2 => (c.m3_regs[1] & 0xFE).to_u32()
+                3 => (c.m3_regs[1] & 0xFE).to_u32() + 1
+                4 => c.m3_regs[2].to_u32()
+                5 => c.m3_regs[3].to_u32()
+                6 => c.m3_regs[4].to_u32()
+                _ => c.m3_regs[5].to_u32()
+            }
+            (bank % c.chr_banks_1k).to_u64() * 1024 + (a & 0x03FF).to_u64()
+        }
+        9 | 10 => {
+            if a < 0x1000 {
+                let reg = if c.m9_latch0 == 0xFD { c.m9_chr_fd0 } else { c.m9_chr_fe0 }
+                (reg.to_u32() % c.chr_banks_4k).to_u64() * 4096 + a.to_u64()
+            } else {
+                let reg = if c.m9_latch1 == 0xFD { c.m9_chr_fd1 } else { c.m9_chr_fe1 }
+                (reg.to_u32() % c.chr_banks_4k).to_u64() * 4096 + (a - 0x1000).to_u64()
+            }
+        }
+        _ => a.to_u64() % c.chr.len()
+    }
+}
+
+pub fn cart_chr_read(c: Cart, addr: u16) -> u8 {
+    if c.chr.len() == 0 { return 0 }
+    c.chr[cart_chr_offset(c, addr) % c.chr.len()]
+}
+
+pub fn cart_chr_read_latch(mut c: Cart, addr: u16) -> u8 {
+    let val = cart_chr_read(c, addr)
+    if c.mapper == 9 {
+        let a = addr & 0x1FFF
+        if a == 0x0FD8 { c.m9_latch0 = 0xFD }
+        else if a == 0x0FE8 { c.m9_latch0 = 0xFE }
+        else if a >= 0x1FD8 && a <= 0x1FDF { c.m9_latch1 = 0xFD }
+        else if a >= 0x1FE8 && a <= 0x1FEF { c.m9_latch1 = 0xFE }
+    } else if c.mapper == 10 {
+        let a = addr & 0x1FFF
+        if a >= 0x0FD8 && a <= 0x0FDF { c.m9_latch0 = 0xFD }
+        else if a >= 0x0FE8 && a <= 0x0FEF { c.m9_latch0 = 0xFE }
+        else if a >= 0x1FD8 && a <= 0x1FDF { c.m9_latch1 = 0xFD }
+        else if a >= 0x1FE8 && a <= 0x1FEF { c.m9_latch1 = 0xFE }
+    }
+    val
+}
+
+pub fn cart_chr_write(mut c: Cart, addr: u16, val: u8) {
+    if !c.chr_is_ram || c.chr.len() == 0 { return }
+    let off = cart_chr_offset(c, addr) % c.chr.len()
+    c.chr[off] = val
+}
+
+// MMC3 ignores short A12 low pulses (tile fetches and prefetch wrap gaps).
+pub const CART_MMC3_A12_FILTER: u32 = 10
+
+pub fn cart_a12_tick(mut c: Cart, dots: u32) {
+    if c.mapper != 4 || c.m3_a12 { return }
+    c.m3_a12_low = std.num.min(c.m3_a12_low + dots, CART_MMC3_A12_FILTER)
+}
+
+pub fn cart_a12_set(mut c: Cart, high: bool) {
+    if c.mapper != 4 { return }
+    if high {
+        if !c.m3_a12 {
+            if c.m3_a12_low >= CART_MMC3_A12_FILTER {
+                cart_scanline_irq(mut c)
+            }
+            c.m3_a12 = true
+        }
+        c.m3_a12_low = 0
+    } else {
+        if c.m3_a12 { c.m3_a12_low = 0 }
+        c.m3_a12 = false
+    }
+}
+
+pub fn cart_scanline_irq(mut c: Cart) {
+    if c.mapper != 4 { return }
+    if c.m3_irq_counter == 0 || c.m3_irq_reload {
+        c.m3_irq_counter = c.m3_irq_latch
+        c.m3_irq_reload = false
+    } else {
+        c.m3_irq_counter -= 1
+    }
+    if c.m3_irq_counter == 0 && c.m3_irq_enable {
+        c.m3_irq_pending = true
+    }
+}
+
+pub fn cart_irq_pending(c: Cart) -> bool {
+    c.mapper == 4 && c.m3_irq_pending
+}

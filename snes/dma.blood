@@ -1,0 +1,248 @@
+namespace snes
+
+// 8-channel SNES DMA & HDMA controller ($43x0-$43xA, $420B, $420C).
+
+pub struct Dma {
+    pub ctrl: [u8; 8]
+    pub b_addr: [u8; 8]
+    pub a_addr: [u16; 8]
+    pub a_bank: [u8; 8]
+    pub size: [u16; 8]
+    pub ind_bank: [u8; 8]
+    pub hdma_addr: [u16; 8]
+    pub hdma_line: [u8; 8]
+    pub hdma_done: [bool; 8]
+    pub hdma_do_transfer: [bool; 8]
+    pub hdma_en: u8
+    pub unused: [u8; 8]
+    pub pending: u8 = 0
+    pub offset: u32 = 0
+}
+
+pub fn Dma.new() -> Dma {
+    Dma {
+        ctrl: [0; 8]
+        b_addr: [0; 8]
+        a_addr: [0; 8]
+        a_bank: [0; 8]
+        size: [0; 8]
+        ind_bank: [0; 8]
+        hdma_addr: [0; 8]
+        hdma_line: [0; 8]
+        hdma_done: [false; 8]
+        hdma_do_transfer: [false; 8]
+        hdma_en: 0
+        unused: [0; 8]
+    }
+}
+
+pub fn dma_reset(mut d: Dma) {
+    d = Dma.new()
+}
+
+pub fn dma_reg_read(d: Dma, addr: u16) -> u8 {
+    let ch = ((addr >> 4) & 7).to_u64()
+    match addr & 0x0F {
+        0x00 => d.ctrl[ch]
+        0x01 => d.b_addr[ch]
+        0x02 => (d.a_addr[ch] & 0xFF).to_u8()
+        0x03 => (d.a_addr[ch] >> 8).to_u8()
+        0x04 => d.a_bank[ch]
+        0x05 => (d.size[ch] & 0xFF).to_u8()
+        0x06 => (d.size[ch] >> 8).to_u8()
+        0x07 => d.ind_bank[ch]
+        0x08 => (d.hdma_addr[ch] & 0xFF).to_u8()
+        0x09 => (d.hdma_addr[ch] >> 8).to_u8()
+        0x0A => d.hdma_line[ch]
+        0x0B | 0x0F => d.unused[ch]
+        _ => 0
+    }
+}
+
+pub fn dma_reg_write(mut d: Dma, addr: u16, val: u8) {
+    let ch = ((addr >> 4) & 7).to_u64()
+    match addr & 0x0F {
+        0x00 => { d.ctrl[ch] = val }
+        0x01 => { d.b_addr[ch] = val }
+        0x02 => { d.a_addr[ch] = (d.a_addr[ch] & 0xFF00) | val.to_u16() }
+        0x03 => { d.a_addr[ch] = (d.a_addr[ch] & 0x00FF) | (val.to_u16() << 8) }
+        0x04 => { d.a_bank[ch] = val }
+        0x05 => { d.size[ch] = (d.size[ch] & 0xFF00) | val.to_u16() }
+        0x06 => { d.size[ch] = (d.size[ch] & 0x00FF) | (val.to_u16() << 8) }
+        0x07 => { d.ind_bank[ch] = val }
+        0x08 => { d.hdma_addr[ch] = (d.hdma_addr[ch] & 0xFF00) | val.to_u16() }
+        0x09 => { d.hdma_addr[ch] = (d.hdma_addr[ch] & 0x00FF) | (val.to_u16() << 8) }
+        0x0A => { d.hdma_line[ch] = val }
+        0x0B | 0x0F => { d.unused[ch] = val }
+        _ => ()
+    }
+}
+
+priv fn dma_b_offset(mode: u8, step: u32) -> u16 {
+    let s = step & 3
+    match mode {
+        0 => 0
+        1 => (s & 1).to_u16()
+        2 | 6 => 0
+        3 | 7 => (s >> 1).to_u16()
+        4 => s.to_u16()
+        _ => (s & 1).to_u16()
+    }
+}
+
+priv fn dma_transfer_len(mode: u8) -> u32 {
+    match mode {
+        0 => 1
+        1 | 2 | 6 => 2
+        _ => 4
+    }
+}
+
+@overflow(wrap)
+pub fn dma_run(mut m: Machine, mask: u8) -> u32 {
+    if m.dma_busy { return 0 }
+    // Stop at VBlank even during a 64 KiB transfer. The CPU stays halted
+    // until the pending channels finish in the following frame.
+    m.dma_busy = true
+    m.dma.pending = mask
+    let cycles: u32 = 0
+    for ch in 0..8u64 {
+        let bit = 1u8 << ch.to_u8()
+        if (mask & bit) == 0 { continue }
+        if m.dma.offset == 0 {
+            sys_debit(mut m, 8)
+            cycles += 8
+        }
+        let ctrl = m.dma.ctrl[ch]
+        let b_to_a = (ctrl & 0x80) != 0
+        let fixed = (ctrl & 0x08) != 0
+        let dec = (ctrl & 0x10) != 0
+        let mode = ctrl & 0x07
+        let b_base = m.dma.b_addr[ch].to_u16()
+        let count: u32 = if m.dma.size[ch] == 0 { 65536 } else { m.dma.size[ch].to_u32() }
+        let step: u32 = 0
+        while step < count {
+            let a_bank = m.dma.a_bank[ch]
+            let a_addr = m.dma.a_addr[ch]
+            let b_addr = 0x2100 | ((b_base + dma_b_offset(mode, m.dma.offset + step)) & 0xFF)
+            if b_to_a {
+                let v = bus_read_b(mut m, b_addr)
+                bus_write_a(mut m, a_bank, a_addr, v)
+            } else {
+                let v = bus_read_a(mut m, a_bank, a_addr)
+                bus_write_b(mut m, b_addr, v)
+            }
+            if !fixed {
+                m.dma.a_addr[ch] = if dec { a_addr - 1 } else { a_addr + 1 }
+            }
+            step += 1
+            cycles += 8
+            sys_debit(mut m, 8)
+            if m.frame_done { break }
+        }
+        m.dma.size[ch] = (count - step).to_u16()
+        if step < count {
+            m.dma.offset += step
+            break
+        }
+        m.dma.offset = 0
+        m.dma.pending &= ~bit
+        if m.frame_done { break }
+    }
+    bus_sync_spc(mut m)
+    m.dma_busy = false
+    cycles
+}
+
+@overflow(wrap)
+pub fn hdma_init(mut m: Machine) {
+    let cyc: u32 = 0
+    for ch in 0..8u64 {
+        let on = (m.dma.hdma_en & (1u8 << ch.to_u8())) != 0
+        // $420C gates transfers separately from the end-of-table latch.
+        // Channels programmed mid-field can start with a manual table pointer.
+        m.dma.hdma_done[ch] = false
+        m.dma.hdma_do_transfer[ch] = true
+        if !on { continue }
+        m.dma.hdma_addr[ch] = m.dma.a_addr[ch]
+        let bank = m.dma.a_bank[ch]
+        let addr = m.dma.hdma_addr[ch]
+        let line = bus_read_a(mut m, bank, addr)
+        cyc += 8
+        m.dma.hdma_addr[ch] = addr + 1
+        m.dma.hdma_line[ch] = line
+        if line == 0 {
+            m.dma.hdma_done[ch] = true
+            continue
+        }
+        if (m.dma.ctrl[ch] & 0x40) != 0 {
+            let lo = bus_read_a(mut m, bank, m.dma.hdma_addr[ch]).to_u16()
+            m.dma.hdma_addr[ch] += 1
+            let hi = bus_read_a(mut m, bank, m.dma.hdma_addr[ch]).to_u16()
+            m.dma.hdma_addr[ch] += 1
+            m.dma.size[ch] = lo | (hi << 8)
+            cyc += 16
+        }
+    }
+    if cyc > 0 {
+        sys_debit(mut m, cyc)
+        bus_sync_spc(mut m)
+    }
+}
+
+@overflow(wrap)
+pub fn hdma_step(mut m: Machine) {
+    let cyc: u32 = 0
+    for ch in 0..8u64 {
+        if m.dma.hdma_done[ch] || (m.dma.hdma_en & (1u8 << ch.to_u8())) == 0 { continue }
+        let ctrl = m.dma.ctrl[ch]
+        let indirect = (ctrl & 0x40) != 0
+        let b_to_a = (ctrl & 0x80) != 0
+        let mode = ctrl & 0x07
+        let b_base = m.dma.b_addr[ch].to_u16()
+        if m.dma.hdma_do_transfer[ch] {
+            let n = dma_transfer_len(mode)
+            let s_bank = if indirect { m.dma.ind_bank[ch] } else { m.dma.a_bank[ch] }
+            for i in 0..n {
+                let s_addr = if indirect { m.dma.size[ch] } else { m.dma.hdma_addr[ch] }
+                let b_addr = 0x2100 | ((b_base + dma_b_offset(mode, i)) & 0xFF)
+                if b_to_a {
+                    let v = bus_read_b(mut m, b_addr)
+                    bus_write_a(mut m, s_bank, s_addr, v)
+                } else {
+                    let v = bus_read_a(mut m, s_bank, s_addr)
+                    bus_write_b(mut m, b_addr, v)
+                }
+                if indirect { m.dma.size[ch] += 1 } else { m.dma.hdma_addr[ch] += 1 }
+                cyc += 8
+            }
+        }
+        m.dma.hdma_line[ch] -= 1
+        let repeat = (m.dma.hdma_line[ch] & 0x80) != 0
+        m.dma.hdma_do_transfer[ch] = repeat
+        if (m.dma.hdma_line[ch] & 0x7F) == 0 {
+            let bank = m.dma.a_bank[ch]
+            let line = bus_read_a(mut m, bank, m.dma.hdma_addr[ch])
+            cyc += 8
+            m.dma.hdma_addr[ch] += 1
+            m.dma.hdma_line[ch] = line
+            if line == 0 {
+                m.dma.hdma_done[ch] = true
+                continue
+            }
+            if indirect {
+                let lo = bus_read_a(mut m, bank, m.dma.hdma_addr[ch]).to_u16()
+                m.dma.hdma_addr[ch] += 1
+                let hi = bus_read_a(mut m, bank, m.dma.hdma_addr[ch]).to_u16()
+                m.dma.hdma_addr[ch] += 1
+                m.dma.size[ch] = lo | (hi << 8)
+                cyc += 16
+            }
+            m.dma.hdma_do_transfer[ch] = true
+        }
+    }
+    if cyc > 0 {
+        sys_debit(mut m, cyc)
+        bus_sync_spc(mut m)
+    }
+}

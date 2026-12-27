@@ -1,0 +1,170 @@
+namespace nes
+
+test "APU pulse 1 and pulse 2 sweep negate differ and status tracks length" {
+    let a = Apu.new()
+    apu_write(mut a, 0x4015, 0x03)
+    apu_write(mut a, 0x4000, 0xBF) // constant vol 15, halt
+    apu_write(mut a, 0x4001, 0x88) // sweep enabled, negate, shift 0
+    apu_write(mut a, 0x4002, 0x80)
+    apu_write(mut a, 0x4003, 0x08) // load length
+    apu_write(mut a, 0x4004, 0xBF)
+    apu_write(mut a, 0x4005, 0x88)
+    apu_write(mut a, 0x4006, 0x80)
+    apu_write(mut a, 0x4007, 0x08)
+    assert (apu_read_status(mut a) & 0x03) == 0x03
+    // Pulse 1 one's complement (-delta-1), Pulse 2 two's complement (-delta)
+    assert apu_sweep_target(a, 0) == -1
+    assert apu_sweep_target(a, 1) == 0
+}
+
+test "APU 4-step frame counter raises IRQ and produces ~800 stereo frames per video frame" {
+    let a = Apu.new()
+    apu_write(mut a, 0x4017, 0x00) // 4-step, IRQ enabled
+    apu_write(mut a, 0x4015, 0x01)
+    apu_write(mut a, 0x4000, 0xBF)
+    apu_write(mut a, 0x4002, 0xA0)
+    apu_write(mut a, 0x4003, 0x08)
+    apu_step(mut a, 29780)
+    let buf = Vec.filled(4096, 0.0f32)
+    let got = apu_take(mut a, mut buf.items.slice_mut(0, 4096))
+    let stereo_frames = got / 2
+    assert stereo_frames > 790 && stereo_frames < 810
+    // Hardware asserts frame IRQ at frame-counter step 29828 plus the 3/4-cycle write reset delay.
+    apu_step(mut a, 54)
+    assert apu_irq_pending(a)
+    let nonzero = false
+    for i in 0..got {
+        if buf[i] != 0.0 { nonzero = true }
+    }
+    assert nonzero
+    // Reading $4015 clears frame IRQ
+    let st = apu_read_status(mut a)
+    assert (st & 0x40) != 0
+    assert !apu_irq_pending(a)
+}
+
+test "APU frame IRQ reset delay parity and three-cycle flag window" {
+    for phase in [false, true] {
+        let a = Apu.new()
+        a.cpu_odd = phase
+        apu_write(mut a, 0x4017, 0)
+        apu_step(mut a, if phase { 29830u32 } else { 29831u32 })
+        assert !apu_irq_pending(a)
+        for _ in 0..3 {
+            apu_step(mut a, 1)
+            assert (apu_read_status(mut a) & 0x40) != 0
+        }
+        apu_step(mut a, 1)
+        assert !apu_irq_pending(a)
+    }
+}
+
+test "APU PAL frame counter uses PAL sequencer timing" {
+    let a = Apu.new()
+    a.pal = true
+    apu_write(mut a, 0x4017, 0x00)
+    // PAL mode 0 step 33252 sets frame IRQ; write delay is 4 cycles here.
+    apu_step(mut a, 33255)
+    assert !apu_irq_pending(a)
+    apu_step(mut a, 1)
+    assert apu_irq_pending(a)
+}
+
+test "APU DMC sample fetch and IRQ" {
+    let a = Apu.new()
+    apu_write(mut a, 0x4010, 0x8F) // IRQ on, fastest rate
+    apu_write(mut a, 0x4012, 0x00) // $C000
+    apu_write(mut a, 0x4013, 0x00) // 1 byte
+    apu_write(mut a, 0x4015, 0x10)
+    assert a.d_need_read
+    apu_supply_dmc(mut a, 0xAA)
+    assert !a.d_need_read
+    assert a.d_irq
+    assert (apu_read_status(mut a) & 0x80) != 0
+}
+
+priv fn apu_setup_active(mut a: Apu, pal: bool, odd: bool) {
+    a.pal = pal
+    a.cpu_odd = odd
+    if pal {
+        a.n_timer_period = APU_NOISE_PAL[0]
+        a.d_rate = APU_DMC_PAL[0]
+        a.d_timer = a.d_rate
+    }
+    apu_write(mut a, 0x4015, 0x1F)
+    apu_write(mut a, 0x4000, 0xBF)
+    apu_write(mut a, 0x4001, 0x89)
+    apu_write(mut a, 0x4002, 0x20)
+    apu_write(mut a, 0x4003, 0x08)
+    apu_write(mut a, 0x4004, 0x7A)
+    apu_write(mut a, 0x4006, 0x45)
+    apu_write(mut a, 0x4007, 0x10)
+    apu_write(mut a, 0x4008, 0xFF)
+    apu_write(mut a, 0x400A, 0x18)
+    apu_write(mut a, 0x400B, 0x08)
+    apu_write(mut a, 0x400C, 0x1C)
+    apu_write(mut a, 0x400E, 0x00) // noise period 4
+    apu_write(mut a, 0x400F, 0x08)
+    apu_write(mut a, 0x4010, 0xCF) // DMC loop, IRQ, fastest rate
+    apu_write(mut a, 0x4012, 0x00)
+    apu_write(mut a, 0x4013, 0x00)
+    apu_supply_dmc(mut a, 0x5A)
+    apu_write(mut a, 0x4017, 0x00)
+}
+
+test "APU batched stepping matches single-cycle stepping on NTSC and PAL" {
+    for pal in [false, true] {
+        for odd in [false, true] {
+            let single = Apu.new()
+            let batch = Apu.new()
+            apu_setup_active(mut single, pal, odd)
+            apu_setup_active(mut batch, pal, odd)
+            let last: u32 = if pal { 33253 } else { 29829 }
+            let chunks: [u32; 8] = [1, 3, 7, 19, 64, 513, 4097, last - 4000]
+            for ci in 0..8u64 {
+                let n = chunks[ci]
+                for _ in 0..n { apu_step(mut single, 1) }
+                apu_step(mut batch, n)
+                if batch.d_need_read && batch.d_bytes_rem > 0 {
+                    apu_supply_dmc(mut single, 0xA5)
+                    apu_supply_dmc(mut batch, 0xA5)
+                }
+                assert batch.cpu_odd == single.cpu_odd
+                assert batch.frame_cycle == single.frame_cycle
+                assert batch.frame_mode == single.frame_mode
+                assert batch.frame_reset_delay == single.frame_reset_delay
+                assert batch.frame_irq == single.frame_irq
+                assert batch.t_timer == single.t_timer
+                assert batch.t_seq == single.t_seq
+                assert batch.p_timer[0] == single.p_timer[0]
+                assert batch.p_seq[0] == single.p_seq[0]
+                assert batch.p_timer[1] == single.p_timer[1]
+                assert batch.p_seq[1] == single.p_seq[1]
+                assert batch.n_timer == single.n_timer
+                assert batch.n_lfsr == single.n_lfsr
+                assert batch.d_timer == single.d_timer
+                assert batch.d_output == single.d_output
+                assert batch.sample_acc == single.sample_acc
+                assert batch.ring_count == single.ring_count
+            }
+            // Step across the 3-cycle IRQ window and frame wrap one chunk at a time.
+            let rem_steps: [u32; 4] = [600, 12, 1, 10]
+            for ci in 0..4u64 {
+                let n = rem_steps[ci]
+                for _ in 0..n { apu_step(mut single, 1) }
+                apu_step(mut batch, n)
+                assert batch.frame_cycle == single.frame_cycle
+                assert batch.frame_irq == single.frame_irq
+                assert batch.ring_count == single.ring_count
+            }
+            let sbuf = Vec.filled(8192, 0.0f32)
+            let bbuf = Vec.filled(8192, 0.0f32)
+            let sg = apu_take(mut single, mut sbuf.items.slice_mut(0, 8192))
+            let bg = apu_take(mut batch, mut bbuf.items.slice_mut(0, 8192))
+            assert sg == bg
+            for i in 0..sg {
+                assert sbuf[i] == bbuf[i]
+            }
+        }
+    }
+}

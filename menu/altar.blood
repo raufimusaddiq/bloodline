@@ -252,3 +252,96 @@ pub fn draw_cart(mut c: Canvas, p: Pen, st: Station, y: f32, cut: f32) {
         c.line(fx(f, -7.0), fy(f, top + 6.0 + h * 0.5), fx(f, 7.0), fy(f, top + 6.0 + h * 0.5), h * f.u, C_RED, 256)
     }
 }
+
+/// The front-loading 8-bit cartridge console: two-tone box, hinged door, dark stripe, two pad ports.
+pub fn draw_nes(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
+    let f = frame(st, scale)
+    disc(mut c, p, f, 0.0, -52.0, 35.0, 1.8, Light { base: 8, grain: 0 })
+    // Top deck and dark right vent stripe.
+    face(mut c, p, f, -80.0, -67.0, -29.0, 29.0, -33.0, 33.0, Light { base: 228, across: -90, down: -28, grain: 8 })
+    face(mut c, p, f, -80.0, -67.0, 12.0, 22.0, 12.0, 26.0, Light { base: 28, grain: 4 })
+    // Upper light front and lower dark charcoal base.
+    face(mut c, p, f, -67.0, -60.0, -33.0, 33.0, -33.0, 33.0, Light { base: 192, across: -70, down: -20, grain: 8 })
+    face(mut c, p, f, -60.0, -52.0, -32.0, 32.0, -32.0, 32.0, Light { base: 58, across: -24, down: -18, grain: 6 })
+    // Dark vertical stripe continued across the front.
+    block(mut c, p, f, 12.0, -67.0, 14.0, 15.0, Light { base: 24, grain: 4 })
+    // Outer outline edges.
+    edge(mut c, p, f, -29.0, -80.0, 29.0, -80.0, 230)
+    edge(mut c, p, f, -29.0, -80.0, -33.0, -67.0, 200)
+    edge(mut c, p, f, 29.0, -80.0, 33.0, -67.0, 140)
+    edge(mut c, p, f, -33.0, -67.0, 33.0, -67.0, 256)
+    edge(mut c, p, f, -33.0, -67.0, -33.0, -60.0, 180)
+    edge(mut c, p, f, 33.0, -67.0, 33.0, -60.0, 100)
+    edge(mut c, p, f, -32.0, -52.0, 32.0, -52.0, 130)
+    // Hinged cartridge door with bottom lip and red stripe accent when lit.
+    block(mut c, p, f, -28.0, -67.0, 32.0, 7.0, Light { base: 168, across: -40, down: -20, grain: 6 })
+    edge(mut c, p, f, -28.0, -60.0, 4.0, -60.0, 200)
+    dark(mut c, f, -28.0, -66.8, -28.0, -60.0, 0.8)
+    dark(mut c, f, 4.0, -66.8, 4.0, -60.0, 0.8)
+    if lit { c.line(fx(f, -26.0), fy(f, -63.0), fx(f, -6.0), fy(f, -63.0), 1.0 * f.u, C_RED, 220) }
+    // Power LED, Power and Reset buttons.
+    c.oval(fx(f, -29.5), fy(f, -56.0), 0.9 * f.u, 0.9 * f.u, if lit { C_RED } else { C_INK1 }, 256)
+    block(mut c, p, f, -27.0, -57.8, 5.5, 3.2, Light { base: 150, across: -30, grain: 0 })
+    block(mut c, p, f, -20.0, -57.8, 5.5, 3.2, Light { base: 130, across: -30, grain: 0 })
+    // Two 7-pin controller ports.
+    for side in 0i32..2 {
+        let x: f32 = if side == 0 { 14.0 } else { 20.8 }
+        dark(mut c, f, x, -57.5, x + 4.0, -57.5, 4.6)
+        edge(mut c, p, f, x - 0.3, -55.0, x + 4.3, -55.0, 120)
+    }
+    // Fine top vents along the dark stripe.
+    for i in 0i32..5 {
+        let y = -78.0 + i.to_f32() * 2.0
+        edge(mut c, p, f, 13.5, y, 22.0, y, 60)
+    }
+}
+
+/// The rounded 16-bit cartridge console: top slot, Power/Reset sliders, Eject bar, two front ports.
+pub fn draw_snes(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
+    let f = frame(st, scale)
+    disc(mut c, p, f, 0.0, -52.0, 35.0, 1.8, Light { base: 8, grain: 0 })
+    // Rounded main shell.
+    engrave_round(mut c, p, fx(f, -35.0), fy(f, -76.0), 70.0 * f.u, 24.0 * f.u, 7.0 * f.u, Light { base: 196, across: -80, down: -42, grain: 8 })
+    // Raised upper deck.
+    engrave_round(mut c, p, fx(f, -31.0), fy(f, -81.0), 62.0 * f.u, 16.0 * f.u, 5.0 * f.u, Light { base: 238, across: -95, down: -28, grain: 8 })
+    edge(mut c, p, f, -26.0, -81.0, 26.0, -81.0, 250)
+    edge(mut c, p, f, -31.0, -76.0, -31.0, -70.0, 200)
+    edge(mut c, p, f, 31.0, -76.0, 31.0, -70.0, 130)
+    // Cartridge slot recess on the top deck.
+    block(mut c, p, f, -18.0, -78.8, 36.0, 3.8, Light { base: 18, grain: 2 })
+    edge(mut c, p, f, -18.0, -75.0, 18.0, -75.0, 160)
+    // Eject bar in the centre, Power and Reset sliders at the sides.
+    engrave_round(mut c, p, fx(f, -8.5), fy(f, -72.8), 17.0 * f.u, 4.0 * f.u, 1.4 * f.u, Light { base: 148, across: -30, grain: 0 })
+    block(mut c, p, f, -25.0, -73.0, 6.5, 4.2, Light { base: 112, across: -20, grain: 0 })
+    block(mut c, p, f, 18.5, -73.0, 6.5, 4.2, Light { base: 112, across: -20, grain: 0 })
+    if lit {
+        c.line(fx(f, -24.5), fy(f, -70.9), fx(f, -19.0), fy(f, -70.9), 1.0 * f.u, C_RED, 230)
+    }
+    // Front beveled face with controller ports.
+    face(mut c, p, f, -64.0, -52.0, -33.0, 33.0, -33.0, 33.0, Light { base: 122, across: -50, down: -30, grain: 6 })
+    edge(mut c, p, f, -33.0, -64.0, 33.0, -64.0, 230)
+    edge(mut c, p, f, -33.0, -52.0, 33.0, -52.0, 120)
+    // Power LED.
+    c.oval(fx(f, -28.0), fy(f, -60.5), 1.0 * f.u, 0.8 * f.u, if lit { C_RED } else { C_INK1 }, 256)
+    // Two rounded front controller ports.
+    for side in 0i32..2 {
+        let x: f32 = if side == 0 { -20.0 } else { 8.0 }
+        engrave_round(mut c, p, fx(f, x), fy(f, -60.5), 12.0 * f.u, 4.8 * f.u, 1.8 * f.u, Light { base: 20, grain: 0 })
+        edge(mut c, p, f, x + 1.5, -55.7, x + 10.5, -55.7, 130)
+    }
+}
+
+/// A blank cartridge seated in the top slot. Leave it empty for the loading animation.
+pub fn seated_cart(mut c: Canvas, p: Pen, st: Station, scale: f32) {
+    let f = frame(st, scale)
+    face(mut c, p, f, -92.0, -90.0, -14.0, 14.0, -16.0, 16.0, Light { base: 230, across: -50 })
+    block(mut c, p, f, -16.0, -90.0, 32.0, 13.0, Light { base: 184, across: -75, down: -32 })
+    block(mut c, p, f, -10.0, -90.0, 20.0, 10.0, Light { base: 44, across: -24 })
+    edge(mut c, p, f, -14.0, -92.0, 14.0, -92.0, 256)
+    edge(mut c, p, f, -16.0, -90.0, -16.0, -77.0, 224)
+    for i in 0i32..3 {
+        let y = -88.0 + i.to_f32() * 2.4
+        dark(mut c, f, -15.0, y, -12.0, y, 0.8)
+        dark(mut c, f, 12.0, y, 15.0, y, 0.8)
+    }
+}

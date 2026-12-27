@@ -15,6 +15,14 @@ const CONSOLES = {
     bits: { a: 0, b: 1, select: 2, start: 3, right: 4, left: 5, up: 6, down: 7, r: 8, l: 9 },
     keys: { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", KeyX: "a", KeyZ: "b", KeyA: "l", KeyS: "r", Enter: "start", Backspace: "select", ShiftRight: "select" },
     pad: ["b", "a", null, null, "l", "r", "l", "r", "select", "start", null, null, "up", "down", "left", "right"] },
+  nes: { name: "NES", aspect: 4 / 3, ext: ["nes", "zip", "7z"],
+    bits: { a: 0, b: 1, select: 2, start: 3, up: 4, down: 5, left: 6, right: 7 },
+    keys: { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", KeyX: "a", KeyZ: "b", Enter: "start", Backspace: "select", ShiftRight: "select" },
+    pad: ["b", "a", "b", "a", null, null, null, null, "select", "start", null, null, "up", "down", "left", "right"] },
+  snes: { name: "SNES", aspect: 4 / 3, ext: ["sfc", "smc", "swc", "fig", "zip", "7z"],
+    bits: { b: 0, y: 1, select: 2, start: 3, up: 4, down: 5, left: 6, right: 7, a: 8, x: 9, l: 10, r: 11 },
+    keys: { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", KeyZ: "b", KeyX: "a", KeyA: "y", KeyS: "x", KeyQ: "l", KeyW: "r", Enter: "start", Backspace: "select", ShiftRight: "select" },
+    pad: ["b", "a", "y", "x", "l", "r", "l", "r", "select", "start", null, null, "up", "down", "left", "right"] },
 };
 // Keys that work the page, not the game. They are kept per console, next to its own keys.
 const PAGE_KEYS = { KeyP: "pause", KeyM: "mute", KeyF: "full" };
@@ -68,7 +76,7 @@ let turn = 0;              // counts file choices, so a slow one that was overta
 let kind = "psx";          // console on screen
 let picked = null;         // { media, files, cue, saveKeys, label, note }
 let session = null;        // the running game
-let importing = 0;         // card waiting for a file
+let importing = null;      // save slot waiting for a file
 
 /* ---------- messages ---------- */
 function say(text, where) {
@@ -114,6 +122,7 @@ function sync() {
 }
 const menuActions = {
   psx: () => openConsole("psx"), gba: () => openConsole("gba"),
+  nes: () => openConsole("nes"), snes: () => openConsole("snes"),
   back: () => { if (!saving) return goHome(); saving = false; sync(); },
   // The menu has no Play item: the tap on Open unlocks sound, and picking the file starts the game.
   open: () => { unlockAudio(); $("open").click(); },
@@ -132,8 +141,10 @@ async function exportAll() {
   if (!any) say(saveKeys().length ? "There is nothing saved yet." : "Open a game first.");
 }
 function askImport(card) {
-  if (!saveKeys()[card]) return say("Open a game first.");
-  importing = card; $("savefile").value = ""; $("savefile").click();
+  const key = saveKeys()[card];
+  if (!key) return say("Open a game first.");
+  if ((kind === "nes" || kind === "snes") && !session?.ready) return say("Start the game, then import its save from the pause menu.");
+  importing = { card, key, turn }; $("savefile").value = ""; $("savefile").click();
 }
 // The drawn menu has one Import: on PSX, ask which card. The tap on the card opens the file picker.
 function menuImport() {
@@ -314,7 +325,7 @@ let keyed = false;
 function openHelp() {
   const box = $("help-lists");
   box.replaceChildren();
-  const names = document.body.dataset.screen === "home" ? ["psx", "gba"] : [kind];
+  const names = document.body.dataset.screen === "home" ? Object.keys(CONSOLES) : [kind];
   for (const name of names) {
     const title = document.createElement("h3"), dl = document.createElement("dl");
     title.textContent = CONSOLES[name].name; dl.className = "keys";
@@ -336,7 +347,12 @@ async function choose(list) {
   showPicked();
   const mine = ++turn;
   let found = null, why = "";
-  try { found = kind === "gba" ? await checkGba(files) : await checkPsx(files); }
+  try {
+    found = kind === "gba" ? await checkGba(files)
+      : kind === "nes" ? await checkNes(files)
+      : kind === "snes" ? await checkSnes(files)
+      : await checkPsx(files);
+  }
   catch (e) { why = e.message; }
   if (mine !== turn) return;
   picked = found;
@@ -406,6 +422,44 @@ async function checkGba(files) {
   return { media: "gba", files: [f], label, note, saveKeys: ["gba:" + (word || stem(f.name))] };
 }
 
+async function checkNes(files) {
+  if (files.length !== 1) throw new Error("Pick one .nes file.");
+  let f = files[0], label = f.name, note = "";
+  if (["zip", "7z"].includes(ext(f.name))) {
+    const r = await probe("nes", files);
+    f = new File([r.data], r.name);
+    note = r.note;
+  } else if (ext(f.name) !== "nes") throw new Error(f.name + " is not a .nes file.");
+  if (f.size > 16 * MIB) throw new Error("A NES game is at most 16 MB.");
+  if (f.size < 16) throw new Error(f.name + " is too small to be a game.");
+  const head = new Uint8Array(await f.slice(0, 16).arrayBuffer());
+  if (head[0] !== 0x4E || head[1] !== 0x45 || head[2] !== 0x53 || head[3] !== 0x1A) throw new Error(f.name + " is not a NES game.");
+  return { media: "nes", files: [f], label, note, saveKeys: [await contentKey("nes", f)] };
+}
+
+// Keep the cartridge identity separate from the old, ambiguous filename keys.
+async function contentKey(media, f) {
+  if (!globalThis.crypto?.subtle) throw new Error("Open Bloodline over HTTPS or on localhost to identify cartridges for saves.");
+  // Match the copier header rule in snes/cart.blood.
+  const bytes = media === "snes" && (f.size & 1023) === 512 ? f.slice(512) : f;
+  const digest = await crypto.subtle.digest("SHA-256", await bytes.arrayBuffer());
+  const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  return "cart:" + media + ":" + hex;
+}
+
+async function checkSnes(files) {
+  if (files.length !== 1) throw new Error("Pick one SNES file.");
+  let f = files[0], label = f.name, note = "";
+  if (["zip", "7z"].includes(ext(f.name))) {
+    const r = await probe("snes", files);
+    f = new File([r.data], r.name);
+    note = r.note;
+  } else if (!["sfc", "smc", "swc", "fig"].includes(ext(f.name))) throw new Error(f.name + " is not a SNES file.");
+  if (f.size > 16 * MIB + 512) throw new Error("A SNES game is at most 16 MB.");
+  if (f.size < 32 * 1024) throw new Error(f.name + " is too small to be a game.");
+  return { media: "snes", files: [f], label, note, saveKeys: [await contentKey("snes", f)] };
+}
+
 const psxKeys = ["ps1:card1", "ps1:card2"];
 
 async function checkPsx(all) {
@@ -463,7 +517,7 @@ function showPicked() {
 /* ---------- saves and BIOS ---------- */
 const saveKeys = () => kind === "psx" ? psxKeys : picked ? picked.saveKeys : [];
 const saveLabel = card => kind === "psx" ? "Memory card " + (card + 1) : "Save";
-const saveName = card => kind === "psx" ? "memory-card-" + (card + 1) + ".mcr" : stem(picked.files[0].name) + ".sav";
+const saveName = card => kind === "psx" ? "memory-card-" + (card + 1) + ".mcr" : stem(picked.files[0].name) + (kind === "snes" ? ".srm" : ".sav");
 
 async function refreshExtras() {
   const keys = saveKeys();
@@ -510,30 +564,43 @@ async function exportSave(card, quiet) {
 }
 
 async function importSave(file) {
+  if (!importing || importing.turn !== turn) return;
+  const { card, key } = importing, s = session;
+  importing = null;
+  if (key !== saveKeys()[card]) return;
   say("");
-  const card = importing, key = saveKeys()[card], here = { game: { saveKeys: [key] }, locks: [] };
-  const sizes = kind === "psx" ? [131072] : [512, 8192, 32768, 65536, 131072];
-  const wrong = kind === "psx" ? "A memory card file is exactly 128 KB." : file.name + " is not a GBA save.";
+  const here = { game: { saveKeys: [key] }, locks: [] };
+  // Bound the read here. The cartridge core knows the exact size, including mixed NES 2.0 RAM.
+  const cartridge = kind === "nes" || kind === "snes";
+  if (cartridge && !s?.ready) return say("Open a game first.");
+  const fits = cartridge ? file.size > 0 && file.size <= (kind === "nes" ? 32768 : 131072)
+    : kind === "psx" ? file.size === 131072 : [512, 8192, 32768, 65536, 131072].includes(file.size);
+  const wrong = kind === "psx" ? "A memory card file is exactly 128 KB." : file.name + " is not a " + CONSOLES[kind].name + " save.";
   // Some emulators put a header before the card: DexDrive .gme, VGS, PSP .vmp.
   const wrapped = kind === "psx" && [131136, 131200, 134976].includes(file.size);
-  if (!sizes.includes(file.size) && !wrapped) return say(wrong);
+  if (!fits && !wrapped) return say(wrong);
   let data = await file.arrayBuffer();
   if (wrapped) {
     try { data = (await ask({ t: "card", data })).data; }
     catch (e) { return say(e.message); }
     if (!data) return say(wrong);
   }
-  if (session ? !session.keeps : !await holdSaves(here)) return say("Another tab is using these saves. Close its game first.");
-  if (session) {
-    const s = session;
+  if (session !== s || key !== saveKeys()[card]) return;
+  if (s ? !s.keeps : !await holdSaves(here)) return say("Another tab is using these saves. Close its game first.");
+  if (s) {
     await flush(s);
+    if (session !== s) return;
     const reply = new Promise(done => { s.imported = done; });
     s.worker.postMessage({ t: "import", card, data: data.slice(0) });
     const r = await reply;
     if (!r.ok) return say(r.msg || "That save could not be loaded.");
+    if (kind === "nes" && r.size < data.byteLength) data = data.slice(0, r.size);
     s.dirty.delete(card);
   }
-  try { await put(key, data); } catch (e) { return say("This browser would not keep the save."); }
+  try {
+    if (session !== s || key !== saveKeys()[card]) return;
+    await put(key, data);
+  } catch (e) { return say("This browser would not keep the save."); }
   finally { freeSaves(here); }
   say(saveLabel(card) + " imported." + (session ? " The game restarted." : ""));
 }
@@ -672,7 +739,8 @@ async function play() {
   showSticks();
   speeds.length = 0; $("fps").textContent = "";
   const screen = $("screen");
-  screen.width = kind === "gba" ? 240 : 320; screen.height = kind === "gba" ? 160 : 240;
+  const size = { psx: [320, 240], gba: [240, 160], nes: [256, 240], snes: [256, 224] }[kind] || [320, 240];
+  screen.width = size[0]; screen.height = size[1];
   s.ctx = screen.getContext("2d", { alpha: false });
   show("play");
   layout();
@@ -1215,7 +1283,8 @@ async function drawShare() {
   try {
     const g = cv.getContext("2d");
     const shot = s && s.ready ? takeShot(s) : null;
-    g.putImageData(ui.card(w, h, kind === "gba" ? 2 : 1, shot), 0, 0);
+    const cardKind = { psx: 1, gba: 2, nes: 5, snes: 6 }[kind] || 1;
+    g.putImageData(ui.card(w, h, cardKind, shot), 0, 0);
     drawLogo(g, w, h);
     previewShare(cv);
     const blob = await new Promise(done => cv.toBlob(done, "image/png"));
@@ -1375,6 +1444,7 @@ $("open").addEventListener("click", () => {
   $("file").value = ""; $("file").click(); });
 $("file").addEventListener("change", e => whileOpening(choose(e.target.files)));
 $("savefile").addEventListener("change", e => { if (e.target.files[0]) whileOpening(importSave(e.target.files[0])); });
+$("savefile").addEventListener("cancel", () => { importing = null; });
 $("bios-load").addEventListener("click", () => { $("biosfile").value = ""; $("biosfile").click(); });
 $("biosfile").addEventListener("change", e => { if (e.target.files[0]) whileOpening(loadBios(e.target.files[0])); });
 $("bios-remove").addEventListener("click", async () => {
@@ -1415,10 +1485,12 @@ window.addEventListener("drop", e => {
   document.body.classList.remove("dragging");
   if (session || !e.dataTransfer.files.length) return;
   const files = Array.from(e.dataTransfer.files);
-  // .bin and archives may be either console's: they go to the one on screen.
-  const only = name => files.some(f => CONSOLES[name].ext.includes(ext(f.name)) && !CONSOLES[name === "psx" ? "gba" : "psx"].ext.includes(ext(f.name)));
-  const either = files.some(f => CONSOLES.psx.ext.includes(ext(f.name)) && CONSOLES.gba.ext.includes(ext(f.name)));
-  const want = only("gba") ? "gba" : only("psx") ? "psx" : !either ? null : !$("setup").hidden ? kind : files.some(f => ext(f.name) === "bin") ? "psx" : kind;
+  // .bin and archives may be more than one console's: they go to the one on screen (or PSX for .bin from home).
+  const allConsoles = Object.keys(CONSOLES);
+  const only = name => files.some(f => CONSOLES[name].ext.includes(ext(f.name)) && !allConsoles.some(o => o !== name && CONSOLES[o].ext.includes(ext(f.name))));
+  const shared = files.some(f => allConsoles.filter(n => CONSOLES[n].ext.includes(ext(f.name))).length > 1);
+  const unique = allConsoles.find(only);
+  const want = unique || (!shared ? null : !$("setup").hidden ? kind : files.some(f => ext(f.name) === "bin") ? "psx" : kind);
   if (want && (want !== kind || $("setup").hidden)) openConsole(want);
   if (!want && $("setup").hidden) openConsole(kind);
   whileOpening(choose(files));

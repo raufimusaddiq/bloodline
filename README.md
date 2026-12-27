@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Old consoles, resurrected in your browser.</b><br>
-  The PSX and Game Boy Advance have risen. More will follow. All written in <a href="https://blood-lang.org">Blood</a>.
+  The PSX, Game Boy Advance, NES and Super Nintendo have risen. More will follow. All written in <a href="https://blood-lang.org">Blood</a>.
 </p>
 
 <p align="center"><a href="https://games.musaddiqr.com"><b>Enter the crypt → games.musaddiqr.com</b></a></p>
@@ -18,8 +18,8 @@ the page, and your phone or computer does all the work. No games and no console 
 are included or linked.
 
 - **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
-- **Two can play.** A second controller is player 2 on PSX.
-- **Saves stay with you.** They are kept in the browser. Export them, or bring PSX memory cards and GBA saves from other emulators.
+- **Two can play.** A second controller is player 2 on PSX, NES and SNES.
+- **Saves stay with you.** They are kept in the browser. Export them, or bring PSX memory cards, GBA/NES `.sav` files and SNES `.srm` saves from other emulators.
 - **Sharper 3D.** Picture in the pause menu draws PSX games at 2x or 4x on your device's GPU. 1x is the console's own picture, and the game goes back towards it when the device can't keep up.
 - **Your own BIOS, if you like.** Bloodline has its own for PSX. You can load a 512 KB one instead; it stays in your browser.
 - **Share the kill.** A story or post picture with your paused game hung in the hall.
@@ -33,9 +33,15 @@ Every console gets its own altar. What each accepts so far:
 | **PSX** | `.chd` `.pbp` `.cue`+`.bin` `.bin` `.iso` `.img` `.ccd`+`.img` `.mds`+`.mdf` `.toc`+`.bin` `.ecm` `.m3u` `.exe` `.psexe` `.ps-exe` |
 | **PSX, picked together with the disc** | `.sbi` |
 | **GBA** | `.gba` `.agb` `.bin` |
-| **Both** | `.zip` `.7z` |
+| **NES** | `.nes` (iNES 1.0 and NES 2.0) |
+| **SNES** | `.sfc` `.smc` `.swc` `.fig` (LoROM, HiROM and ExHiROM) |
+| **All** | `.zip` `.7z` |
 | **PSX memory cards** | Any plain 128 KB card (`.mcr` `.mcd` `.mc` `.srm`), `.gme` `.vgs` `.mem` `.vmp` |
 | **GBA saves** | `.sav` of 512 bytes, or 8, 32, 64 or 128 KB |
+| **NES saves** | `.sav` matching the cartridge's battery-backed memory, up to 32 KB |
+| **SNES saves** | `.srm` matching the cartridge's SRAM, 2 to 128 KB |
+
+NES and SNES saves follow the cartridge when you rename it or switch between a raw file and an archive.
 
 For PSX, `.chd` (version 5) is the best choice: one small file that starts at once. A disc inside a `.zip` or `.7z`
 is unpacked into the browser's own storage. Many games start while the rest of the disc unpacks.
@@ -50,6 +56,8 @@ An `.m3u` is picked together with the discs it lists. A game on several discs st
 | --- | --- |
 | [`psx/`](psx) | The PSX: processor, 3D maths, graphics, sound, video, disc drive, and [its own BIOS](psx/RESULTS.md#1-how-the-bios-works) |
 | [`gba/`](gba) | The GBA: processor, graphics, sound, cartridges, and its BIOS calls written in Blood |
+| [`nes/`](nes) | The NES: 6502 processor, 2C02 PPU, 2A03 APU, and common mappers (0, 1, 2, 3, 4, 7, 9, 10, 11, 66, 71) |
+| [`snes/`](snes) | The SNES: 65C816 processor, S-PPU1/2 (Modes 0–7), SPC700 with IPL boot ROM, S-DSP, DMA/HDMA |
 | [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
 | [`menu/`](menu) | Draws the altars, the signs, the blood and the share pictures |
 | [`server/`](server) | The small web server |
@@ -62,7 +70,7 @@ The emulators, unpacker and menu are built to WebAssembly. The server is a nativ
 Draw a sample from every package:
 
 ```sh
-for p in psx gba unpack menu server; do (cd $p && blood test && blood check) || break; done
+for p in psx gba nes snes unpack menu server; do (cd $p && blood test && blood check) || break; done
 ```
 
 `blood test` runs the tests. `blood check` verifies types and ownership.
@@ -82,12 +90,12 @@ change that to your own.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Controls
 
-| | PSX | GBA |
-| --- | --- | --- |
-| **Move** | Arrows | Arrows |
-| **Buttons** | Z cross, X circle, A square, S triangle | X A, Z B |
-| **Shoulders** | W L1, E R1, Q L2, R R2 | A L, S R |
-| **Start, Select** | Enter, Backspace | Enter, Backspace |
+| | PSX | GBA | NES | SNES |
+| --- | --- | --- | --- | --- |
+| **Move** | Arrows | Arrows | Arrows | Arrows |
+| **Buttons** | Z cross, X circle, A square, S triangle | X A, Z B | X A, Z B | Z B, X A, A Y, S X |
+| **Shoulders** | W L1, E R1, Q L2, R R2 | A L, S R | — | Q L, W R |
+| **Start, Select** | Enter, Backspace | Enter, Backspace | Enter, Backspace | Enter, Backspace |
 
 These are the keys to start with; you can change them. P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
 
@@ -97,11 +105,13 @@ on; tap one twice and hold it for L3 or R3.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Open wounds
 
-The PSX and GBA run free homebrew at full speed, but this is young blood:
+The PSX, GBA, NES and SNES run free homebrew at full speed, but this is young blood:
 
 - **Only a handful of commercial games have been tried,** and only their opening parts. Others may not start, or may show glitches.
 - **PSX timing is approximate.** [`psx/RESULTS.md`](psx/RESULTS.md) lists the hardware tests, passed and failed.
 - **GBA has no link cable.**
+- **NES supports common mappers** (0, 1, 2, 3, 4, 7, 9, 10, 11, 66, 71); exotic mappers are not yet implemented.
+- **SNES enhancement chips** (Super FX, SA-1, DSP-1, etc.) are not yet implemented.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
 
@@ -115,4 +125,4 @@ The PSX and GBA run free homebrew at full speed, but this is young blood:
 
 Bloodline is free under the [MIT licence](LICENSE). The donors above keep their own terms.
 
-PlayStation and Game Boy Advance are trademarks of Sony and Nintendo. This project has no connection to either.
+PlayStation, Game Boy Advance, Nintendo Entertainment System (NES) and Super Nintendo Entertainment System (SNES) are trademarks of Sony and Nintendo. This project has no connection to either.

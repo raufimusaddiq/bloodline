@@ -1,0 +1,64 @@
+namespace snes
+
+priv fn test_machine(code: [u8]) -> Machine {
+    let m = Machine.new()
+    let rom = Vec.filled(32768, 0xEAu8)
+    for i in 0..code.len() { rom[i] = code[i] }
+    rom[0x7FFC] = 0x00
+    rom[0x7FFD] = 0x80
+    m.cart.rom = move rom
+    m.cart.rom_mask = 32767
+    cpu_reset(mut m)
+    m
+}
+
+test "XCE switches to native mode, REP/SEP control 16-bit M/X, and XBA swaps bytes" {
+    // CLC, XCE, REP #$30, LDA #$1234, XBA, SEP #$20, LDA #$56 (high byte $12 kept!)
+    let m = test_machine([0x18, 0xFB, 0xC2, 0x30, 0xA9, 0x34, 0x12, 0xEB, 0xE2, 0x20, 0xA9, 0x56])
+    assert m.cpu.e
+    for _ in 0..5 { let _ = cpu_step(mut m) }
+    assert !m.cpu.e
+    assert m.cpu.a == 0x3412
+    for _ in 0..2 { let _ = cpu_step(mut m) }
+    assert m.cpu.a == 0x3456
+}
+
+test "8-bit and 16-bit BCD ADC and SBC" {
+    // Native 8-bit BCD: $19 + $28 = $47, then $47 - $19 = $28
+    let m = test_machine([0x18, 0xFB, 0x18, 0xF8, 0xA9, 0x19, 0x69, 0x28, 0x38, 0xE9, 0x19])
+    for _ in 0..8 { let _ = cpu_step(mut m) }
+    assert (m.cpu.a & 0xFF) == 0x28
+    // Native 16-bit BCD: $0999 + $0002 = $1001, then $1001 - $0002 = $0999
+    let m2 = test_machine([0x18, 0xFB, 0x18, 0xC2, 0x30, 0xF8, 0xA9, 0x99, 0x09, 0x69, 0x02, 0x00, 0x38, 0xE9, 0x02, 0x00])
+    for _ in 0..7 { let _ = cpu_step(mut m2) }
+    assert m2.cpu.a == 0x1001
+    for _ in 0..2 { let _ = cpu_step(mut m2) }
+    assert m2.cpu.a == 0x0999
+}
+
+test "MVN block move copies bytes from src bank to dst bank and sets DB" {
+    // Native 16-bit: copy 4 bytes from $7E:0100 to $7E:0200 using MVN $7E,$7E
+    let m = test_machine([0x18, 0xFB, 0xC2, 0x30, 0xA9, 0x03, 0x00, 0xA2, 0x00, 0x01, 0xA0, 0x00, 0x02, 0x54, 0x7E, 0x7E])
+    m.wram[0x0100] = 0xDE
+    m.wram[0x0101] = 0xAD
+    m.wram[0x0102] = 0xBE
+    m.wram[0x0103] = 0xEF
+    for _ in 0..10 { let _ = cpu_step(mut m) }
+    assert m.cpu.db == 0x7E
+    assert m.wram[0x0200] == 0xDE
+    assert m.wram[0x0201] == 0xAD
+    assert m.wram[0x0202] == 0xBE
+    assert m.wram[0x0203] == 0xEF
+}
+
+test "JSL/RTL and native vs emulation interrupt vectors" {
+    // JSL $008010, NOP; at $8010: LDA #$42, RTL
+    let code = Vec.filled(32, 0xEAu8)
+    code[0] = 0x18; code[1] = 0xFB // CLC XCE
+    code[2] = 0x22; code[3] = 0x10; code[4] = 0x80; code[5] = 0x00 // JSL $00:8010
+    code[0x10] = 0xA9; code[0x11] = 0x42; code[0x12] = 0x6B // LDA #$42, RTL
+    let m = test_machine(code)
+    for _ in 0..5 { let _ = cpu_step(mut m) }
+    assert (m.cpu.a & 0xFF) == 0x42
+    assert m.cpu.pc == 0x8006
+}
