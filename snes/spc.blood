@@ -4,94 +4,20 @@ namespace snes
 // at $FFC0-$FFFF implementing the standard $AA/$BB -> $CC multi-block upload handshake,
 // $F1 control, $F2/$F3 DSP interface, $F4-$F7 CPU/SPC ports, and 3 timers (8/8/64 kHz).
 
-// Clean-room 64-byte SPC700 IPL ROM mapped at $FFC0-$FFFF when ($F1 & 0x80) != 0:
-// FFC0: CD EF       MOV X, #$EF
-// FFC2: BD          MOV SP, X
-// FFC3: E8 00       MOV A, #$00
-// FFC5: C6          MOV (X), A        ; clear zero page $EF..$00? (Wait: loop down to $01 via X)
-// FFC6: 1D          DEC X
-// FFC7: D0 FC       BNE $FFC5
-// FFC9: 8F AA F4    MOV $F4, #$AA     ; signal ready low
-// FFCC: 8F BB F5    MOV $F5, #$BB     ; signal ready high
-// FFCF: 78 CC F4    CMP $F4, #$CC     ; wait for CPU $CC
-// FFD2: D0 FB       BNE $FFCF
-// FFD4: 2F 19       BRA $FFEF         ; go read first dest/cmd (echo $CC)
-// FFD6: EB F4       MOV Y, $F4        ; wait for byte 0 (Y = 0)
-// FFD8: D0 FC       BNE $FFD6
-// FFDA: 7E F4       CMP Y, $F4        ; start block loop: wait for $F4 == Y
-// FFDC: D0 0B       BNE $FFE9         ; mismatch -> check if end-of-block
-// FFDE: E4 F5       MOV A, $F5        ; read data byte
-// FFE0: CB F4       MOV $F4, Y        ; echo index back
-// FFE2: D7 00       MOV [$00]+Y, A    ; store byte at (dest + Y)
-// FFE4: FC          INC Y
-// FFE5: D0 F3       BNE $FFDA
-// FFE7: AB 01       INC $01           ; page carry on Y wrap
-// FFE9: 10 EF       BPL $FFDA         ; if (Y - $F4) >= 0 (stale index), keep waiting
-// FFEB: 7E F4       CMP Y, $F4        ; check again (NOTE: keep simple exact signed diff)
-// Actually verify exact bytes in spc_tests.blood!
-// Let's lay out the clean-room 64-byte IPL carefully:
-//
-// FFC0: CD EF       MOV X, #$EF       (2) -> FFC2
-// FFC2: BD          MOV SP, X         (1) -> FFC3
-// FFC3: E8 00       MOV A, #$00       (2) -> FFC5
-// FFC5: C6          MOV (X), A        (1) -> FFC6   [clear $EF..$01]
-// FFC6: 1D          DEC X             (1) -> FFC7
-// FFC7: D0 FC       BNE $FFC5         (2) -> FFC9   (PC=FFC9 + -4 = FFC5)
-// FFC9: 8F AA F4    MOV $F4, #$AA     (3) -> FFCC
-// FFCC: 8F BB F5    MOV $F5, #$BB     (3) -> FFCF
-// FFCF: 78 CC F4    CMP $F4, #$CC     (3) -> FFD2
-// FFD2: D0 FB       BNE $FFCF         (2) -> FFD4   (PC=FFD4 + -5 = FFCF)
-// FFD4: 2F 19       BRA $FFEF         (2) -> FFD6   (PC=FFD6 + 0x19 = FFEF)
-// FFD6: EB F4       MOV Y, $F4        (2) -> FFD8   [sync start: wait for $F4 == 0]
-// FFD8: D0 FC       BNE $FFD6         (2) -> FFDA   (PC=FFDA + -4 = FFD6)
-// FFDA: 7E F4       CMP Y, $F4        (2) -> FFDC   [loop: Y - $F4]
-// FFDC: D0 0B       BNE $FFE9         (2) -> FFDE   (PC=FFDE + 0x0B = FFE9)
-// FFDE: E4 F5       MOV A, $F5        (2) -> FFE0
-// FFE0: CB F4       MOV $F4, Y        (2) -> FFE2   [ack index Y]
-// FFE2: D7 00       MOV [$00]+Y, A    (2) -> FFE4
-// FFE4: FC          INC Y             (1) -> FFE5
-// FFE5: D0 F3       BNE $FFDA         (2) -> FFE7   (PC=FFE7 + -13 = FFDA)
-// FFE7: AB 01       INC $01           (2) -> FFE9
-// FFE9: 10 EF       BPL $FFDA         (2) -> FFEB   (PC=FFEB + -17 = FFDA)
-// FFEB: 2F 02       BRA $FFEF         (2) -> FFED
-// FFED: 00 00       NOP NOP           (2) -> FFEF
-// FFEF: BA F6       MOVW YA, $F6      (2) -> FFF1   [read dest addr]
-// FFF1: DA 00       MOVW $00, YA      (2) -> FFF3   [store dest to $00/$01]
-// FFF3: E4 F4       MOV A, $F4        (2) -> FFF5   [read kick/end byte]
-// FFF5: C4 F4       MOV $F4, A        (2) -> FFF7   [echo it back]
-// FFF7: E4 F5       MOV A, $F5        (2) -> FFF9   [read cmd: 0=exec, !=0=upload]
-// FFF9: F0 02       BEQ $FFFD         (2) -> FFFB   (PC=FFFB + 2 = FFFD)
-// FFFB: 2F D9       BRA $FFD6         (2) -> FFFD   (PC=FFFD + -39 = FFD6)
-// FFFD: 1F 00 00    JMP [$0000+X]     (3) -> 10000  (X=0 -> JMP [$0000])
-// Wait! On FFE7 (Y wrapped 255->0), N flag from INC Y is 0 (0>=0), so BPL at FFE9
-// would branch to FFDA cleanly! AND when CMP Y, $F4 gave Y - $F4 < 0 (e.g. CPU sent
-// Y+2), N=1 so BPL at FFE9 falls through to FFEB -> BRA FFEF (read next dest/cmd)!
-// Wait: on FFF7, MOV A, $F5 sets Z=1 iff $F5 == 0, then BEQ jumps to FFFD (JMP [$0000+X],
-// where X is 0 from the clearing loop at FFC5..FFC7!). Wait — if $F5 != 0, FFFB branches
-// to FFD6 which waits for $F4 == 0 for the next block!
-// Check FFEB branch: PC at FFFD - 0x27 = FFD6 (0x100 - 0x27 = 0xD9).
-// Check FFE9 branch: PC at FFEB - 0x11 = FFDA (0x100 - 0x11 = 0xEF).
-// Check FFE5 branch: PC at FFE7 - 0x0D = FFDA (0x100 - 0x0D = 0xF3).
-// Check FFD8 branch: PC at FFDA - 0x04 = FFD6 (0x100 - 0x04 = 0xFC).
-// Check FFDC branch: PC at FFDE + 0x0B = FFE9.
-// Check FFD4 branch: PC at FFD6 + 0x19 = FFEF.
-// Check FFD2 branch: PC at FFD4 - 0x05 = FFCF (0x100 - 0x05 = 0xFB).
-// Check FFC7 branch: PC at FFC9 - 0x04 = FFC5 (0x100 - 0x04 = 0xFC).
-// Wait: what if Y=255 wraps to 0 on INC Y, and CPU sends 0x00 next?
-// At FFDA, Y=0, $F4=0 -> Z=1, so stores byte 256 at $01xx, echoes 0, INC Y=1!
-// Wait: on FFE0 we do `MOV $F4, Y`, then `MOV [$00]+Y, A`! That doesn't touch flags.
-// And on FFE9, if coming from `BNE $FFE9` when CPU sent stale index (Y=1, $F4=0 -> Y-$F4=1 -> N=0), BPL loops!
-// What if CPU sends `Y+2` (Y=1, $F4=3 -> Y-$F4=0xFE -> N=1)? `BPL` falls through to FFEB -> FFEF!
-// What about the edge case when Y=0 (after wrapping 256 bytes) and CPU finished with `$F4=2`?
-// Y-$F4 = 0xFE -> N=1 -> exits block cleanly!
-// That's a rock-solid 64-byte clean-room IPL ROM!
+// Clean-room IPL ROM mapped at $FFC0-$FFFF when ($F1 & 0x80) != 0.
+// Clears zero page $01-$EF, signals $AA/$BB on $F4/$F5, waits for $CC, then
+// reads dest from $F6/$F7, echoes the kick byte on $F4, and reads cmd on $F5.
+// cmd == 0 jumps through $0000; otherwise streams bytes from $F5 with index
+// ack on $F4, carrying Y wrap into $01. The page-carry path re-enters the
+// compare loop unconditionally so INC $01 cannot corrupt the end-of-block
+// sign flag checked on the mismatch path.
 pub const SPC_IPL: [u8; 64] = [
     0xCD, 0xEF, 0xBD, 0xE8, 0x00, 0xC6, 0x1D, 0xD0,
     0xFC, 0x8F, 0xAA, 0xF4, 0x8F, 0xBB, 0xF5, 0x78,
     0xCC, 0xF4, 0xD0, 0xFB, 0x2F, 0x19, 0xEB, 0xF4,
-    0xD0, 0xFC, 0x7E, 0xF4, 0xD0, 0x0B, 0xE4, 0xF5,
+    0xD0, 0xFC, 0x7E, 0xF4, 0xD0, 0x0D, 0xE4, 0xF5,
     0xCB, 0xF4, 0xD7, 0x00, 0xFC, 0xD0, 0xF3, 0xAB,
-    0x01, 0x10, 0xEF, 0x2F, 0x02, 0x00, 0x00, 0xBA,
+    0x01, 0x2F, 0xEF, 0x10, 0xED, 0x2F, 0x00, 0xBA,
     0xF6, 0xDA, 0x00, 0xE4, 0xF4, 0xC4, 0xF4, 0xE4,
     0xF5, 0xF0, 0x02, 0x2F, 0xD9, 0x1F, 0x00, 0x00,
 ]
@@ -824,8 +750,9 @@ pub fn spc_step(mut s: Spc) -> u32 {
                 s.a = (255 - ((ya - (x << 9)) / (256 - x))).to_u8()
                 s.y = (x + ((ya - (x << 9)) % (256 - x))).to_u8()
             } else {
-                s.a = 0xFF
-                s.y = s.a
+                // Hardware DIV algorithm for X=0: A=~YA.hi, Y=YA.lo, V/H set.
+                s.a = 0xFF - s.y
+                s.y = (ya & 0xFF).to_u8()
             }
             spc_set_zn(mut s, s.a)
             12

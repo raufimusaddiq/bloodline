@@ -1,40 +1,74 @@
 namespace snes
 
-test "SPC700 IPL boot ROM completes $AA/$BB -> $CC multi-block upload and jump handshake" {
+priv fn spc_upload(mut s: Spc, dest: u16, token: u8, data: [u8]) {
+    spc_cpu_port_write(mut s, 2, (dest & 255).to_u8())
+    spc_cpu_port_write(mut s, 3, (dest >> 8).to_u8())
+    spc_cpu_port_write(mut s, 1, if data.len() == 0 { 0u8 } else { 1u8 })
+    spc_cpu_port_write(mut s, 0, token)
+    spc_run(mut s, 1000)
+    if data.len() == 0 { return }
+    assert spc_cpu_port_read(s, 0) == token
+    for i in 0..data.len() {
+        let index = (i & 255).to_u8()
+        spc_cpu_port_write(mut s, 1, data[i])
+        spc_cpu_port_write(mut s, 0, index)
+        spc_run(mut s, 100)
+        assert spc_cpu_port_read(s, 0) == index
+    }
+}
+
+test "SPC700 IPL boot ROM completes multi-block upload and jump handshake" {
     let s = Spc.new()
-    // Boot until IPL puts $AA/$BB on ports $F4/$F5
     spc_run(mut s, 4000)
     assert spc_cpu_port_read(s, 0) == 0xAA
     assert spc_cpu_port_read(s, 1) == 0xBB
-
-    // Send block 1 to $0200: 5 bytes of SPC code: MOV $F4, #$55; STOP
-    // 8F 55 F4 FF
-    spc_cpu_port_write(mut s, 2, 0x00)
-    spc_cpu_port_write(mut s, 3, 0x02)
-    spc_cpu_port_write(mut s, 1, 0x01) // non-zero = upload
-    spc_cpu_port_write(mut s, 0, 0xCC) // kick
-    spc_run(mut s, 1000)
-    assert spc_cpu_port_read(s, 0) == 0xCC
-
-    let payload: [u8; 4] = [0x8F, 0x55, 0xF4, 0xFF]
-    for i in 0..4u8 {
-        spc_cpu_port_write(mut s, 1, payload[i.to_u64()])
-        spc_cpu_port_write(mut s, 0, i)
-        spc_run(mut s, 1000)
-        assert spc_cpu_port_read(s, 0) == i
-    }
-
-    // End transfer and jump to $0200: cmd=0, port0 = counter + 2 (6)
-    spc_cpu_port_write(mut s, 2, 0x00)
-    spc_cpu_port_write(mut s, 3, 0x02)
-    spc_cpu_port_write(mut s, 1, 0x00)
-    spc_cpu_port_write(mut s, 0, 0x06)
-    spc_run(mut s, 2000)
-
-    assert s.aram[0x0200] == 0x8F
-    assert s.aram[0x0201] == 0x55
-    assert s.aram[0x0202] == 0xF4
-    assert s.aram[0x0203] == 0xFF
+    spc_upload(mut s, 0x0300, 0xCC, [0x71u8, 0xA4])
+    // MOV $F4, #$55; STOP
+    spc_upload(mut s, 0x0200, 4, [0x8Fu8, 0x55, 0xF4, 0xFF])
+    spc_upload(mut s, 0x0200, 6, [])
+    assert s.aram[0x0300] == 0x71 && s.aram[0x0301] == 0xA4
+    assert s.aram[0x0200] == 0x8F && s.aram[0x0203] == 0xFF
     assert spc_cpu_port_read(s, 0) == 0x55
     assert s.stopped
+}
+
+test "SPC700 IPL page carry into high RAM cannot signal the end of a transfer" {
+    let data = Vec.filled(257, 0x11u8)
+    data[256] = 0x77
+    for dest in [0x0200u16, 0x7F00u16, 0x8000u16] {
+        let s = Spc.new()
+        spc_run(mut s, 4000)
+        spc_upload(mut s, dest, 0xCC, data)
+        assert s.aram[dest.to_u64()] == 0x11
+        assert s.aram[dest.to_u64() + 256] == 0x77
+    }
+}
+
+test "SPC700 DIV YA,X with X=0 follows hardware algorithm" {
+    let s = Spc.new()
+    s.ctrl = 0
+    s.aram[0x0200] = 0x9E
+    s.pc = 0x0200
+    s.x = 0
+    s.a = 0x34
+    s.y = 0x12
+    s.psw = 0
+    assert spc_step(mut s) == 12
+    assert s.a == 0xED
+    assert s.y == 0x34
+    assert (s.psw & SPC_V) != 0
+    assert (s.psw & SPC_H) != 0
+    assert (s.psw & SPC_N) != 0
+    assert (s.psw & SPC_Z) == 0
+    s.pc = 0x0200
+    s.a = 0xFF
+    s.y = 0xFF
+    s.psw = 0
+    assert spc_step(mut s) == 12
+    assert s.a == 0x00
+    assert s.y == 0xFF
+    assert (s.psw & SPC_Z) != 0
+    assert (s.psw & SPC_N) == 0
+    assert (s.psw & SPC_V) != 0
+    assert (s.psw & SPC_H) != 0
 }

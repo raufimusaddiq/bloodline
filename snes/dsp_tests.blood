@@ -1,9 +1,10 @@
 namespace snes
 
-test "DSP Gaussian weights sum to 2048 at every interpolation phase" {
+test "DSP Gaussian weights match hardware table and sum to 2047..2049" {
+    assert DSP_GAUSS[511] == 1305
     for p in 0..256u64 {
         let sum = DSP_GAUSS[p] + DSP_GAUSS[255 - p] + DSP_GAUSS[256 + p] + DSP_GAUSS[511 - p]
-        assert sum == 2048
+        assert sum >= 2047 && sum <= 2049
     }
 }
 
@@ -56,4 +57,59 @@ test "DSP decodes BRR sample, applies ADSR, and resamples 32kHz -> 48kHz" {
         if out[i] != 0.0 { nonzero = true }
     }
     assert nonzero
+}
+
+test "DSP BRR block decodes all 16 samples in order" {
+    let aram = Vec.filled(65536, 0u8)
+    aram[0x0200] = 0x00; aram[0x0201] = 0x03
+    aram[0x0202] = 0x00; aram[0x0203] = 0x03
+    aram[0x0300] = 0x10 // shift 1, filter 0, normal
+    let bytes: [u8; 8] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]
+    for i in 0..8u64 { aram[0x0301 + i] = bytes[i] }
+    let d = Dsp.new()
+    dsp_write(mut d, aram, 0x6C, 0x20)
+    dsp_write(mut d, aram, 0x5D, 0x02)
+    dsp_write(mut d, aram, 0x4C, 0x01)
+    let want: [i32; 16] = [0, 2, 4, 6, 8, 10, 12, 14, -16, -14, -12, -10, -8, -6, -4, -2]
+    for i in 0..16u64 {
+        assert d.brr_buf[3 + i] == want[i]
+    }
+}
+
+test "DSP BRR pitch $1000 advances after 16 samples and preserves history" {
+    let aram = Vec.filled(65536, 0u8)
+    aram[0x0200] = 0x00; aram[0x0201] = 0x03
+    aram[0x0202] = 0x00; aram[0x0203] = 0x03
+    // Block 0: shift 1, filter 0, normal; 16 signed nibbles 0..7,-8..-1.
+    aram[0x0300] = 0x10
+    let bytes: [u8; 8] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]
+    for i in 0..8u64 { aram[0x0301 + i] = bytes[i] }
+    // Block 1: shift 1, filter 1, end+loop; zero nibbles exercise filter history.
+    aram[0x0309] = 0x17
+    let d = Dsp.new()
+    dsp_write(mut d, aram, 0x6C, 0x20)
+    dsp_write(mut d, aram, 0x5D, 0x02)
+    dsp_write(mut d, aram, 0x02, 0x00)
+    dsp_write(mut d, aram, 0x03, 0x10)
+    dsp_write(mut d, aram, 0x4C, 0x01)
+    assert d.brr_addr[0] == 0x0300
+    for _ in 0..15 { dsp_tick_sample(mut d, mut aram) }
+    assert d.pitch_cnt[0] == 0xF000
+    assert d.brr_addr[0] == 0x0300
+    assert (dsp_read(d, 0x7C) & 1) == 0
+    dsp_tick_sample(mut d, mut aram)
+    assert d.pitch_cnt[0] == 0
+    assert d.brr_addr[0] == 0x0309
+    // Interpolation history: last three decoded block-0 samples (-3,-2,-1)*2.
+    assert d.brr_buf[0] == -6
+    assert d.brr_buf[1] == -4
+    assert d.brr_buf[2] == -2
+    // Filter-1 old/older carry over from block 0 into zero nibbles of block 1.
+    for i in 0..16u64 { assert d.brr_buf[3 + i] == -2 }
+    assert (dsp_read(d, 0x7C) & 1) != 0
+    for _ in 0..16 { dsp_tick_sample(mut d, mut aram) }
+    assert d.pitch_cnt[0] == 0
+    assert d.brr_addr[0] == 0x0300
+    assert d.brr_buf[0] == -2
+    assert d.brr_buf[3] == 0
 }
