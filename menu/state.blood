@@ -247,6 +247,15 @@ pub fn key(mut s: State, code: u32) {
     if n == 0 || code < K_UP || code > K_RIGHT { return }
     let cols = std.num.max(s.plan.cols, 1)
     let back = code == K_UP || code == K_LEFT
+    if s.at == HOME {
+        let vertical = code == K_UP || code == K_DOWN
+        if vertical && cols == n { return }
+        let row = s.focus / cols * cols
+        let offset = if back { cols - 1 } else { 1 }
+        let next = if vertical { (s.focus + cols) % n } else { row + (s.focus + offset) % cols }
+        set_focus(mut s, next, true)
+        return
+    }
     let step = if (code == K_UP || code == K_DOWN) && cols > 1 { cols } else { 1 }
     let next = s.focus
     for _ in 0..n {

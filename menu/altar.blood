@@ -330,3 +330,18 @@ pub fn draw_snes(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
         edge(mut c, p, f, x + 1.5, -55.7, x + 10.5, -55.7, 130)
     }
 }
+
+/// A blank cartridge seated in the top slot. Leave it empty for the loading animation.
+pub fn seated_cart(mut c: Canvas, p: Pen, st: Station, scale: f32) {
+    let f = frame(st, scale)
+    face(mut c, p, f, -92.0, -90.0, -14.0, 14.0, -16.0, 16.0, Light { base: 230, across: -50 })
+    block(mut c, p, f, -16.0, -90.0, 32.0, 13.0, Light { base: 184, across: -75, down: -32 })
+    block(mut c, p, f, -10.0, -90.0, 20.0, 10.0, Light { base: 44, across: -24 })
+    edge(mut c, p, f, -14.0, -92.0, 14.0, -92.0, 256)
+    edge(mut c, p, f, -16.0, -90.0, -16.0, -77.0, 224)
+    for i in 0i32..3 {
+        let y = -88.0 + i.to_f32() * 2.4
+        dark(mut c, f, -15.0, y, -12.0, y, 0.8)
+        dark(mut c, f, 12.0, y, 15.0, y, 0.8)
+    }
+}

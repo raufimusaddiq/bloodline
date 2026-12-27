@@ -14,6 +14,7 @@ const FONTS = ["text.sdf"];
 const SOUND_FRAMES = 48000;
 
 const layer = document.getElementById("mui");
+const title = document.getElementById("mui-title");
 const cv = document.getElementById("mui-cv");
 const items = document.getElementById("mui-items");
 const probe = document.getElementById("safe");
@@ -102,7 +103,12 @@ function show(name, state) {
     const changed = (x.screen(h) >>> 0) !== SCREENS[name];
     if (changed || opening) x.show(h, SCREENS[name]);
     frame(0);
-    if (changed || opening) focusItem();
+    // Blood may have switched screens while handling the action, ahead of show().
+    const heading = { home: "Bloodline: choose a console", pause: "Paused", saves: "Saves",
+      loading: "Loading", message: state.message }[name] || name.toUpperCase();
+    const moved = title.textContent !== heading;
+    if (moved) title.textContent = heading;
+    if (changed || opening || moved) focusItem();
     if (!raf) { last = 0; raf = requestAnimationFrame(loop); }
   } catch (e) { fail(e); }
 }
@@ -193,7 +199,14 @@ function loop(now) {
 // would act twice.
 for (const [type, state] of [["pointermove", 0], ["pointerdown", 1], ["pointerup", 2]]) {
   layer.addEventListener(type, e => {
-    if (x) try { x.pointer(h, e.clientX, e.clientY, e.target.closest("button") ? 0 : state); } catch (err) { fail(err); }
+    if (!x) return;
+    const button = e.target.closest("button");
+    try {
+      x.pointer(h, e.clientX, e.clientY, button ? 0 : state);
+      // Keep Enter on the highlighted item without taking focus from the footer.
+      if (button && e.pointerType === "mouse" && items.contains(document.activeElement) &&
+          button.getAttribute("aria-disabled") !== "true") button.focus({ preventScroll: true });
+    } catch (err) { fail(err); }
   });
 }
 function press(code) {

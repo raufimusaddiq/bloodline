@@ -361,7 +361,7 @@ test "NES and SNES navigation preserves home focus" {
     let s = State.new()
     resize(mut s, 1440.0, 900.0, 1.0)
     assert s.plan.n == 4
-    assert s.plan.cols == 1
+    assert s.plan.cols == 4
     // 4x1 horizontal row cycles cleanly through all four consoles.
     key(mut s, K_RIGHT)
     assert s.focus == 1
@@ -417,4 +417,30 @@ test "the pause menu offers the disc, the sticks and the picture only when they 
     assert label_now(s, A_PICTURE) == "Picture 4x"
     set_flags(mut s, F_PICTURE)
     assert label_now(s, A_PICTURE) == "Picture 1x"
+}
+
+test "picker rows wrap independently and preserve selection across rotation and setup" {
+    let s = State.new()
+    resize(mut s, 320.0, 568.0, 2.0)
+    key(mut s, K_LEFT)
+    assert s.focus == 1
+    key(mut s, K_DOWN)
+    assert s.focus == 3
+    key(mut s, K_RIGHT)
+    assert s.focus == 2
+    assert take_action(mut s) == 0
+    resize(mut s, 568.0, 320.0, 2.0)
+    safe_area(mut s, 0.0, 24.0, 57.0, 24.0)
+    assert s.plan.cols == 4 && s.plan.d.u > 0.0
+    check_layout(s, 568.0, 320.0)
+    key(mut s, K_UP)
+    assert s.focus == 2
+    key(mut s, K_CONFIRM)
+    assert s.at == NES && s.items[s.focus].action == A_OPEN
+    key(mut s, K_BACK)
+    assert s.at == HOME && s.focus == 2
+    show(mut s, PS1)
+    check_layout(s, 568.0, 320.0)
+    assert s.plan.cols == 1 && s.plan.a.u > 0.0
+    assert s.items[3].y + s.items[3].h <= 470
 }
