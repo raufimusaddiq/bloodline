@@ -24,7 +24,7 @@ pub fn State.new() -> State {
         sounds: Sounds.new(),
         table: TableState.new(),
     }
-    paint_arena(mut s.bg, s.screen.w, s.screen.h)
+    paint_arena(mut s.bg, s.screen.w, s.screen.h, 1.0)
     s
 }
 
@@ -44,7 +44,7 @@ pub fn resize(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
     s.scale = k
     s.screen.w = w
     s.screen.h = h
-    paint_arena(mut s.bg, w, h)
+    paint_arena(mut s.bg, w, h, k)
     s.dirty = true
     render_table(mut s)
 }
@@ -122,6 +122,7 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
     s.table.code = node_str(root, "code")
     s.table.viewer_seat = std.num.min(node_u64(root, "viewerSeat", 0), 5).to_u8()
     s.table.max_seats = std.num.clamp(node_u64(root, "maxSeats", 6), 2, 6).to_u8()
+    s.table.starting_stack = std.num.max(node_u64(root, "startingStack", 1000), 1)
     s.table.hand_no = node_u64(root, "handNo", 0)
     s.table.rev = node_u64(root, "rev", 0)
     let st_text = node_str(root, "street")
@@ -227,7 +228,7 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
     } else if any_all_in && s.table.pot > prev_pot {
         play_sfx(mut s, SFX_ALLIN)
     } else if s.table.pot > prev_pot {
-        play_sfx(mut s, SFX_CHIP)
+        play_sfx(mut s, SFX_BLOOD)
     } else if s.table.rev > 0 && s.table.street >= ST_PREFLOP && s.table.street <= ST_RIVER {
         play_sfx(mut s, SFX_CHECK)
     }

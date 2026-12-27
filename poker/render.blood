@@ -1,5 +1,26 @@
-/// Responsive Blood-ed poker arena renderer (desktop landscape + phone portrait).
+/// Responsive Bloodline stone-altar arena renderer with blood pool basin, dripping stone face, and blood wager vials.
 namespace poker
+
+@derive(Copy)
+priv struct TableBox {
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+    apron: i32
+    rim: i32
+}
+
+priv fn table_bounds(w: i32, h: i32, scale: f32) -> TableBox {
+    let portrait = h > w
+    let tx = (w.to_f32() * (if portrait { 0.05 } else { 0.11 })).to_i32()
+    let tw = std.num.max(w - tx * 2, 48)
+    let th = std.num.max((h.to_f32() * (if portrait { 0.58 } else { 0.64 })).to_i32(), 48)
+    let ty = (h.to_f32() * (if portrait { 0.46 } else { 0.48 })).to_i32() - th / 2
+    let apron = std.num.max(((if portrait { 20.0 } else { 26.0 }) * scale).to_i32(), 10)
+    let rim = std.num.max(((if portrait { 9.0 } else { 12.0 }) * scale).to_i32(), 4)
+    TableBox { x: tx, y: ty, w: tw, h: th, apron, rim }
+}
 
 priv fn is_best5(st: TableState, card: u8) -> bool {
     if st.street != ST_SHOWDOWN || card >= 52 { return false }
@@ -9,28 +30,105 @@ priv fn is_best5(st: TableState, card: u8) -> bool {
     false
 }
 
-priv fn draw_chip(mut c: Canvas, cx: f32, cy: f32, r: f32, rim: u32, fill: u32) {
-    c.oval(cx, cy + 2.0, r, r * 0.62, 0xFF040204, 180)
-    c.oval(cx, cy, r, r * 0.62, rim, 256)
-    c.oval(cx, cy - r * 0.14, r * 0.9, r * 0.52, fill, 256)
-    c.oval(cx, cy - r * 0.14, r * 0.58, r * 0.34, rim, 150)
+priv fn append_ascii(mut out: [u8; 32], pos: u64, src: [u8]) -> u64 {
+    let p = pos
+    for i in 0..src.len() {
+        if p < 32 {
+            out[p] = src[i]
+            p += 1
+        }
+    }
+    p
 }
 
-priv fn draw_chip_stack(mut c: Canvas, cx: f32, cy: f32, r: f32, count: i32) {
-    let n = std.num.clamp(count, 1, 5)
-    for i in 0..n {
-        let rim = if i % 2 == 0 { C_GOLD } else { C_BONE }
-        let fill = if i % 2 == 0 { C_RED } else { C_RED_DK }
-        draw_chip(mut c, cx, cy - i.to_f32() * r * 0.34, r, rim, fill)
+priv fn format_pool_ml(pot: u64, portrait: bool, mut out: [u8; 32]) -> u64 {
+    let p: u64 = if portrait {
+        append_ascii(mut out, 0, b"POOL ")
+    } else {
+        append_ascii(mut out, 0, b"BLOOD POOL ")
+    }
+    let nb: [u8; 24] = [0; 24]
+    let nlen = format_u64(pot, mut nb)
+    p = append_ascii(mut out, p, nb[0..nlen])
+    append_ascii(mut out, p, b" mL")
+}
+
+priv fn format_blood_ml(val: u64, mut out: [u8; 32]) -> u64 {
+    let nb: [u8; 24] = [0; 24]
+    let nlen = format_u64(val, mut nb)
+    let p = append_ascii(mut out, 0, nb[0..nlen])
+    append_ascii(mut out, p, b" mL")
+}
+
+priv fn paint_hall_arch(mut bg: Canvas, w: i32, h: i32, tb: TableBox, scale: f32) {
+    let cx = w.to_f32() * 0.5
+    let spring = tb.y.to_f32() + tb.h.to_f32() * 0.22
+    let hair = std.f32.max(scale, 1.0)
+    let base_r = std.f32.min(w.to_f32() * 0.44, tb.w.to_f32() * 0.58)
+    let floor_y = (tb.y + tb.h + tb.apron + (8.0 * scale).to_i32()).to_f32()
+    // Subtle gothic double stone arch behind the altar table.
+    for ring in 0i32..2 {
+        let r = if ring == 0 { base_r } else { base_r + 14.0 * scale }
+        let strength: i32 = if ring == 0 { 54 } else { 32 }
+        let px: f32 = 0.0
+        let py: f32 = 0.0
+        for i in 0i32..33 {
+            let a = 3.14159265 * (1.0 + i.to_f32() / 32.0)
+            let x = cx + std.f32.cos(a) * r
+            let y = spring + std.f32.sin(a) * r * 0.58
+            if i > 0 { bg.line(px, py, x, y, hair, C_INK3, strength) }
+            px = x
+            py = y
+        }
+        bg.line(cx - r, spring, cx - r, floor_y, hair, C_INK3, strength)
+        bg.line(cx + r, spring, cx + r, floor_y, hair, C_INK3, strength)
+    }
+    for i in 1i32..8 {
+        let a = 3.14159265 * (1.0 + i.to_f32() / 8.0)
+        bg.line(
+            cx + std.f32.cos(a) * base_r,
+            spring + std.f32.sin(a) * base_r * 0.58,
+            cx + std.f32.cos(a) * (base_r + 14.0 * scale),
+            spring + std.f32.sin(a) * (base_r + 14.0 * scale) * 0.58,
+            hair,
+            C_INK3,
+            46,
+        )
+    }
+    // Faint perspective flagstone floor lines beneath the stone altar table.
+    let fy = floor_y
+    if fy < h.to_f32() - 4.0 {
+        bg.line(0.0, fy, w.to_f32(), fy, hair, C_INK2, 65)
+        let row_y = fy + 9.0 * scale
+        let gap = 12.0 * scale
+        for _ in 0..8 {
+            if row_y >= h.to_f32() { break }
+            bg.line(0.0, row_y, w.to_f32(), row_y, hair, C_INK3, 14)
+            row_y += gap
+            gap *= 1.38
+        }
+        let step = std.num.max(w / 9, 44)
+        let fx = step / 2
+        let drop = std.f32.max(h.to_f32() - fy, 1.0)
+        while fx < w {
+            let lean = (fx.to_f32() - cx) * drop / std.f32.max(hair * 380.0, 120.0)
+            bg.line(fx.to_f32(), fy, fx.to_f32() + lean, h.to_f32(), hair, C_INK3, 15)
+            fx += step
+        }
     }
 }
 
-priv fn paint_arena(mut bg: Canvas, w: i32, h: i32) {
+priv fn paint_arena(mut bg: Canvas, w: i32, h: i32, scale: f32) {
     bg.w = w
     bg.h = h
-    let cell = if w * h > 1_200_000 { 4 } else { 2 }
+    if w < 64 || h < 64 {
+        bg.rect(0, 0, w, h, C_BG)
+        return
+    }
+    // Bloodline hall ground: flat near-black #0d0d0d, wide concentric rings, subtle grain.
+    let cell = if w * h > 1_200_000 { 2 } else { 1 }
     let cx = w / 2
-    let cy = h / 2
+    let cy = h * 42 / 100
     let ring = std.num.max(std.num.max(w, h) / 7, 48).to_f32()
     let y: i32 = 0
     while y < h {
@@ -42,9 +140,9 @@ priv fn paint_arena(mut bg: Canvas, w: i32, h: i32) {
             let frac = turns - std.f32.floor(turns)
             let n = hash2(x / cell, y / cell)
             let v: i32 = 12
-            if frac < 0.32 { v += 2 }
+            if frac < 0.36 { v += 1 }
             if frac < 0.05 { v += 2 }
-            if n < 36 { v += 4 } else if n > 990 { v -= 3 }
+            if n < 40 { v += 4 } else if n > 990 { v -= 4 }
             let g = v.to_u32()
             bg.rect(x, y, cell, cell, 0xFF000000 | (g << 16) | (g << 8) | g)
             x += cell
@@ -52,56 +150,86 @@ priv fn paint_arena(mut bg: Canvas, w: i32, h: i32) {
         y += cell
     }
 
-    // Main gothic stone & blood-stained felt oval.
-    let portrait = h > w
-    let rx = w.to_f32() * (if portrait { 0.44 } else { 0.40 })
-    let ry = h.to_f32() * (if portrait { 0.34 } else { 0.35 })
-    let tcx = w.to_f32() * 0.5
-    let tcy = h.to_f32() * (if portrait { 0.46 } else { 0.48 })
+    let tb = table_bounds(w, h, scale)
+    paint_hall_arch(mut bg, w, h, tb, scale)
 
-    // Blood pool glow beneath stone table rim.
-    bg.oval(tcx, tcy + 6.0, rx + 26.0, ry + 26.0, C_RED_BLK, 140)
-    bg.oval(tcx, tcy, rx + 18.0, ry + 18.0, C_STONE_DK, 256)
-    bg.oval(tcx, tcy, rx + 12.0, ry + 12.0, C_STONE, 256)
-    bg.oval(tcx, tcy, rx + 7.0, ry + 7.0, C_RED_DK, 256)
-    bg.oval(tcx, tcy, rx + 4.0, ry + 4.0, C_STONE_HI, 160)
-    bg.oval(tcx, tcy, rx, ry, C_FELT_DK, 256)
-    bg.oval(tcx, tcy - ry * 0.04, rx * 0.92, ry * 0.90, C_FELT, 256)
-    bg.oval(tcx, tcy - ry * 0.06, rx * 0.68, ry * 0.66, C_FELT_MID, 256)
+    let dot = std.num.clamp((scale * 1.5).to_i32(), 1, 2)
+    let pen = Pen { cell: dot, gain: 256 }
+    let hair = std.f32.max(scale, 1.0)
+    let plinth_h = std.num.max((6.0 * scale).to_i32(), 4)
+    let rad = 20.0 * scale
 
-    // Engraved inner blood line ring.
-    let px: f32 = 0.0
-    let py: f32 = 0.0
-    for i in 0i32..65 {
-        let a = 6.2831853 * i.to_f32() / 64.0
-        let nx = tcx + std.f32.cos(a) * rx * 0.88
-        let ny = tcy + std.f32.sin(a) * ry * 0.86
-        if i > 0 {
-            bg.line(px, py, nx, ny, 1.2, C_RED_DK, 190)
-        }
-        px = nx
-        py = ny
+    // Drop shadow under stone plinth.
+    bg.round_rect(tb.x + 6, tb.y + tb.h + tb.apron - 2, tb.w - 12, plinth_h + 6, 4, 0xFF040404, 195)
+
+    // Front vertical stone altar apron (matching menu/altar.blood).
+    let ap_x = tb.x + 8
+    let ap_w = std.num.max(tb.w - 16, 20)
+    let ap_y = tb.y + tb.h - 6
+    let ap_h = tb.apron + 6
+    engrave_rect(mut bg, pen, ap_x.to_f32(), ap_y.to_f32(), ap_w.to_f32(), ap_h.to_f32(), Light { base: 88, across: -34, down: -28, grain: 8 })
+    // Plinth step under apron.
+    engrave_rect(mut bg, pen, (ap_x - 4).to_f32(), (ap_y + ap_h).to_f32(), (ap_w + 8).to_f32(), plinth_h.to_f32(), Light { base: 64, across: -24, down: -18, grain: 6 })
+    // Stone cracks carved into the front face.
+    let c1x = ap_x.to_f32() + ap_w.to_f32() * 0.16
+    let c2x = ap_x.to_f32() + ap_w.to_f32() * 0.84
+    bg.line(c1x, ap_y.to_f32() + 6.0, c1x + 5.0 * scale, ap_y.to_f32() + ap_h.to_f32() - 2.0, hair, C_BG, 240)
+    bg.line(c2x, ap_y.to_f32() + 4.0, c2x - 4.0 * scale, ap_y.to_f32() + ap_h.to_f32() - 4.0, hair, C_BG, 240)
+    // Crisp apron bottom line.
+    bg.line(ap_x.to_f32(), (ap_y + ap_h).to_f32(), (ap_x + ap_w).to_f32(), (ap_y + ap_h).to_f32(), hair, C_INK1, 220)
+    bg.line((ap_x - 4).to_f32(), (ap_y + ap_h + plinth_h).to_f32(), (ap_x + ap_w + 4).to_f32(), (ap_y + ap_h + plinth_h).to_f32(), hair, C_INK2, 140)
+
+    // Beveled engraved stone tabletop rim.
+    engrave_round(mut bg, pen, tb.x.to_f32(), tb.y.to_f32(), tb.w.to_f32(), tb.h.to_f32(), rad, Light { base: 148, across: -58, down: -22, grain: 8 })
+    // Recessed dark engraved slate playing surface.
+    let fx = tb.x + tb.rim
+    let fy = tb.y + tb.rim
+    let fw = std.num.max(tb.w - tb.rim * 2, 24)
+    let fh = std.num.max(tb.h - tb.rim * 2, 24)
+    engrave_round(mut bg, pen, fx.to_f32(), fy.to_f32(), fw.to_f32(), fh.to_f32(), std.f32.max(rad - tb.rim.to_f32() * 0.7, 6.0), Light { base: 24, across: -10, down: -8, grain: 6 })
+    // Subtle carved stone bevel highlight on top/front edges.
+    bg.line((tb.x + rad.to_i32()).to_f32(), tb.y.to_f32() + 0.5, (tb.x + tb.w - rad.to_i32()).to_f32(), tb.y.to_f32() + 0.5, hair, C_INK3, 180)
+    bg.line(tb.x.to_f32() + 0.5, (tb.y + rad.to_i32()).to_f32(), tb.x.to_f32() + 0.5, (tb.y + tb.h - rad.to_i32()).to_f32(), hair, C_INK3, 145)
+    bg.line((tb.x + 8).to_f32(), (tb.y + tb.h - 2).to_f32(), (tb.x + tb.w - 8).to_f32(), (tb.y + tb.h - 2).to_f32(), hair, C_INK3, 195)
+    // Inner slate hairline & carved crimson blood-channel border.
+    bg.rect_border(fx, fy, fw, fh, 1, C_INK1)
+    let ins = std.num.max((7.0 * scale).to_i32(), 4)
+    if fw > ins * 2 + 8 && fh > ins * 2 + 8 {
+        bg.rect_border(fx + ins, fy + ins, fw - ins * 2, fh - ins * 2, 1, C_RED_DK)
     }
+}
 
-    // Center engraved Bloodline teardrop emblem on the felt.
-    draw_blood_drop(mut bg, tcx, tcy + ry * 0.14, std.f32.max(ry * 0.17, 14.0), C_RED_BLK)
-    // Halftone engraving flecks on outer rim.
-    let step = std.num.max(cell * 3, 6)
-    let ey = (tcy - ry - 18.0).to_i32()
-    let ey1 = (tcy + ry + 18.0).to_i32()
-    while ey < ey1 {
-        let ex = (tcx - rx - 18.0).to_i32()
-        let ex1 = (tcx + rx + 18.0).to_i32()
-        while ex < ex1 {
-            let dx = (ex.to_f32() - tcx) / (rx + 12.0)
-            let dy = (ey.to_f32() - tcy) / (ry + 12.0)
-            let d = dx * dx + dy * dy
-            if d > 0.88 && d < 1.03 && hash2(ex, ey) < 260 {
-                bg.rect(ex, ey, 2, 2, C_INK)
-            }
-            ex += step
-        }
-        ey += step
+priv fn draw_table_blood(mut c: Canvas, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
+    if st.pot == 0 && st.street != ST_SHOWDOWN { return }
+    let tb = table_bounds(w, h, scale)
+    let intensity: f32 = if st.street == ST_SHOWDOWN {
+        0.88
+    } else {
+        std.f32.clamp(st.pot.to_f32() / std.f32.max(st.starting_stack.to_f32() * 0.6, 120.0), 0.28, 1.0)
+    }
+    let cell = std.num.max((scale + 0.5).to_i32(), 1)
+    let top = (tb.y + tb.h - 3).to_f32()
+    let plinth_h = std.num.max((6.0 * scale).to_i32(), 4)
+    let floor = (tb.y + tb.h + tb.apron + plinth_h - 1).to_f32()
+    let ap_h = floor - top
+    // Slim ragged crimson puddles along left/right front lips, clear of Hero's center cards.
+    let lcx = tb.x.to_f32() + tb.w.to_f32() * 0.165
+    let rcx = tb.x.to_f32() + tb.w.to_f32() * 0.835
+    let prx = tb.w.to_f32() * 0.115 * (0.65 + 0.35 * intensity)
+    let pry = std.f32.max(3.2 * scale, 2.5)
+    draw_blood_pool(mut c, lcx, top, prx, pry, cell, tb.x)
+    draw_blood_pool(mut c, rcx, top, prx, pry, cell, tb.x + 97)
+    // Six animated glossy streams flanking Hero's nameplate (never overlapping cards or nameplate).
+    let fracs: [f32; 6] = [0.09, 0.17, 0.24, 0.76, 0.83, 0.91]
+    let reaches: [f32; 6] = [0.72, 1.0, 0.56, 0.82, 1.0, 0.62]
+    let widths: [f32; 6] = [2.2, 3.2, 1.9, 2.3, 3.4, 2.0]
+    for i in 0..6u64 {
+        let k = i.to_u32().to_f32()
+        let sx = tb.x.to_f32() + tb.w.to_f32() * fracs[i]
+        let len = ap_h * reaches[i] * intensity
+        let turn = time / (2000.0 + k * 270.0) + k * 0.37
+        let run = turn - std.f32.floor(turn)
+        draw_blood_stream(mut c, sx, top, len, widths[i] * scale, floor, run)
     }
 }
 
@@ -110,21 +238,21 @@ priv fn seat_anchor(rel: u64, w: i32, h: i32, portrait: bool) -> (f32, f32) {
     let hf = h.to_f32()
     if portrait {
         match rel {
-            0 => (wf * 0.50, hf * 0.85)
-            1 => (wf * 0.21, hf * 0.64)
+            0 => (wf * 0.50, hf * 0.855)
+            1 => (wf * 0.21, hf * 0.665)
             2 => (wf * 0.21, hf * 0.27)
-            3 => (wf * 0.50, hf * 0.16)
+            3 => (wf * 0.50, hf * 0.155)
             4 => (wf * 0.79, hf * 0.27)
-            _ => (wf * 0.79, hf * 0.64)
+            _ => (wf * 0.79, hf * 0.665)
         }
     } else {
         match rel {
-            0 => (wf * 0.50, hf * 0.82)
-            1 => (wf * 0.15, hf * 0.65)
-            2 => (wf * 0.15, hf * 0.29)
-            3 => (wf * 0.50, hf * 0.16)
-            4 => (wf * 0.85, hf * 0.29)
-            _ => (wf * 0.85, hf * 0.65)
+            0 => (wf * 0.50, hf * 0.825)
+            1 => (wf * 0.145, hf * 0.65)
+            2 => (wf * 0.145, hf * 0.29)
+            3 => (wf * 0.50, hf * 0.165)
+            4 => (wf * 0.855, hf * 0.29)
+            _ => (wf * 0.855, hf * 0.65)
         }
     }
 }
@@ -132,20 +260,24 @@ priv fn seat_anchor(rel: u64, w: i32, h: i32, portrait: bool) -> (f32, f32) {
 priv fn draw_bandar_plaque(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
     let portrait = h > w
     let px = (if portrait { 11.0 } else { 13.0 }) * scale
-    let plaque_w = ((if portrait { 166.0 } else { 220.0 }) * scale).to_i32()
+    let plaque_w = ((if portrait { 172.0 } else { 226.0 }) * scale).to_i32()
     let plaque_h = ((if portrait { 26.0 } else { 30.0 }) * scale).to_i32()
     let bx = w / 2 - plaque_w / 2
-    let by = ((if portrait { 8.0 } else { 10.0 }) * scale).to_i32()
+    let by = ((if portrait { 10.0 } else { 14.0 }) * scale).to_i32()
+    let dot = std.num.max((scale + 0.5).to_i32(), 1)
     let pulse = st.awaiting_bandar
+    // Hanging wires matching Bloodline's metal signs in menu/sign.blood.
+    draw_wires(mut c, bx, by, plaque_w, scale)
+    draw_plate(mut c, bx, by, plaque_w, plaque_h, dot, true)
     if pulse {
-        let glow_a = 90 + (75.0 * (0.5 + 0.5 * std.f32.sin(time / 140.0))).to_i32()
-        c.round_rect(bx - 4, by - 3, plaque_w + 8, plaque_h + 6, 8, C_RED, glow_a)
+        let glow_a = 80 + (60.0 * (0.5 + 0.5 * std.f32.sin(time / 150.0))).to_i32()
+        c.round_rect(bx - 3, by - 2, plaque_w + 6, plaque_h + 4, 4, C_RED, glow_a)
+        draw_strip(mut c, bx + 8, by + 5, plaque_w - 16, plaque_h - 10, std.num.max(scale.to_i32(), 1))
+        draw_text_center(mut c, f, b"BANDAR DRAWING...", (w / 2).to_f32(), by + plaque_h * 68 / 100, px, C_BG, 0.75)
+    } else {
+        draw_text_center(mut c, f, b"BANDAR - JEV BLIND", (w / 2).to_f32() + 1.0, by + plaque_h * 68 / 100 + 1, px, C_DEEP, 0.7)
+        draw_text_center(mut c, f, b"BANDAR - JEV BLIND", (w / 2).to_f32(), by + plaque_h * 68 / 100, px, C_WHITE, 0.5)
     }
-    c.round_rect(bx, by, plaque_w, plaque_h, 6, C_STONE_DK, 240)
-    c.rect_border(bx, by, plaque_w, plaque_h, if pulse { 2 } else { 1 }, if pulse { C_RED_HI } else { C_RED_DK })
-    let label: [u8] = if pulse { b"BANDAR DRAWING..." } else { b"BANDAR - JEV BLIND" }
-    draw_text_center(mut c, f, label, (w / 2).to_f32(), by + plaque_h * 68 / 100, px, if pulse { C_RED_HI } else { C_BONE }, 0.35)
-    // Stub deck beside Bandar plaque on wide screens.
     if !portrait && st.street >= ST_PREFLOP && st.street <= ST_RIVER {
         draw_card_back(mut c, bx - (34.0 * scale).to_i32(), by - (2.0 * scale).to_i32(), (24.0 * scale).to_i32(), (34.0 * scale).to_i32(), pulse)
     }
@@ -158,33 +290,27 @@ priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale
     let gap = std.num.max(cw / 9, 4)
     let total_w = cw * 5 + gap * 4
     let bx = w / 2 - total_w / 2
-    let by = (h.to_f32() * (if portrait { 0.39 } else { 0.44 })).to_i32() - ch / 2
+    let by = (h.to_f32() * (if portrait { 0.425 } else { 0.44 })).to_i32() - ch / 2
 
-    // Pot pill above board.
-    let pot_h = ((if portrait { 26.0 } else { 30.0 }) * scale).to_i32()
-    let pot_w = ((if portrait { 150.0 } else { 196.0 }) * scale).to_i32()
-    let px0 = w / 2 - pot_w / 2
-    let py0 = by - pot_h - ((if portrait { 12.0 } else { 18.0 }) * scale).to_i32()
-    c.round_rect(px0, py0, pot_w, pot_h, 12, C_BG, 225)
-    c.rect_border(px0, py0, pot_w, pot_h, 1, if st.pot > 0 { C_RED } else { C_STONE })
+    // Carved stone blood pool basin above the 5 community cards (replaces POT + chips).
+    let pool_h = ((if portrait { 26.0 } else { 32.0 }) * scale).to_i32()
+    let pool_w = ((if portrait { 166.0 } else { 236.0 }) * scale).to_i32()
+    let px0 = w / 2 - pool_w / 2
+    let py0 = by - pool_h - ((if portrait { 12.0 } else { 18.0 }) * scale).to_i32()
+    let cell = std.num.max((scale + 0.5).to_i32(), 1)
+    c.round_rect(px0, py0, pool_w, pool_h, 4, C_DEEP, 240)
+    c.rect_border(px0, py0, pool_w, pool_h, 1, if st.pot > 0 { C_RED_DK } else { C_INK1 })
+    c.line((px0 + 2).to_f32(), (py0 + 1).to_f32(), (px0 + pool_w - 2).to_f32(), (py0 + 1).to_f32(), 1.0, C_INK2, 160)
     if st.pot > 0 {
-        draw_chip_stack(mut c, (px0 + (18.0 * scale).to_i32()).to_f32(), (py0 + pot_h / 2 + 3).to_f32(), 6.0 * scale, if st.pot >= 200 { 4 } else { 2 })
+        let drop_x = px0.to_f32() + (if portrait { 18.0 } else { 24.0 }) * scale
+        let drop_y = (py0 + pool_h / 2).to_f32()
+        draw_blood_pool(mut c, drop_x + 2.0 * scale, drop_y + 4.0 * scale, (if portrait { 12.0 } else { 16.0 }) * scale, 4.0 * scale, cell, 41)
+        draw_blood_drop(mut c, drop_x, drop_y - 1.0 * scale, 5.2 * scale, C_RED)
     }
-    let num_buf: [u8; 24] = [0; 24]
-    let num_len = format_u64(st.pot, mut num_buf)
-    let pot_line: [u8; 32] = [0; 32]
-    pot_line[0] = 'P'
-    pot_line[1] = 'O'
-    pot_line[2] = 'T'
-    pot_line[3] = ' '
-    let plen: u64 = 4
-    for i in 0..num_len {
-        if plen < 32 {
-            pot_line[plen] = num_buf[i]
-            plen += 1
-        }
-    }
-    draw_text_center(mut c, f, pot_line[0..plen], (w / 2 + (if st.pot > 0 { (8.0 * scale).to_i32() } else { 0 })).to_f32(), py0 + pot_h * 68 / 100, (if portrait { 13.0 } else { 15.0 }) * scale, if st.pot > 0 { C_WHITE } else { C_GREY }, 0.45)
+    let pool_buf: [u8; 32] = [0; 32]
+    let plen = format_pool_ml(st.pot, portrait, mut pool_buf)
+    let tx_shift = if st.pot > 0 { (if portrait { 9.0 } else { 12.0 }) * scale } else { 0.0 }
+    draw_text_center(mut c, f, pool_buf[0..plen], (w / 2).to_f32() + tx_shift, py0 + pool_h * 68 / 100, (if portrait { 11.5 } else { 13.5 }) * scale, if st.pot > 0 { C_WHITE } else { C_GREY }, 0.45)
 
     for i in 0..5u64 {
         let sx = bx + i.to_i32() * (cw + gap)
@@ -196,18 +322,31 @@ priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale
         }
     }
 
-    // Winner hand banner or last Jev telemetry line underneath board.
-    let sub_y = by + ch + ((if portrait { 26.0 } else { 24.0 }) * scale).to_i32()
+    // Winner hand on a torn crimson strip, or last Jev telemetry on a clean underlined bar.
+    let sub_y = by + ch + ((if portrait { 26.0 } else { 25.0 }) * scale).to_i32()
     if st.street == ST_SHOWDOWN && st.winner_hand.len > 0 {
-        let bw = ((if portrait { 220.0 } else { 280.0 }) * scale).to_i32()
-        let bh = (26.0 * scale).to_i32()
-        c.round_rect(w / 2 - bw / 2, sub_y - (18.0 * scale).to_i32(), bw, bh, 5, C_RED_DK, 240)
-        c.rect_border(w / 2 - bw / 2, sub_y - (18.0 * scale).to_i32(), bw, bh, 1, C_RED_HI)
-        draw_text_center(mut c, f, st.winner_hand.slice(), (w / 2).to_f32(), sub_y, (if portrait { 13.0 } else { 15.0 }) * scale, C_WHITE, 0.55)
+        let bw = ((if portrait { 216.0 } else { 276.0 }) * scale).to_i32()
+        let bh = ((if portrait { 26.0 } else { 28.0 }) * scale).to_i32()
+        let by0 = sub_y - (18.0 * scale).to_i32()
+        draw_strip(mut c, w / 2 - bw / 2, by0, bw, bh, std.num.max(scale.to_i32(), 1))
+        draw_text_center(mut c, f, st.winner_hand.slice(), (w / 2).to_f32(), sub_y, (if portrait { 13.5 } else { 16.0 }) * scale, C_BG, 0.8)
     } else if st.last_jev_summary.len > 0 {
-        draw_text_center(mut c, f, st.last_jev_summary.slice(), (w / 2).to_f32(), sub_y, (if portrait { 10.0 } else { 12.0 }) * scale, C_GREY, 0.2)
+        let text_px = (if portrait { 10.0 } else { 12.0 }) * scale
+        let est_w = (st.last_jev_summary.len.to_f32() * text_px * 0.72 + 24.0 * scale).to_i32()
+        let min_bw = std.num.min((120.0 * scale).to_i32(), w - 12)
+        let max_bw = std.num.max(w - 16, min_bw)
+        let bw = std.num.clamp(est_w, min_bw, max_bw)
+        let bh = (22.0 * scale).to_i32()
+        let bx0 = w / 2 - bw / 2
+        let py = sub_y - (15.0 * scale).to_i32()
+        c.rect_alpha(bx0, py, bw, bh, C_BG, 232)
+        c.rect(bx0, py + bh - 1, bw, 1, C_LINE)
+        draw_text_center(mut c, f, st.last_jev_summary.slice(), (w / 2).to_f32(), sub_y, text_px, C_SILVER, 0.25)
     } else if !st.loaded {
-        draw_text_center(mut c, f, b"BLOODY POKER", (w / 2).to_f32(), sub_y, (if portrait { 14.0 } else { 18.0 }) * scale, C_RED_HI, 0.6)
+        let title_px = (if portrait { 15.0 } else { 19.0 }) * scale
+        let tw = (12.0 * title_px * 0.7).to_i32()
+        draw_text_center(mut c, f, b"BLOODY POKER", (w / 2).to_f32(), sub_y, title_px, C_WHITE, 0.5)
+        c.rect(w / 2 - tw / 2, sub_y + (5.0 * scale).to_i32(), tw, std.num.max(scale.to_i32(), 1), C_RED)
     }
 }
 
@@ -227,7 +366,6 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
     let cards_x = ax.to_i32() - cards_w / 2
     let cards_y = ay.to_i32() - ch - (if is_hero { (18.0 * scale).to_i32() } else { (10.0 * scale).to_i32() })
 
-    // Draw cards if active or revealed at showdown.
     if s.has_cards || (s.revealed && s.hole0 < 52 && s.hole1 < 52) {
         if s.revealed && s.hole0 < 52 && s.hole1 < 52 {
             draw_card_face(mut c, f, s.hole0, cards_x, cards_y, cw, ch, is_winner && is_best5(st, s.hole0), time)
@@ -238,60 +376,118 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
         }
     }
 
-    // Seat nameplate box.
-    let box_w = ((if is_hero { if portrait { 158.0 } else { 188.0 } } else { if portrait { 108.0 } else { 148.0 } }) * scale).to_i32()
-    let box_h = ((if portrait { 42.0 } else { 48.0 }) * scale).to_i32()
+    // Engraved halftone metal/stone seat plate.
+    let box_w = ((if is_hero { if portrait { 164.0 } else { 196.0 } } else { if portrait { 112.0 } else { 154.0 } }) * scale).to_i32()
+    let box_h = ((if portrait { 44.0 } else { 52.0 }) * scale).to_i32()
     let bx = std.num.clamp(ax.to_i32() - box_w / 2, 4, std.num.max(w - box_w - 4, 4))
     let by = std.num.clamp(ay.to_i32() - box_h / 2 + (if is_hero { (10.0 * scale).to_i32() } else { (14.0 * scale).to_i32() }), 4, std.num.max(h - box_h - 4, 4))
+    let dot = std.num.max((scale + 0.5).to_i32(), 1)
+    let cell = std.num.max((scale + 0.5).to_i32(), 1)
 
-    if is_turn {
-        let pulse_a = 90 + (90.0 * (0.5 + 0.5 * std.f32.sin(time / 170.0))).to_i32()
-        c.round_rect(bx - 4, by - 4, box_w + 8, box_h + 8, 8, C_RED, pulse_a)
-    } else if is_winner {
-        c.round_rect(bx - 3, by - 3, box_w + 6, box_h + 6, 8, C_RED_HI, 150)
+    if is_winner {
+        draw_blood_pool(mut c, (bx + box_w / 2).to_f32(), (by + box_h + 2).to_f32(), box_w.to_f32() * 0.52, 5.0 * scale, cell, bx + by)
+    } else if is_turn {
+        let pulse_a = 65 + (65.0 * (0.5 + 0.5 * std.f32.sin(time / 170.0))).to_i32()
+        c.round_rect(bx - 3, by - 3, box_w + 6, box_h + 6, 4, C_RED, pulse_a)
     }
-    let bg_col: u32 = if s.folded { 0xFF141214 } else if is_winner { C_RED_BLK } else { C_STONE_DK }
-    let border_col: u32 = if is_turn { C_RED_HI } else if is_winner { C_RED } else if s.folded { C_DIM } else { C_STONE_HI }
-    c.round_rect(bx, by, box_w, box_h, 6, bg_col, if s.folded { 195 } else { 244 })
-    c.rect_border(bx, by, box_w, box_h, if is_turn || is_winner { 2 } else { 1 }, border_col)
+    draw_plate(mut c, bx, by, box_w, box_h, dot, !s.folded)
+    if is_winner {
+        c.rect_border(bx, by, box_w, box_h, 2, C_RED)
+    }
 
     let name_px = (if portrait { 11.0 } else { 13.0 }) * scale
-    let name_col: u32 = if s.folded { C_GREY } else if s.is_cpu { C_RED_HI } else { C_WHITE }
-    draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32(), by + (box_h * 41 / 100), name_px, name_col, 0.35)
-
-    // Stack number.
-    let sbuf: [u8; 24] = [0; 24]
-    let slen = format_u64(s.stack, mut sbuf)
-    let stack_col: u32 = if s.busted { C_RED } else if s.folded { C_DIM } else { C_GOLD }
-    draw_text_center(mut c, f, sbuf[0..slen], (bx + box_w / 2).to_f32(), by + (box_h * 82 / 100), name_px * 0.96, stack_col, 0.45)
-
-    // Dealer puck.
-    if st.dealer.to_u64() == seat_idx && st.street != ST_LOBBY {
-        let dr = (10.0 * scale)
-        let dx = (bx + box_w - 2).to_f32()
-        let dy = (by + 2).to_f32()
-        c.oval(dx, dy, dr, dr, C_BONE, 256)
-        c.oval(dx, dy, dr * 0.8, dr * 0.8, C_RED_DK, 256)
-        let dch: [u8; 1] = ['D']
-        draw_text_center(mut c, f, dch, dx, (dy + dr * 0.38).to_i32(), dr * 1.15, C_WHITE, 0.6)
+    let name_base = by + (box_h * 38 / 100)
+    if is_turn {
+        // Active actor wears Bloodline's torn crimson strip with dark bold text.
+        draw_strip(mut c, bx + 4, by + 3, box_w - 8, (box_h * 41 / 100), std.num.max(scale.to_i32(), 1))
+        draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32(), name_base, name_px, C_BG, 0.55)
+    } else {
+        let name_col: u32 = if s.folded { C_GREY } else { C_WHITE }
+        draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32() + 1.0, name_base + 1, name_px, C_DEEP, 0.6)
+        draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32(), name_base, name_px, name_col, 0.4)
     }
 
-    // Status pill / current street bet badge.
+    // Blood reserve readout in mL (replaces gold chip stack numbers).
+    let blood_base = by + (box_h * 73 / 100)
+    if s.busted {
+        draw_text_center(mut c, f, b"DRAINED", (bx + box_w / 2).to_f32(), blood_base, name_px * 0.9, C_RED, 0.5)
+    } else {
+        let mbuf: [u8; 32] = [0; 32]
+        let mlen = format_blood_ml(s.stack, mut mbuf)
+        let stack_col: u32 = if s.folded { C_DIM } else { C_WHITE }
+        draw_text_center(mut c, f, mbuf[0..mlen], (bx + box_w / 2).to_f32() + 1.0, blood_base + 1, name_px * 0.9, C_DEEP, 0.55)
+        draw_text_center(mut c, f, mbuf[0..mlen], (bx + box_w / 2).to_f32(), blood_base, name_px * 0.9, stack_col, 0.4)
+    }
+
+    // Draining blood reserve gauge inside the bottom edge of every seat plate.
+    let gx = bx + 6
+    let gw = std.num.max(box_w - 12, 8)
+    let gh = std.num.max((4.0 * scale).to_i32(), 3)
+    let gy = by + box_h - gh - 4
+    c.rect(gx, gy, gw, gh, C_DEEP)
+    if s.stack > 0 {
+        let ratio = std.f32.clamp(s.stack.to_f32() / std.f32.max(st.starting_stack.to_f32(), 1.0), 0.04, 1.0)
+        let fw = std.num.clamp((gw.to_f32() * ratio + 0.5).to_i32(), 2, gw)
+        c.rect(gx, gy, fw, gh, if s.folded { C_RED_BLK } else { C_RED_DK })
+        c.rect(gx, gy, fw, std.num.max(gh - 1, 1), if s.folded { C_RED_DK } else { C_RED })
+        if !s.folded { c.rect(gx, gy, fw, 1, C_RED_HI) }
+    }
+
+    // Engraved stone dealer seal.
+    let is_dealer = st.dealer.to_u64() == seat_idx && st.street != ST_LOBBY
+    if is_dealer {
+        let dr = 9.5 * scale
+        let dx = (bx + box_w - 2).to_f32()
+        let dy = (by + 2).to_f32()
+        c.oval(dx, dy, dr, dr, C_INK3, 256)
+        c.oval(dx, dy, dr * 0.84, dr * 0.84, C_DEEP, 256)
+        c.oval(dx, dy, dr * 0.68, dr * 0.68, C_RED_DK, 256)
+        let dch: [u8; 1] = ['D']
+        draw_text_center(mut c, f, dch, dx, (dy + dr * 0.36).to_i32(), dr * 1.15, C_WHITE, 0.6)
+    }
+
+    // Status line below plate (torn crimson strip for winner, underlined black bar otherwise).
     if s.last_action.len > 0 {
-        let pw = std.num.min(box_w, (96.0 * scale).to_i32())
-        let ph = (18.0 * scale).to_i32()
+        let pw = std.num.min(box_w, ((if portrait { 104.0 } else { 126.0 }) * scale).to_i32())
+        let ph = ((if portrait { 17.0 } else { 19.0 }) * scale).to_i32()
         let px0 = bx + box_w / 2 - pw / 2
         let py0 = by + box_h + 2
         if py0 + ph < h {
-            c.round_rect(px0, py0, pw, ph, 4, if is_winner { C_RED } else { C_BG }, 225)
-            draw_text_center(mut c, f, s.last_action.slice(), (px0 + pw / 2).to_f32(), py0 + ph * 72 / 100, (9.5 * scale), if is_winner { C_WHITE } else { C_BONE }, 0.3)
+            if is_winner {
+                draw_strip(mut c, px0, py0, pw, ph, std.num.max(scale.to_i32(), 1))
+                draw_text_center(mut c, f, s.last_action.slice(), (px0 + pw / 2).to_f32(), py0 + ph * 72 / 100, (9.0 * scale), C_BG, 0.75)
+            } else {
+                c.rect_alpha(px0, py0, pw, ph, C_BG, 232)
+                c.rect(px0, py0 + ph - 1, pw, 1, C_LINE)
+                draw_text_center(mut c, f, s.last_action.slice(), (px0 + pw / 2).to_f32(), py0 + ph * 72 / 100, (9.0 * scale), C_SILVER, 0.3)
+            }
         }
     }
+
+    // Street blood wager vial positioned inward beside nameplate (replaces chips).
     if s.bet > 0 && st.street >= ST_PREFLOP && st.street <= ST_RIVER {
-        let chip_y = if is_hero { (cards_y - (10.0 * scale).to_i32()).to_f32() } else { (by - (12.0 * scale).to_i32()).to_f32() }
-        if chip_y > 10.0 && !is_hero {
-            draw_chip(mut c, (bx + box_w / 2).to_f32(), chip_y, 6.0 * scale, C_GOLD, C_RED)
+        let wf = w.to_f32()
+        let off = 13.0 * scale
+        let fullness = std.f32.clamp(s.bet.to_f32() / std.f32.max(st.starting_stack.to_f32() * 0.15, 40.0), 0.25, 1.0)
+        let vx = if is_hero {
+            bx.to_f32() - 14.0 * scale
+        } else if ax < wf * 0.45 {
+            (bx + box_w).to_f32() + off
+        } else if ax > wf * 0.55 {
+            bx.to_f32() - off
+        } else if is_dealer {
+            bx.to_f32() - off
+        } else {
+            (bx + box_w).to_f32() + off
         }
+        let vy = if is_hero {
+            by.to_f32() + box_h.to_f32() * 0.52
+        } else if is_dealer && ax < wf * 0.45 {
+            by.to_f32() + box_h.to_f32() * 0.70
+        } else {
+            by.to_f32() + box_h.to_f32() * 0.56
+        }
+        draw_blood_vial(mut c, vx, vy, scale, fullness)
     }
 }
 
@@ -312,6 +508,7 @@ pub fn render_table(mut s: State) {
     if w < 64 || h < 64 { return }
     let scale = s.scale
     let time = s.time
+    draw_table_blood(mut s.screen, s.table, w, h, scale, time)
     draw_bandar_plaque(mut s.screen, s.font, s.table, w, h, scale, time)
     draw_board(mut s.screen, s.font, s.table, w, h, scale, time)
     if s.table.loaded {
@@ -320,7 +517,6 @@ pub fn render_table(mut s: State) {
         for i in 0..MAX_SEATS {
             if s.table.seats[i].occupied { occ += 1 }
         }
-        // Hero always renders at bottom-center (rel == 0).
         if hero < MAX_SEATS {
             draw_seat(mut s.screen, s.font, s.table, hero, 0, w, h, scale, time)
         }

@@ -458,17 +458,17 @@ priv fn handle_next_hand(req: http.Request, rooms: view std.sync.Shared<std.sync
         if rebuy && store.rooms[ri].seats[seat.to_u64()].stack == 0 {
             store.rooms[ri].seats[seat.to_u64()].stack = store.rooms[ri].starting_stack
             store.rooms[ri].seats[seat.to_u64()].busted = false
-            push_log(mut store.rooms[ri], "${store.rooms[ri].seats[seat.to_u64()].name} rebought for ${store.rooms[ri].starting_stack}")
+            push_log(mut store.rooms[ri], "${store.rooms[ri].seats[seat.to_u64()].name} refilled ${store.rooms[ri].starting_stack} mL of blood")
         }
         if store.rooms[ri].mode == "cpu" && funded_count(store.rooms[ri]) < 2 {
-            // Fresh table buy-in when all CPU opponents are knocked out.
+            // Fresh blood reserves when all CPU opponents are drained.
             for i in 0..store.rooms[ri].seats.len() {
                 if store.rooms[ri].seats[i].occupied && store.rooms[ri].seats[i].stack == 0 {
                     store.rooms[ri].seats[i].stack = store.rooms[ri].starting_stack
                     store.rooms[ri].seats[i].busted = false
                 }
             }
-            push_log(mut store.rooms[ri], "Table chips refreshed for a new blood session")
+            push_log(mut store.rooms[ri], "Blood reserves refilled for a new session")
         }
         if store.rooms[ri].mode == "online" && seat != store.rooms[ri].host_seat {
             if rebuy {

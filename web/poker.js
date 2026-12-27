@@ -45,7 +45,7 @@ function buildDom(mount) {
     <div id="pk-lobby">
       <div class="pk-panel" id="pk-lobby-setup">
         <h2>Bloody Poker</h2>
-        <p class="pk-sub">No-Limit Texas Hold'em in Blood. Every CPU and the blind Bandar (dealer) decide through /v1/systemone Jev. No CPU, opponent, or Bandar ever sees hidden hole cards.</p>
+        <p class="pk-sub">No-Limit Texas Hold'em in Blood. Wager blood (mL), not chips. Every CPU and the blind Bandar decide through /v1/systemone Jev — hidden cards stay sealed.</p>
         <div class="pk-modes" role="tablist">
           <button type="button" class="pk-mode on" id="pk-mode-cpu" role="tab" aria-selected="true">Vs Jev CPUs</button>
           <button type="button" class="pk-mode" id="pk-mode-online" role="tab" aria-selected="false">Online Room</button>
@@ -81,25 +81,25 @@ function buildDom(mount) {
               <option value="4">4 Jev CPUs</option>
             </select>
           </label>
-          <label class="pk-field">Starting stack
+          <label class="pk-field">Starting blood
             <select id="pk-stack">
-              <option value="500">500</option>
-              <option value="1000" selected>1000</option>
-              <option value="2500">2500</option>
-              <option value="5000">5000</option>
+              <option value="500">500 mL</option>
+              <option value="1000" selected>1000 mL</option>
+              <option value="2500">2500 mL</option>
+              <option value="5000">5000 mL</option>
             </select>
           </label>
-          <label class="pk-field">Blinds
+          <label class="pk-field">Blood blinds
             <select id="pk-blinds">
-              <option value="5/10">5 / 10</option>
-              <option value="10/20" selected>10 / 20</option>
-              <option value="25/50">25 / 50</option>
-              <option value="50/100">50 / 100</option>
+              <option value="5/10">5 / 10 mL</option>
+              <option value="10/20" selected>10 / 20 mL</option>
+              <option value="25/50">25 / 50 mL</option>
+              <option value="50/100">50 / 100 mL</option>
             </select>
           </label>
         </div>
         <div class="pk-actions-row">
-          <button type="button" id="pk-create-btn" class="pk-btn primary">Deal Bloody Poker</button>
+          <button type="button" id="pk-create-btn" class="pk-btn primary">Deal Blood</button>
         </div>
         <div id="pk-join-box" hidden>
           <hr class="pk-divider">
@@ -136,10 +136,10 @@ function buildDom(mount) {
       <span id="pk-hand-info"></span>
     </div>
     <div class="pk-raise-bar" id="pk-raise-bar" hidden>
-      <input type="range" id="pk-raise-slider" min="20" max="1000" step="10" value="40" aria-label="Bet or raise total">
+      <input type="range" id="pk-raise-slider" min="20" max="1000" step="10" value="40" aria-label="Blood wager total in mL">
       <button type="button" class="pk-preset" data-preset="min">MIN</button>
-      <button type="button" class="pk-preset" data-preset="half">1/2 POT</button>
-      <button type="button" class="pk-preset" data-preset="pot">POT</button>
+      <button type="button" class="pk-preset" data-preset="half">1/2 POOL</button>
+      <button type="button" class="pk-preset" data-preset="pot">POOL</button>
       <button type="button" class="pk-preset" data-preset="all">ALL-IN</button>
     </div>
     <div class="pk-controls" id="pk-controls">
@@ -150,7 +150,7 @@ function buildDom(mount) {
     </div>
     <div class="pk-controls" id="pk-next-bar" hidden>
       <button type="button" id="pk-next" class="pk-btn primary">Next Hand (Enter)</button>
-      <button type="button" id="pk-rebuy" class="pk-btn" hidden>Rebuy Stack</button>
+      <button type="button" id="pk-rebuy" class="pk-btn" hidden>Refill Blood</button>
       <button type="button" id="pk-new-table" class="pk-btn danger">Leave Table</button>
     </div>
   </footer>
@@ -229,7 +229,7 @@ function setLobbyMode(mode) {
   el.maxWrap.hidden = mode !== "online";
   el.onlineCpusWrap.hidden = mode !== "online";
   el.joinBox.hidden = mode !== "online";
-  el.createBtn.textContent = mode === "cpu" ? "Deal Bloody Poker" : "Create Online Room";
+  el.createBtn.textContent = mode === "cpu" ? "Deal Blood" : "Open Blood Room";
 }
 
 function showAlert(msg) {
@@ -462,7 +462,7 @@ function applyPreset(kind) {
 function updateRaiseButton() {
   if (!state) return;
   const verb = state.currentBet === 0 ? "Bet" : "Raise";
-  el.raise.textContent = `${verb} ${raiseVal} (R)`;
+  el.raise.textContent = `${verb} ${raiseVal} mL (R)`;
 }
 
 function renderUi() {
@@ -474,6 +474,7 @@ function renderUi() {
     el.controls.hidden = true;
     el.raiseBar.hidden = true;
     el.nextBar.hidden = true;
+    el.status.classList.remove("hot");
     el.status.textContent = "Choose Vs Jev CPUs or an Online Room.";
     el.handInfo.textContent = "";
     return;
@@ -520,13 +521,14 @@ function renderUi() {
     el.controls.hidden = true;
     el.raiseBar.hidden = true;
     el.nextBar.hidden = true;
+    el.status.classList.remove("hot");
     el.status.textContent = "Online waiting room.";
-    el.handInfo.textContent = `${state.smallBlind}/${state.bigBlind}`;
+    el.handInfo.textContent = `${state.smallBlind}/${state.bigBlind} mL`;
     return;
   }
 
   el.lobby.hidden = true;
-  el.handInfo.textContent = `Hand #${state.handNo} · ${state.street.toUpperCase()} · ${state.smallBlind}/${state.bigBlind}`;
+  el.handInfo.textContent = `Hand #${state.handNo} · ${state.street.toUpperCase()} · ${state.smallBlind}/${state.bigBlind} mL`;
 
   if (state.street === "showdown") {
     el.controls.hidden = true;
@@ -534,6 +536,7 @@ function renderUi() {
     el.nextBar.hidden = false;
     el.next.hidden = !state.canNext;
     el.rebuy.hidden = !state.canRebuy;
+    el.status.classList.remove("hot");
     el.status.textContent = state.winnerHand ? `Showdown: ${state.winnerHand}` : "Hand complete.";
     return;
   }
@@ -544,7 +547,7 @@ function renderUi() {
   const lg = state.legal || {};
   el.fold.disabled = !isMyTurn || !lg.canFold;
   el.call.disabled = !isMyTurn || (!lg.canCheck && lg.toCall <= 0);
-  el.call.textContent = lg.canCheck ? "Check (C)" : `Call ${lg.toCall || 0} (C)`;
+  el.call.textContent = lg.canCheck ? "Check (C)" : `Call ${lg.toCall || 0} mL (C)`;
   el.raise.disabled = !isMyTurn || !lg.canRaise;
   el.allin.disabled = !isMyTurn || (lg.maxBetTo || 0) <= 0;
   el.raiseBar.hidden = !isMyTurn || !lg.canRaise;
@@ -559,6 +562,7 @@ function renderUi() {
     el.raise.textContent = state.currentBet === 0 ? "Bet (R)" : "Raise (R)";
   }
 
+  el.status.classList.toggle("hot", isMyTurn || state.awaitingJev !== "none");
   if (state.awaitingJev === "bandar") {
     el.status.textContent = "Bandar (Jev) is drawing blindly...";
   } else if (state.awaitingJev === "cpu") {

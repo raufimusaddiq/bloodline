@@ -18,27 +18,25 @@ pub const ST_TURN: u8 = 3
 pub const ST_RIVER: u8 = 4
 pub const ST_SHOWDOWN: u8 = 5
 
-// Bloodline + Blood-ed gothic palette (0xAABBGGRR).
+// Bloodline monochrome stone + single crimson palette (0xAABBGGRR, matches menu/).
 pub const C_BG: u32 = 0xFF0D0D0D
-pub const C_FLOOR: u32 = 0xFF111011
-pub const C_STONE_DK: u32 = 0xFF1E1C1E
-pub const C_STONE: u32 = 0xFF343133
-pub const C_STONE_HI: u32 = 0xFF5A5658
-pub const C_FELT_DK: u32 = 0xFF0D060A
-pub const C_FELT: u32 = 0xFF16080E
-pub const C_FELT_MID: u32 = 0xFF210A13
-pub const C_RED: u32 = 0xFF3A21D7
-pub const C_RED_DK: u32 = 0xFF22107A
-pub const C_RED_BLK: u32 = 0xFF130842
-pub const C_RED_HI: u32 = 0xFF9C8CFF
-pub const C_BONE: u32 = 0xFFDFE7EC
-pub const C_BONE_SH: u32 = 0xFFC1C8CC
-pub const C_INK: u32 = 0xFF141214
+pub const C_DEEP: u32 = 0xFF101010
+pub const C_INK1: u32 = 0xFF3C3C3C
+pub const C_INK2: u32 = 0xFF868788
+pub const C_INK3: u32 = 0xFFE6E8EA
+pub const C_EDGE: u32 = 0xFF333333
+pub const C_SILVER: u32 = 0xFFBEBEBE
 pub const C_WHITE: u32 = 0xFFF2F2F2
 pub const C_GREY: u32 = 0xFF8C8C8C
-pub const C_DIM: u32 = 0xFF525054
-pub const C_GOLD: u32 = 0xFF55A2C9
-pub const C_GOLD_DK: u32 = 0xFF2D5B75
+pub const C_DIM: u32 = 0xFF555555
+pub const C_LINE: u32 = 0xFF4A4A4A
+pub const C_RED: u32 = 0xFF3A21D7
+pub const C_RED_HI: u32 = 0xFF9C8CFF
+pub const C_RED_DK: u32 = 0xFF22107A
+pub const C_RED_BLK: u32 = 0xFF150A42
+pub const C_BONE: u32 = 0xFFDFE6E9
+pub const C_BONE_SH: u32 = 0xFFC5C9CC
+pub const C_INK: u32 = 0xFF0D0D0D
 
 @derive(Copy)
 pub struct FixedText {
@@ -88,6 +86,7 @@ pub struct TableState {
     pub code: FixedText = FixedText {}
     pub viewer_seat: u8 = 0
     pub max_seats: u8 = 6
+    pub starting_stack: u64 = 1000
     pub hand_no: u64 = 0
     pub rev: u64 = 0
     pub street: u8 = ST_LOBBY

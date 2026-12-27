@@ -373,11 +373,11 @@ pub fn table_start_hand_with_deck(mut t: PokerTable, move deck: Vec<u8>) -> Resu
     let bb_seat: u8 = next_funded(t, sb_seat)
     let sb_paid = post_chips(mut t, sb_seat, t.small_blind)
     let bb_paid = post_chips(mut t, bb_seat, t.big_blind)
-    t.seats[sb_seat.to_u64()].last_action = "SB ${sb_paid}"
-    t.seats[bb_seat.to_u64()].last_action = "BB ${bb_paid}"
+    t.seats[sb_seat.to_u64()].last_action = "SB ${sb_paid} mL"
+    t.seats[bb_seat.to_u64()].last_action = "BB ${bb_paid} mL"
     t.current_bet = if bb_paid > sb_paid { bb_paid } else { sb_paid }
     t.min_raise = t.big_blind
-    push_log(mut t, "Hand #${t.hand_no} dealt · Blinds ${t.small_blind}/${t.big_blind}")
+    push_log(mut t, "Hand #${t.hand_no} dealt · Blinds ${t.small_blind}/${t.big_blind} mL")
 
     let first_actor = next_actor_waiting(t, bb_seat)
     if first_actor == NO_SEAT || can_act_count(t) < 2 {
@@ -431,10 +431,10 @@ priv fn award_uncontested(mut t: PokerTable) {
         let w = winner.to_u64()
         t.seats[w].stack += t.pot
         t.seats[w].won = t.pot
-        t.seats[w].last_action = "WIN +${t.pot}"
+        t.seats[w].last_action = "WIN +${t.pot} mL"
         t.winners = [winner]
         t.winner_hand = "Last standing"
-        push_log(mut t, "${t.seats[w].name} claims ${t.pot} (uncontested)")
+        push_log(mut t, "${t.seats[w].name} claims ${t.pot} mL (uncontested)")
     }
     t.pot = 0
 }
@@ -586,7 +586,7 @@ pub fn table_settle_showdown(mut t: PokerTable) {
     for i in 0..t.seats.len() {
         if t.seats[i].won > 0 {
             t.winners.push(i.to_u8())
-            t.seats[i].last_action = "WIN +${t.seats[i].won}"
+            t.seats[i].last_action = "WIN +${t.seats[i].won} mL"
         }
     }
     if top_seat != NO_SEAT {
@@ -632,8 +632,8 @@ pub fn table_apply_action(mut t: PokerTable, seat_idx: u8, kind: str, amount: u6
         } else {
             let paid = post_chips(mut t, seat_idx, legal.to_call)
             t.seats[idx].acted = true
-            t.seats[idx].last_action = if t.seats[idx].all_in { "ALL-IN ${t.seats[idx].bet}" } else { "CALL ${paid}" }
-            push_log(mut t, "${t.seats[idx].name} calls ${paid}")
+            t.seats[idx].last_action = if t.seats[idx].all_in { "ALL-IN ${t.seats[idx].bet} mL" } else { "CALL ${paid} mL" }
+            push_log(mut t, "${t.seats[idx].name} calls ${paid} mL")
         }
     } else if act == "bet" || act == "raise" {
         if !legal.can_raise {
@@ -658,18 +658,18 @@ pub fn table_apply_action(mut t: PokerTable, seat_idx: u8, kind: str, amount: u6
         }
         t.seats[idx].acted = true
         if t.seats[idx].all_in {
-            t.seats[idx].last_action = "ALL-IN ${t.seats[idx].bet}"
-            push_log(mut t, "${t.seats[idx].name} goes ALL-IN for ${t.seats[idx].bet}")
+            t.seats[idx].last_action = "ALL-IN ${t.seats[idx].bet} mL"
+            push_log(mut t, "${t.seats[idx].name} pours ALL-IN (${t.seats[idx].bet} mL)")
         } else if was_bet {
-            t.seats[idx].last_action = "BET ${t.seats[idx].bet}"
-            push_log(mut t, "${t.seats[idx].name} bets ${t.seats[idx].bet}")
+            t.seats[idx].last_action = "BET ${t.seats[idx].bet} mL"
+            push_log(mut t, "${t.seats[idx].name} bets ${t.seats[idx].bet} mL")
         } else {
-            t.seats[idx].last_action = "RAISE ${t.seats[idx].bet}"
-            push_log(mut t, "${t.seats[idx].name} raises to ${t.seats[idx].bet}")
+            t.seats[idx].last_action = "RAISE ${t.seats[idx].bet} mL"
+            push_log(mut t, "${t.seats[idx].name} raises to ${t.seats[idx].bet} mL")
         }
     } else if act == "allin" || act == "all_in" {
         if t.seats[idx].stack == 0 {
-            return .Err("No chips left")
+            return .Err("No blood left")
         }
         let target = legal.max_bet_to
         if legal.can_raise {
@@ -768,29 +768,29 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
 
     let choices: Vec<JevChoice> = []
     if legal.can_fold {
-        choices.push(JevChoice { key: "fold", desc: "Surrender your hand and forfeit chips already contributed." })
+        choices.push(JevChoice { key: "fold", desc: "Surrender your hand and forfeit blood (mL) already poured." })
     }
     if legal.can_check {
-        choices.push(JevChoice { key: "check", desc: "Pass the action with no additional chips required." })
+        choices.push(JevChoice { key: "check", desc: "Pass the action with no additional blood required." })
     } else if legal.to_call > 0 {
-        choices.push(JevChoice { key: "call", desc: "Call ${legal.to_call} chips to stay in the hand." })
+        choices.push(JevChoice { key: "call", desc: "Call ${legal.to_call} mL of blood to stay in the hand." })
     }
     if legal.can_raise {
         let min_r = legal.min_raise_to
         let pot_target = t.current_bet + t.pot + legal.to_call
         let pot_r = if pot_target < min_r { min_r } else if pot_target > legal.max_bet_to { legal.max_bet_to } else { pot_target }
         if t.current_bet == 0 {
-            choices.push(JevChoice { key: "bet_small", desc: "Lead out with a minimum bet of ${min_r}." })
+            choices.push(JevChoice { key: "bet_small", desc: "Lead out with a minimum blood wager of ${min_r} mL." })
             if pot_r > min_r && pot_r < legal.max_bet_to {
-                choices.push(JevChoice { key: "bet_pot", desc: "Fire a strong pot-sized bet of ${pot_r}." })
+                choices.push(JevChoice { key: "bet_pot", desc: "Fire a strong pool-sized blood wager of ${pot_r} mL." })
             }
         } else {
-            choices.push(JevChoice { key: "raise_min", desc: "Apply pressure with a raise to ${min_r}." })
+            choices.push(JevChoice { key: "raise_min", desc: "Apply pressure with a blood raise to ${min_r} mL." })
             if pot_r > min_r && pot_r < legal.max_bet_to {
-                choices.push(JevChoice { key: "raise_pot", desc: "Make a heavy pot-sized raise to ${pot_r}." })
+                choices.push(JevChoice { key: "raise_pot", desc: "Make a heavy pool-sized blood raise to ${pot_r} mL." })
             }
         }
-        choices.push(JevChoice { key: "all_in", desc: "Push all remaining chips in (${legal.max_bet_to} total this street)." })
+        choices.push(JevChoice { key: "all_in", desc: "Pour all remaining blood in (${legal.max_bet_to} mL total this street)." })
     }
 
     JevRequest {

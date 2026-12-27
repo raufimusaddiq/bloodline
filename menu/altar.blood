@@ -386,16 +386,35 @@ pub fn seated_cart(mut c: Canvas, p: Pen, st: Station, scale: f32) {
     }
 }
 
-priv fn chip_col(mut c: Canvas, f: Frame, x: f32, y_bot: f32, count: i32, lit: bool) {
-    for i in 0..count {
-        let y = y_bot - i.to_f32() * 2.6
-        c.oval(fx(f, x), fy(f, y + 0.6), 6.2 * f.u, 2.4 * f.u, C_BG, 220)
-        c.oval(fx(f, x), fy(f, y), 6.0 * f.u, 2.2 * f.u, if i % 2 == 0 { C_INK2 } else if lit { C_RED } else { C_RED_DK }, 256)
-        c.oval(fx(f, x), fy(f, y - 0.5), 4.2 * f.u, 1.4 * f.u, if i % 2 == 0 { C_INK3 } else if lit { C_RED_HI } else { C_RED }, 190)
+priv fn draw_vial(mut c: Canvas, p: Pen, f: Frame, x: f32, y_bot: f32, tall: f32, lit: bool) {
+    let vw = 9.0
+    let y_top = y_bot - tall
+    let fill_h = tall * (if lit { 0.70 } else { 0.56 })
+    let liquid_y = y_bot - 2.0 - fill_h
+    // Shadow / wet puddle beneath vial.
+    c.oval(fx(f, x), fy(f, y_bot + 0.6), 6.2 * f.u, 2.0 * f.u, if lit { C_RED_DK } else { C_BG }, 220)
+    // Metallic stopper cap.
+    block(mut c, p, f, x - 3.2, y_top - 4.0, 6.4, 4.0, Light { base: 185, across: -60, grain: 2 })
+    edge(mut c, p, f, x - 3.2, y_top - 4.0, x + 3.2, y_top - 4.0, 220)
+    // Engraved glass tube.
+    engrave_round(mut c, p, fx(f, x - vw * 0.5), fy(f, y_top), vw * f.u, tall * f.u, 1.8 * f.u, Light { base: 52, across: -18, grain: 4 })
+    // Crimson blood fill inside vial.
+    let bx = fx(f, x - vw * 0.5 + 1.5).to_i32()
+    let bw = std.num.max(((vw - 3.0) * f.u).to_i32(), 2)
+    let by = fy(f, liquid_y).to_i32()
+    let bh = std.num.max((fill_h * f.u).to_i32(), 2)
+    c.rect(bx, by, bw, bh, if lit { C_RED_DK } else { C_RED_BLK })
+    c.rect(bx, by, std.num.max(bw / 2, 1), bh, if lit { C_RED } else { C_RED_DK })
+    if lit {
+        c.rect(bx, by, bw, std.num.max((1.0 * f.u).to_i32(), 1), C_RED_HI)
     }
+    // Crisp glass edges and vertical highlight.
+    edge(mut c, p, f, x - vw * 0.5, y_top, x - vw * 0.5, y_bot, 220)
+    edge(mut c, p, f, x + vw * 0.5, y_top, x + vw * 0.5, y_bot, 130)
+    c.line(fx(f, x - 2.4), fy(f, y_top + 2.5), fx(f, x - 2.4), fy(f, y_bot - 3.0), f.hair, C_INK3, 150)
 }
 
-/// Fanned Bloody Poker hand (3 cards), stacked engraved chips, and dealer puck on the altar slab.
+/// Fanned Bloody Poker hand (3 cards), flanking engraved blood vials, and blood-drop stone seal on the altar slab.
 pub fn draw_poker(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
     let f = frame(st, scale)
     disc(mut c, p, f, 0.0, -52.0, 29.0, 2.4, Light { base: 8, grain: 0 })
@@ -432,12 +451,16 @@ pub fn draw_poker(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
     // Small corner dots on flanking cards.
     c.oval(fx(f, -19.0), fy(f, -79.0), 2.5 * f.u, 3.0 * f.u, C_INK1, 256)
     c.oval(fx(f, 19.0), fy(f, -78.0), 2.6 * f.u, 2.6 * f.u, heart_col, 256)
-    // Chip stacks flanking the hand.
-    chip_col(mut c, f, -27.5, -51.5, 4, lit)
-    chip_col(mut c, f, 27.5, -51.5, 5, lit)
-    // Front dealer puck.
-    c.oval(fx(f, 0.0), fy(f, -51.5), 6.0 * f.u, 2.5 * f.u, C_INK3, 256)
-    c.oval(fx(f, 0.0), fy(f, -52.1), 4.6 * f.u, 1.8 * f.u, if lit { C_RED } else { C_RED_DK }, 256)
+    // Engraved blood vials flanking the hand (replaces poker chip stacks).
+    draw_vial(mut c, p, f, -27.5, -51.5, 24.0, lit)
+    draw_vial(mut c, p, f, 27.5, -51.5, 29.0, lit)
+    // Front carved stone pedestal disc with crimson blood-drop seal.
+    c.oval(fx(f, 0.0), fy(f, -51.5), 6.2 * f.u, 2.5 * f.u, C_INK2, 256)
+    c.oval(fx(f, 0.0), fy(f, -52.1), 4.6 * f.u, 1.8 * f.u, C_BG, 256)
+    c.oval(fx(f, 0.0), fy(f, -52.2), 2.2 * f.u, 1.3 * f.u, if lit { C_RED } else { C_RED_DK }, 256)
+    if lit {
+        c.oval(fx(f, -0.7), fy(f, -52.5), 0.7 * f.u, 0.45 * f.u, C_RED_HI, 210)
+    }
 }
 
 /// Animated descending crimson card for the Bloody Poker loading screen.

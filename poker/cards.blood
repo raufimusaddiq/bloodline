@@ -99,58 +99,70 @@ pub fn draw_blood_drop(mut c: Canvas, cx: f32, cy: f32, r: f32, col: u32) {
     c.oval(cx - r * 0.28, cy + r * 0.06, r * 0.22, r * 0.34, C_RED_HI, 170)
 }
 
-/// Draws a recessed empty card slot on the blood-stained felt.
+/// Draws a recessed carved dark stone card slot.
 pub fn draw_card_slot(mut c: Canvas, x: i32, y: i32, w: i32, h: i32) {
-    let r = std.num.max(w / 10, 4)
-    c.round_rect(x, y, w, h, r, C_FELT_DK, 210)
-    c.rect_border(x + 1, y + 1, w - 2, h - 2, 1, C_RED_BLK)
-    c.line((x + 6).to_f32(), (y + 6).to_f32(), (x + w - 6).to_f32(), (y + h - 6).to_f32(), 1.0, C_RED_BLK, 90)
+    let r = std.num.max(w / 10, 3)
+    c.round_rect(x, y, w, h, r, C_DEEP, 235)
+    c.rect_border(x, y, w, h, 1, C_INK1)
+    c.line((x + 6).to_f32(), (y + 6).to_f32(), (x + w - 6).to_f32(), (y + h - 6).to_f32(), 1.0, C_INK1, 70)
 }
 
-/// Draws an ornate crimson gothic card back (for hidden opponent hole cards and Bandar deck).
+/// Draws a stone-framed obsidian engraved card back with crimson blood-drop emblem.
 pub fn draw_card_back(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, glow: bool) {
-    let r = std.num.max(w / 10, 4)
-    // Soft shadow.
-    c.round_rect(x + 2, y + 4, w, h, r, 0xFF050305, 170)
+    let r = std.num.max(w / 10, 3)
+    c.round_rect(x + 2, y + 3, w, h, r, 0xFF040404, 180)
     if glow {
-        c.round_rect(x - 3, y - 3, w + 6, h + 6, r + 2, C_RED, 110)
+        c.round_rect(x - 3, y - 3, w + 6, h + 6, r + 2, C_RED, 120)
     }
-    // Outer bone edge + obsidian body + crimson inner diamond lattice.
-    c.round_rect(x, y, w, h, r, C_STONE_HI, 256)
-    c.round_rect(x + 2, y + 2, w - 4, h - 4, std.num.max(r - 2, 2), C_BG, 256)
-    c.round_rect(x + 4, y + 4, w - 8, h - 8, std.num.max(r - 3, 1), C_RED_BLK, 256)
-    let cell = std.num.max(w / 7, 4)
-    let yy = y + 6
-    while yy < y + h - 6 {
-        let xx = x + 6
-        while xx < x + w - 6 {
+    // Crisp stone rim + obsidian border + recessed halftone dot field.
+    c.round_rect(x, y, w, h, r, if glow { C_RED } else { C_INK3 }, 256)
+    c.round_rect(x + 1, y + 1, w - 2, h - 2, std.num.max(r - 1, 2), C_BG, 256)
+    c.round_rect(x + 3, y + 3, w - 6, h - 6, std.num.max(r - 2, 1), C_DEEP, 256)
+    let cell = std.num.max(w / 8, 3)
+    let yy = y + 5
+    while yy < y + h - 5 {
+        let xx = x + 5
+        while xx < x + w - 5 {
             if (((xx - x) / cell) + ((yy - y) / cell)) % 2 == 0 {
-                c.rect(xx, yy, std.num.min(cell / 2, x + w - 6 - xx), std.num.min(cell / 2, y + h - 6 - yy), C_RED_DK)
+                c.rect(xx, yy, std.num.min(cell / 2 + 1, x + w - 5 - xx), std.num.min(cell / 2 + 1, y + h - 5 - yy), C_INK1)
             }
             xx += cell
         }
         yy += cell
     }
-    c.rect_border(x + 5, y + 5, w - 10, h - 10, 1, C_RED)
+    c.rect_border(x + 4, y + 4, w - 8, h - 8, 1, if glow { C_RED } else { C_RED_DK })
     draw_blood_drop(mut c, x.to_f32() + w.to_f32() * 0.5, y.to_f32() + h.to_f32() * 0.5, std.f32.max(w.to_f32() * 0.14, 3.0), C_RED)
 }
 
-/// Draws a face-up Blood-ed bone-parchment playing card with optional crimson winner drips.
+/// Draws a face-up bone-white engraved playing card with optional crimson winner drips.
 pub fn draw_card_face(mut c: Canvas, f: Font, card: u8, x: i32, y: i32, w: i32, h: i32, win_glow: bool, time: f32) {
     if card >= 52 {
         draw_card_slot(mut c, x, y, w, h)
         return
     }
-    let r = std.num.max(w / 10, 4)
-    c.round_rect(x + 2, y + 4, w, h, r, 0xFF050305, 190)
+    let r = std.num.max(w / 10, 3)
+    c.round_rect(x + 2, y + 3, w, h, r, 0xFF040404, 190)
     if win_glow {
-        c.round_rect(x - 4, y - 4, w + 8, h + 8, r + 3, C_RED, 165)
+        c.round_rect(x - 4, y - 4, w + 8, h + 8, r + 3, C_RED, 175)
         c.round_rect(x - 2, y - 2, w + 4, h + 4, r + 1, C_RED_HI, 130)
     }
     c.round_rect(x, y, w, h, r, C_BONE, 256)
-    // Lower parchment shade & crimson rim if winning card.
-    c.rect_alpha(x + 2, y + h * 72 / 100, w - 4, h * 26 / 100, C_BONE_SH, 95)
-    c.rect_border(x, y, w, h, if win_glow { 2 } else { 1 }, if win_glow { C_RED } else { C_STONE })
+    // Fine halftone parchment shading along the lower-right corner matching engraved altars.
+    let step = std.num.clamp(w / 40, 1, 2)
+    let sy = y + h * 70 / 100
+    while sy < y + h - 2 {
+        let sx = x + 2
+        while sx < x + w - 2 {
+            let tx = (sx - x).to_f32() / std.f32.max(w.to_f32(), 1.0)
+            let ty = (sy - y).to_f32() / std.f32.max(h.to_f32(), 1.0)
+            if (((sx / step) + (sy / step)) & 1) == 0 && (tx * 0.45 + ty * 0.85) > 0.78 {
+                c.rect(sx, sy, 1, 1, C_BONE_SH)
+            }
+            sx += step
+        }
+        sy += step
+    }
+    c.rect_border(x, y, w, h, if win_glow { 2 } else { 1 }, if win_glow { C_RED } else { C_INK })
 
     let rank = card % 13
     let suit = card / 13
