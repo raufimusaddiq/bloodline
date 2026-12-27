@@ -25,6 +25,16 @@ test "header validation refuses bad, truncated, and unsupported mappers" {
     // Truncated ROM
     let short = make_ines(1, 0, 0, 0)
     assert cart_load(mut c, short.view_of()[0..100]) is .Err(_)
+    // A trainer precedes the PRG. CHR must be present in full, even when PRG fits.
+    let trained = make_ines(1, 1, 4, 0)
+    for _ in 0..512 { trained.push(0) }
+    trained[528] = 0xA1
+    trained[528 + 16384] = 0xB2
+    let n = trained.len()
+    assert cart_load(mut c, trained.view_of()[0..(n - 1)]) is .Err(_)
+    assert cart_load(mut c, trained) is .Ok(_)
+    assert cart_cpu_read(c, 0x8000) == 0xA1
+    assert cart_chr_read(c, 0) == 0xB2
     // Old dumper text must not affect mapper, RAM size or region.
     let dirty = make_ines(1, 0, 2, 0)
     let tag: [u8] = "DiskDude!"

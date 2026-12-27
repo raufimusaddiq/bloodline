@@ -55,6 +55,10 @@ test "cart detect save ids" {
     assert cart_detect(cart_t_rom(b"FLASH512_V")) == CART_SAVE_FLASH64
     assert cart_detect(cart_t_rom(b"FLASH1M_V")) == CART_SAVE_FLASH128
     assert cart_detect(cart_t_rom(b"NOPE")) == CART_SAVE_NONE
+    assert !cart_has(b"FLASH_V", b"")
+    assert !cart_has(b"FLASH", b"FLASH_V")
+    assert cart_has(b"SIIRTC_V", b"SIIRTC_V")
+    assert cart_detect(b"FLASH_V EEPROM_V") == CART_SAVE_EEPROM512
 }
 
 test "cart sram access and mirrors" {

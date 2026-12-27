@@ -105,24 +105,7 @@ pub fn Cart.new() -> Cart {
 }
 
 pub fn cart_has(rom: [u8], pat: [u8]) -> bool {
-    let n = rom.len()
-    let m = pat.len()
-    if m == 0 || m > n { return false }
-    let first = pat[0]
-    let limit = n - m + 1
-    let i: u64 = 0
-    while i < limit {
-        if rom[i] == first {
-            let j: u64 = 1
-            let ok = true
-            while j < m && ok {
-                if rom[i + j] != pat[j] { ok = false } else { j += 1 }
-            }
-            if ok { return true }
-        }
-        i += 1
-    }
-    false
+    pat.len() > 0 && std.bytes.find(rom, 0, rom.len(), pat) < rom.len()
 }
 
 pub fn cart_detect(rom: [u8]) -> u32 {
