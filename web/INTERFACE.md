@@ -300,3 +300,38 @@ small one.
 `core_reset` restarts the game and keeps the media, the BIOS and the saves. `core_last_error` copies
 UTF-8 text into `out` (512 bytes) and returns its length. These texts are shown to the player, so
 write them plainly. A Wasm trap ends the session with a crash message.
+
+## Board games: Bloody Poker (`poker.wasm`, cold download)
+
+`poker.wasm`, `poker.js`, and `poker.css` are **not** referenced by `index.html`. They are fetched
+lazily from `/v/<version>/` only when the user opens **Board games → Bloody Poker** (or visits
+`/?poker=<CODE>`). `poker.wasm` instantiates with `{}` (zero imports).
+
+Exports in `poker/surface.blood`:
+
+```blood
+poker_create() -> u64
+poker_resize(handle: u64, css_w: f32, css_h: f32, dpr: f32)
+poker_font(handle: u64, bytes: [u8]) -> u32
+poker_flags(handle: u64, bits: u32)          // 1 sound on, 2 reduced motion
+poker_set_state(handle: u64, json: [u8]) -> u32
+poker_tick(handle: u64, ms: f32)
+poker_width(handle: u64) -> u32
+poker_height(handle: u64) -> u32
+poker_css_scale(handle: u64) -> f32
+poker_read_pixels(handle: u64, mut out: [u32]) -> u32
+poker_read_sound(handle: u64, mut out: [f32]) -> u32
+```
+
+Authoritative room endpoints in `server/poker_api.blood` (all responses enforce `server_secure`
+CSP headers and `Cache-Control: no-store`):
+
+- `POST /api/poker/rooms` — create Vs CPU or Online room
+- `POST /api/poker/rooms/join` — join Online room by `roomCode`
+- `POST /api/poker/rooms/start` — host starts hand (optional `fillCpus`)
+- `POST /api/poker/rooms/action` — submit human action (`fold`/`check`/`call`/`bet`/`raise`/`allin`)
+- `POST /api/poker/rooms/step` — advance one isolated `/v1/systemone` Jev CPU decision or blind Bandar draw (returns `503` without mutating state if Jev is unreachable)
+- `POST /api/poker/rooms/next` — deal next hand (optional `rebuy`)
+- `GET /api/poker/rooms/state?code=<code>&rev=<rev>` — seat-scoped table view (`hole: null` for every other seat until showdown; folded seats stay hidden)
+- `POST /api/poker/rooms/leave` — leave lobby or fold out of active hand
+

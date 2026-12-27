@@ -1,0 +1,170 @@
+/// Exact 5-to-7-card Texas Hold'em hand evaluator.
+namespace server
+
+@derive(Copy)
+pub struct HandEval {
+    pub score: u32 = 0
+    pub category: u8 = 0
+    pub best5: [u8; 5] = [CARD_NONE; 5]
+}
+
+priv fn pack_score(cat: u8, r0: u8, r1: u8, r2: u8, r3: u8, r4: u8) -> u32 {
+    (cat.to_u32() << 20)
+        | (r0.to_u32() << 16)
+        | (r1.to_u32() << 12)
+        | (r2.to_u32() << 8)
+        | (r3.to_u32() << 4)
+        | r4.to_u32()
+}
+
+/// Returns the high rank of a straight present in `mask` (bit `r` set for rank `r`),
+/// or 255 if none. Wheel A-2-3-4-5 returns 3 (5-high).
+priv fn straight_high(mask: u16) -> u8 {
+    let hi: i32 = 12
+    while hi >= 4 {
+        let bits: u16 = 0x1Fu16 << (hi - 4).to_u16()
+        if (mask & bits) == bits {
+            return hi.to_u8()
+        }
+        hi -= 1
+    }
+    // Wheel: A (bit 12), 2 (bit 0), 3 (bit 1), 4 (bit 2), 5 (bit 3).
+    if (mask & 0x100Fu16) == 0x100Fu16 {
+        return 3
+    }
+    255
+}
+
+pub fn eval_five(cards: [u8; 5]) -> HandEval {
+    let counts: [u8; 13] = [0; 13]
+    let suit_counts: [u8; 4] = [0; 4]
+    let mask: u16 = 0
+    for i in 0..5u64 {
+        let c = cards[i]
+        let r = card_rank(c)
+        let s = card_suit(c)
+        counts[r.to_u64()] += 1
+        suit_counts[s.to_u64()] += 1
+        mask = mask | (1u16 << r.to_u16())
+    }
+    let flush = suit_counts[0] == 5 || suit_counts[1] == 5 || suit_counts[2] == 5 || suit_counts[3] == 5
+    let st_hi = straight_high(mask)
+
+    let quads: u8 = 255
+    let trips: u8 = 255
+    let pair1: u8 = 255
+    let pair2: u8 = 255
+    let kickers: [u8; 5] = [0; 5]
+    let kn: u64 = 0
+
+    let r: i32 = 12
+    while r >= 0 {
+        let cnt = counts[r.to_u64()]
+        if cnt == 4 {
+            quads = r.to_u8()
+        } else if cnt == 3 {
+            trips = r.to_u8()
+        } else if cnt == 2 {
+            if pair1 == 255 { pair1 = r.to_u8() } else { pair2 = r.to_u8() }
+        } else if cnt == 1 {
+            kickers[kn] = r.to_u8()
+            kn += 1
+        }
+        r -= 1
+    }
+
+    if flush && st_hi != 255 {
+        return HandEval { score: pack_score(8, st_hi, 0, 0, 0, 0), category: 8, best5: cards }
+    }
+    if quads != 255 {
+        return HandEval { score: pack_score(7, quads, kickers[0], 0, 0, 0), category: 7, best5: cards }
+    }
+    if trips != 255 && pair1 != 255 {
+        return HandEval { score: pack_score(6, trips, pair1, 0, 0, 0), category: 6, best5: cards }
+    }
+    if flush {
+        return HandEval { score: pack_score(5, kickers[0], kickers[1], kickers[2], kickers[3], kickers[4]), category: 5, best5: cards }
+    }
+    if st_hi != 255 {
+        return HandEval { score: pack_score(4, st_hi, 0, 0, 0, 0), category: 4, best5: cards }
+    }
+    if trips != 255 {
+        return HandEval { score: pack_score(3, trips, kickers[0], kickers[1], 0, 0), category: 3, best5: cards }
+    }
+    if pair1 != 255 && pair2 != 255 {
+        return HandEval { score: pack_score(2, pair1, pair2, kickers[0], 0, 0), category: 2, best5: cards }
+    }
+    if pair1 != 255 {
+        return HandEval { score: pack_score(1, pair1, kickers[0], kickers[1], kickers[2], 0), category: 1, best5: cards }
+    }
+    HandEval { score: pack_score(0, kickers[0], kickers[1], kickers[2], kickers[3], kickers[4]), category: 0, best5: cards }
+}
+
+pub fn eval_best(cards: [u8]) -> HandEval {
+    let n = cards.len()
+    if n < 5 {
+        return HandEval {}
+    }
+    let best = HandEval {}
+    let first = true
+    for a in 0..(n - 4) {
+        for b in (a + 1)..(n - 3) {
+            for c in (b + 1)..(n - 2) {
+                for d in (c + 1)..(n - 1) {
+                    for e in (d + 1)..n {
+                        let five: [u8; 5] = [cards[a], cards[b], cards[c], cards[d], cards[e]]
+                        let ev = eval_five(five)
+                        if first || ev.score > best.score {
+                            best = ev
+                            first = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn hand_category_name(ev: HandEval) -> str {
+    let r0 = (ev.score >> 16) & 0x0F
+    match ev.category {
+        8 => if r0 == 12 { "Royal Flush" } else { "Straight Flush" }
+        7 => "Four of a Kind"
+        6 => "Full House"
+        5 => "Flush"
+        4 => "Straight"
+        3 => "Three of a Kind"
+        2 => "Two Pair"
+        1 => "One Pair"
+        _ => "High Card"
+    }
+}
+
+/// Concise strategic label derived solely from a single seat's own 2 hole cards.
+pub fn preflop_hint(c0: u8, c1: u8) -> str {
+    if c0 >= 52 || c1 >= 52 { return "Unknown" }
+    let r0 = card_rank(c0)
+    let r1 = card_rank(c1)
+    let hi = if r0 >= r1 { r0 } else { r1 }
+    let lo = if r0 >= r1 { r1 } else { r0 }
+    let suited = card_suit(c0) == card_suit(c1)
+    if hi == lo {
+        if hi >= 10 { return "Premium Pocket Pair" }
+        if hi >= 6 { return "Medium Pocket Pair" }
+        return "Small Pocket Pair"
+    }
+    let gap = hi - lo
+    if hi >= 9 && lo >= 8 {
+        return if suited { "Suited Broadways" } else { "Offsuit Broadways" }
+    }
+    if hi == 12 {
+        return if suited { "Suited Ace" } else { "Offsuit Ace" }
+    }
+    if suited && gap == 1 { return "Suited Connectors" }
+    if suited && gap <= 3 { return "Suited Gapper" }
+    if gap == 1 { return "Connectors" }
+    if suited { return "Suited Hand" }
+    if hi >= 10 { return "High Card Hand" }
+    "Speculative Offsuit"
+}

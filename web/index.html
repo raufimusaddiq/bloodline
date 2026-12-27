@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
 <title>Bloodline</title>
-<meta name="description" content="Play your own games for old consoles in the browser: PSX, GBA, NES, SNES, GBC and more to come. The file stays on your device.">
+<meta name="description" content="Bloodline: retro console emulators (PSX, GBA, NES, SNES, GBC) and on-demand board games (Bloody Poker) in your browser.">
 <meta name="theme-color" content="#0d0d0d">
 <meta name="color-scheme" content="dark">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Bloodline">
-<meta property="og:title" content="Bloodline: retro games in your browser">
-<meta property="og:description" content="Old consoles in your browser. Open your own game file and play. It stays on your device.">
+<meta property="og:title" content="Bloodline: retro games and board games in your browser">
+<meta property="og:description" content="Old consoles stay on your device. Board games load on demand when you open them.">
 <meta property="og:url" content="https://games.musaddiqr.com/">
 <meta property="og:image" content="https://games.musaddiqr.com/og.png?v=__V__">
 <meta property="og:image:type" content="image/png">
@@ -33,15 +33,23 @@
 
 <main id="home">
 <h1 class="sr">Bloodline</h1>
-<div class="choices">
+<div class="sections" role="tablist" aria-label="Game sections">
+<button type="button" class="sec-tab on" role="tab" aria-selected="true" data-section="emulators">Emulators</button>
+<button type="button" class="sec-tab" role="tab" aria-selected="false" data-section="board">Board games</button>
+</div>
+<div class="choices" id="emu-choices">
 <button type="button" class="choice on" data-console="psx" aria-label="PSX"><b>PSX</b><span>.cue .bin .iso .img .exe .chd .pbp .zip .7z .ccd .mds .toc .ecm .m3u .sbi</span></button>
 <button type="button" class="choice" data-console="gba" aria-label="GBA"><b>GBA</b><span>.gba .agb .bin .zip .7z</span></button>
 <button type="button" class="choice" data-console="nes" aria-label="NES"><b>NES</b><span>.nes .zip .7z</span></button>
 <button type="button" class="choice" data-console="snes" aria-label="SNES"><b>SNES</b><span>.sfc .smc .swc .fig .zip .7z</span></button>
 <button type="button" class="choice" data-console="gbc" aria-label="GBC"><b>GBC</b><span>.gbc .gb .zip .7z</span></button>
 </div>
+<div class="choices" id="board-choices" hidden>
+<button type="button" class="choice board-choice on" data-board="poker" aria-label="Bloody Poker"><b>Bloody Poker</b><span>Texas Hold'em - Online &amp; Jev CPU - Cold download</span></button>
+</div>
 <noscript><p>This page needs JavaScript.</p></noscript>
 </main>
+<main id="poker" hidden></main>
 
 <main id="setup" hidden>
 <div class="top"><button type="button" id="back" class="btn">← Back</button></div>

@@ -2,12 +2,21 @@ namespace server
 
 priv fn server_test_files() -> Vec<Vec<u8>> {
     let files: Vec<Vec<u8>> = [std.bytes.of_str("<script src=\"/v/__V__/app.js\"></script>")]
-    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "nes", "snes", "gbc", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "gl", "og"] {
+    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "nes", "snes", "gbc", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "gl", "poker-css", "poker-js", "poker-wasm", "og"] {
         files.push(std.bytes.of_str(name))
     }
     // long and repetitive, so that gzip shortens it
     files[2] = std.bytes.of_str("app app app app app app app app app app app app app app app app")
     files
+}
+
+priv layer NoopSystemOne: SystemOne {
+    fn decide(req: JevRequest) -> JevDecision fails { JevError } {
+        if req.choices.len() == 0 {
+            fail JevError { detail: "no choices" }
+        }
+        JevDecision { choice: req.choices[0].key.clone(), confidence: 0.5, model: "test-jev" }
+    }
 }
 
 priv fn server_test_body(res: http.Response) -> Vec<u8> {
@@ -40,11 +49,11 @@ test "loads every file from disk" {
         let tmp: std.test.TempDir = std.test.TempDir.with_prefix("games-server")?
         defer std.test.TempDir.close_quiet(move tmp)
         for name in server_names() {
-            if name == "menu.wasm" { continue }
+            if name == "menu.wasm" || name == "poker.wasm" { continue }
             std.sys.Fs.write(std.path.join(tmp.path(), name), std.bytes.of_str(name))?
         }
         let site: Site = server_load(tmp.path())?
-        assert site.assets.len() == 23
+        assert site.assets.len() == 26
         assert site.assets[14].kind == "font/woff2"
         assert site.assets[6].name == "unpack.js"
         assert site.assets[6].kind == "text/javascript; charset=utf-8"
@@ -58,12 +67,19 @@ test "loads every file from disk" {
         assert site.assets[11].kind == "application/wasm"
         assert site.assets[12].name == "unpack.wasm"
         assert site.assets[13].plain.len() == 0
+        assert site.assets[22].name == "poker.css"
+        assert site.assets[23].name == "poker.js"
+        assert site.assets[24].name == "poker.wasm"
+        assert site.assets[24].plain.len() == 0
+        assert site.assets[25].name == "og.png"
     }
 }
 
 test "page is revalidated, versioned files are kept, old versions are gone" {
     let version = server_test_version()
-    provide { StaticSite(server_site(server_test_files())) } {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
         let page: http.Response = http.call(http.Method.Get, "/")
         assert page.status == 200
         assert (page.header("cache-control") ?? "") == "no-cache"
@@ -96,6 +112,20 @@ test "page is revalidated, versioned files are kept, old versions are gone" {
         assert (gbc_core.header("content-type") ?? "") == "application/wasm"
         assert server_test_body(gbc_core) == std.bytes.of_str("gbc")
 
+        let poker_core: http.Response = http.call(http.Method.Get, "/v/${version}/poker.wasm")
+        assert poker_core.status == 200
+        assert (poker_core.header("content-type") ?? "") == "application/wasm"
+        assert (poker_core.header("cache-control") ?? "") == FOREVER
+        assert server_test_body(poker_core) == std.bytes.of_str("poker-wasm")
+
+        let poker_js: http.Response = http.call(http.Method.Get, "/v/${version}/poker.js")
+        assert poker_js.status == 200
+        assert (poker_js.header("content-type") ?? "") == "text/javascript; charset=utf-8"
+
+        let poker_css: http.Response = http.call(http.Method.Get, "/v/${version}/poker.css")
+        assert poker_css.status == 200
+        assert (poker_css.header("content-type") ?? "") == "text/css; charset=utf-8"
+
         let worker: http.Response = http.call(http.Method.Head, "/v/${version}/worker.js")
         assert worker.status == 200
         assert (worker.header("content-type") ?? "") == "text/javascript; charset=utf-8"
@@ -107,7 +137,9 @@ test "page is revalidated, versioned files are kept, old versions are gone" {
 
 test "gzip is sent only to those who ask, under its own tag" {
     let version = server_test_version()
-    provide { StaticSite(server_site(server_test_files())) } {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
         let path: str = "/v/${version}/app.js"
         let plain: http.Response = http.call(http.Method.Get, path)
         assert plain.header("content-encoding") is .None
@@ -122,7 +154,9 @@ test "gzip is sent only to those who ask, under its own tag" {
 
 test "what gzip would grow is sent as it is, and fonts are allowed from here only" {
     let version = server_test_version()
-    provide { StaticSite(server_site(server_test_files())) } {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
         let font: http.Response = http.call(http.Method.Get, "/v/${version}/OpenMonoKinky-Regular.woff2", "Accept-Encoding: gzip")
         assert font.status == 200
         assert font.header("content-encoding") is .None
@@ -140,7 +174,9 @@ test "accept-encoding quality zero means no" {
 }
 
 test "healthz, unknown paths and other methods keep the security headers" {
-    provide { StaticSite(server_site(server_test_files())) } {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
         let health: http.Response = http.call(http.Method.Get, "/healthz")
         assert health.status == 200
         assert server_test_body(health) == std.bytes.of_str("ok")
@@ -158,7 +194,9 @@ test "healthz, unknown paths and other methods keep the security headers" {
 }
 
 test "the link preview has one lasting address" {
-    provide { StaticSite(server_site(server_test_files())) } {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
         let res: http.Response = http.call(http.Method.Get, "/og.png")
         assert res.status == 200
         assert (res.header("content-type") ?? "") == "image/png"

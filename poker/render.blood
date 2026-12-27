@@ -1,0 +1,337 @@
+/// Responsive Blood-ed poker arena renderer (desktop landscape + phone portrait).
+namespace poker
+
+priv fn is_best5(st: TableState, card: u8) -> bool {
+    if st.street != ST_SHOWDOWN || card >= 52 { return false }
+    for i in 0..st.best5_len {
+        if st.best5[i] == card { return true }
+    }
+    false
+}
+
+priv fn draw_chip(mut c: Canvas, cx: f32, cy: f32, r: f32, rim: u32, fill: u32) {
+    c.oval(cx, cy + 2.0, r, r * 0.62, 0xFF040204, 180)
+    c.oval(cx, cy, r, r * 0.62, rim, 256)
+    c.oval(cx, cy - r * 0.14, r * 0.9, r * 0.52, fill, 256)
+    c.oval(cx, cy - r * 0.14, r * 0.58, r * 0.34, rim, 150)
+}
+
+priv fn draw_chip_stack(mut c: Canvas, cx: f32, cy: f32, r: f32, count: i32) {
+    let n = std.num.clamp(count, 1, 5)
+    for i in 0..n {
+        let rim = if i % 2 == 0 { C_GOLD } else { C_BONE }
+        let fill = if i % 2 == 0 { C_RED } else { C_RED_DK }
+        draw_chip(mut c, cx, cy - i.to_f32() * r * 0.34, r, rim, fill)
+    }
+}
+
+priv fn paint_arena(mut bg: Canvas, w: i32, h: i32) {
+    bg.w = w
+    bg.h = h
+    let cell = if w * h > 1_200_000 { 4 } else { 2 }
+    let cx = w / 2
+    let cy = h / 2
+    let ring = std.num.max(std.num.max(w, h) / 7, 48).to_f32()
+    let y: i32 = 0
+    while y < h {
+        let dy = (y - cy).to_f32()
+        let x: i32 = 0
+        while x < w {
+            let dx = (x - cx).to_f32()
+            let turns = std.f32.sqrt(dx * dx + dy * dy) / ring
+            let frac = turns - std.f32.floor(turns)
+            let n = hash2(x / cell, y / cell)
+            let v: i32 = 12
+            if frac < 0.32 { v += 2 }
+            if frac < 0.05 { v += 2 }
+            if n < 36 { v += 4 } else if n > 990 { v -= 3 }
+            let g = v.to_u32()
+            bg.rect(x, y, cell, cell, 0xFF000000 | (g << 16) | (g << 8) | g)
+            x += cell
+        }
+        y += cell
+    }
+
+    // Main gothic stone & blood-stained felt oval.
+    let portrait = h > w
+    let rx = w.to_f32() * (if portrait { 0.44 } else { 0.40 })
+    let ry = h.to_f32() * (if portrait { 0.34 } else { 0.35 })
+    let tcx = w.to_f32() * 0.5
+    let tcy = h.to_f32() * (if portrait { 0.46 } else { 0.48 })
+
+    // Blood pool glow beneath stone table rim.
+    bg.oval(tcx, tcy + 6.0, rx + 26.0, ry + 26.0, C_RED_BLK, 140)
+    bg.oval(tcx, tcy, rx + 18.0, ry + 18.0, C_STONE_DK, 256)
+    bg.oval(tcx, tcy, rx + 12.0, ry + 12.0, C_STONE, 256)
+    bg.oval(tcx, tcy, rx + 7.0, ry + 7.0, C_RED_DK, 256)
+    bg.oval(tcx, tcy, rx + 4.0, ry + 4.0, C_STONE_HI, 160)
+    bg.oval(tcx, tcy, rx, ry, C_FELT_DK, 256)
+    bg.oval(tcx, tcy - ry * 0.04, rx * 0.92, ry * 0.90, C_FELT, 256)
+    bg.oval(tcx, tcy - ry * 0.06, rx * 0.68, ry * 0.66, C_FELT_MID, 256)
+
+    // Engraved inner blood line ring.
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    for i in 0i32..65 {
+        let a = 6.2831853 * i.to_f32() / 64.0
+        let nx = tcx + std.f32.cos(a) * rx * 0.88
+        let ny = tcy + std.f32.sin(a) * ry * 0.86
+        if i > 0 {
+            bg.line(px, py, nx, ny, 1.2, C_RED_DK, 190)
+        }
+        px = nx
+        py = ny
+    }
+
+    // Center engraved Bloodline teardrop emblem on the felt.
+    draw_blood_drop(mut bg, tcx, tcy + ry * 0.14, std.f32.max(ry * 0.17, 14.0), C_RED_BLK)
+    // Halftone engraving flecks on outer rim.
+    let step = std.num.max(cell * 3, 6)
+    let ey = (tcy - ry - 18.0).to_i32()
+    let ey1 = (tcy + ry + 18.0).to_i32()
+    while ey < ey1 {
+        let ex = (tcx - rx - 18.0).to_i32()
+        let ex1 = (tcx + rx + 18.0).to_i32()
+        while ex < ex1 {
+            let dx = (ex.to_f32() - tcx) / (rx + 12.0)
+            let dy = (ey.to_f32() - tcy) / (ry + 12.0)
+            let d = dx * dx + dy * dy
+            if d > 0.88 && d < 1.03 && hash2(ex, ey) < 260 {
+                bg.rect(ex, ey, 2, 2, C_INK)
+            }
+            ex += step
+        }
+        ey += step
+    }
+}
+
+priv fn seat_anchor(rel: u64, w: i32, h: i32, portrait: bool) -> (f32, f32) {
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    if portrait {
+        match rel {
+            0 => (wf * 0.50, hf * 0.85)
+            1 => (wf * 0.21, hf * 0.64)
+            2 => (wf * 0.21, hf * 0.27)
+            3 => (wf * 0.50, hf * 0.16)
+            4 => (wf * 0.79, hf * 0.27)
+            _ => (wf * 0.79, hf * 0.64)
+        }
+    } else {
+        match rel {
+            0 => (wf * 0.50, hf * 0.82)
+            1 => (wf * 0.15, hf * 0.65)
+            2 => (wf * 0.15, hf * 0.29)
+            3 => (wf * 0.50, hf * 0.16)
+            4 => (wf * 0.85, hf * 0.29)
+            _ => (wf * 0.85, hf * 0.65)
+        }
+    }
+}
+
+priv fn draw_bandar_plaque(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
+    let portrait = h > w
+    let px = (if portrait { 11.0 } else { 13.0 }) * scale
+    let plaque_w = ((if portrait { 166.0 } else { 220.0 }) * scale).to_i32()
+    let plaque_h = ((if portrait { 26.0 } else { 30.0 }) * scale).to_i32()
+    let bx = w / 2 - plaque_w / 2
+    let by = ((if portrait { 8.0 } else { 10.0 }) * scale).to_i32()
+    let pulse = st.awaiting_bandar
+    if pulse {
+        let glow_a = 90 + (75.0 * (0.5 + 0.5 * std.f32.sin(time / 140.0))).to_i32()
+        c.round_rect(bx - 4, by - 3, plaque_w + 8, plaque_h + 6, 8, C_RED, glow_a)
+    }
+    c.round_rect(bx, by, plaque_w, plaque_h, 6, C_STONE_DK, 240)
+    c.rect_border(bx, by, plaque_w, plaque_h, if pulse { 2 } else { 1 }, if pulse { C_RED_HI } else { C_RED_DK })
+    let label: [u8] = if pulse { b"BANDAR DRAWING..." } else { b"BANDAR - JEV BLIND" }
+    draw_text_center(mut c, f, label, (w / 2).to_f32(), by + plaque_h * 68 / 100, px, if pulse { C_RED_HI } else { C_BONE }, 0.35)
+    // Stub deck beside Bandar plaque on wide screens.
+    if !portrait && st.street >= ST_PREFLOP && st.street <= ST_RIVER {
+        draw_card_back(mut c, bx - (34.0 * scale).to_i32(), by - (2.0 * scale).to_i32(), (24.0 * scale).to_i32(), (34.0 * scale).to_i32(), pulse)
+    }
+}
+
+priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
+    let portrait = h > w
+    let cw = ((if portrait { std.f32.clamp(w.to_f32() / scale * 0.145, 42.0, 62.0) } else { std.f32.clamp(w.to_f32() / scale * 0.068, 56.0, 86.0) }) * scale).to_i32()
+    let ch = cw * 14 / 10
+    let gap = std.num.max(cw / 9, 4)
+    let total_w = cw * 5 + gap * 4
+    let bx = w / 2 - total_w / 2
+    let by = (h.to_f32() * (if portrait { 0.39 } else { 0.44 })).to_i32() - ch / 2
+
+    // Pot pill above board.
+    let pot_h = ((if portrait { 26.0 } else { 30.0 }) * scale).to_i32()
+    let pot_w = ((if portrait { 150.0 } else { 196.0 }) * scale).to_i32()
+    let px0 = w / 2 - pot_w / 2
+    let py0 = by - pot_h - ((if portrait { 12.0 } else { 18.0 }) * scale).to_i32()
+    c.round_rect(px0, py0, pot_w, pot_h, 12, C_BG, 225)
+    c.rect_border(px0, py0, pot_w, pot_h, 1, if st.pot > 0 { C_RED } else { C_STONE })
+    if st.pot > 0 {
+        draw_chip_stack(mut c, (px0 + (18.0 * scale).to_i32()).to_f32(), (py0 + pot_h / 2 + 3).to_f32(), 6.0 * scale, if st.pot >= 200 { 4 } else { 2 })
+    }
+    let num_buf: [u8; 24] = [0; 24]
+    let num_len = format_u64(st.pot, mut num_buf)
+    let pot_line: [u8; 32] = [0; 32]
+    pot_line[0] = 'P'
+    pot_line[1] = 'O'
+    pot_line[2] = 'T'
+    pot_line[3] = ' '
+    let plen: u64 = 4
+    for i in 0..num_len {
+        if plen < 32 {
+            pot_line[plen] = num_buf[i]
+            plen += 1
+        }
+    }
+    draw_text_center(mut c, f, pot_line[0..plen], (w / 2 + (if st.pot > 0 { (8.0 * scale).to_i32() } else { 0 })).to_f32(), py0 + pot_h * 68 / 100, (if portrait { 13.0 } else { 15.0 }) * scale, if st.pot > 0 { C_WHITE } else { C_GREY }, 0.45)
+
+    for i in 0..5u64 {
+        let sx = bx + i.to_i32() * (cw + gap)
+        if i < st.community_len {
+            let card = st.community[i]
+            draw_card_face(mut c, f, card, sx, by, cw, ch, is_best5(st, card), time)
+        } else {
+            draw_card_slot(mut c, sx, by, cw, ch)
+        }
+    }
+
+    // Winner hand banner or last Jev telemetry line underneath board.
+    let sub_y = by + ch + ((if portrait { 26.0 } else { 24.0 }) * scale).to_i32()
+    if st.street == ST_SHOWDOWN && st.winner_hand.len > 0 {
+        let bw = ((if portrait { 220.0 } else { 280.0 }) * scale).to_i32()
+        let bh = (26.0 * scale).to_i32()
+        c.round_rect(w / 2 - bw / 2, sub_y - (18.0 * scale).to_i32(), bw, bh, 5, C_RED_DK, 240)
+        c.rect_border(w / 2 - bw / 2, sub_y - (18.0 * scale).to_i32(), bw, bh, 1, C_RED_HI)
+        draw_text_center(mut c, f, st.winner_hand.slice(), (w / 2).to_f32(), sub_y, (if portrait { 13.0 } else { 15.0 }) * scale, C_WHITE, 0.55)
+    } else if st.last_jev_summary.len > 0 {
+        draw_text_center(mut c, f, st.last_jev_summary.slice(), (w / 2).to_f32(), sub_y, (if portrait { 10.0 } else { 12.0 }) * scale, C_GREY, 0.2)
+    } else if !st.loaded {
+        draw_text_center(mut c, f, b"BLOODY POKER", (w / 2).to_f32(), sub_y, (if portrait { 14.0 } else { 18.0 }) * scale, C_RED_HI, 0.6)
+    }
+}
+
+priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u64, w: i32, h: i32, scale: f32, time: f32) {
+    let s = st.seats[seat_idx]
+    if !s.occupied { return }
+    let portrait = h > w
+    let is_hero = rel == 0
+    let is_turn = st.turn >= 0 && st.turn.to_u64() == seat_idx && st.street >= ST_PREFLOP && st.street <= ST_RIVER && !st.awaiting_bandar
+    let is_winner = st.winners[seat_idx] != 0
+    let (ax, ay) = seat_anchor(rel, w, h, portrait)
+
+    let cw = ((if is_hero { if portrait { 46.0 } else { 64.0 } } else { if portrait { 30.0 } else { 42.0 } }) * scale).to_i32()
+    let ch = cw * 14 / 10
+    let overlap = if is_hero { cw + (8.0 * scale).to_i32() } else { cw * 68 / 100 }
+    let cards_w = cw + overlap
+    let cards_x = ax.to_i32() - cards_w / 2
+    let cards_y = ay.to_i32() - ch - (if is_hero { (18.0 * scale).to_i32() } else { (10.0 * scale).to_i32() })
+
+    // Draw cards if active or revealed at showdown.
+    if s.has_cards || (s.revealed && s.hole0 < 52 && s.hole1 < 52) {
+        if s.revealed && s.hole0 < 52 && s.hole1 < 52 {
+            draw_card_face(mut c, f, s.hole0, cards_x, cards_y, cw, ch, is_winner && is_best5(st, s.hole0), time)
+            draw_card_face(mut c, f, s.hole1, cards_x + overlap, cards_y, cw, ch, is_winner && is_best5(st, s.hole1), time)
+        } else {
+            draw_card_back(mut c, cards_x, cards_y, cw, ch, is_turn)
+            draw_card_back(mut c, cards_x + overlap, cards_y, cw, ch, is_turn)
+        }
+    }
+
+    // Seat nameplate box.
+    let box_w = ((if is_hero { if portrait { 158.0 } else { 188.0 } } else { if portrait { 108.0 } else { 148.0 } }) * scale).to_i32()
+    let box_h = ((if portrait { 42.0 } else { 48.0 }) * scale).to_i32()
+    let bx = std.num.clamp(ax.to_i32() - box_w / 2, 4, std.num.max(w - box_w - 4, 4))
+    let by = std.num.clamp(ay.to_i32() - box_h / 2 + (if is_hero { (10.0 * scale).to_i32() } else { (14.0 * scale).to_i32() }), 4, std.num.max(h - box_h - 4, 4))
+
+    if is_turn {
+        let pulse_a = 90 + (90.0 * (0.5 + 0.5 * std.f32.sin(time / 170.0))).to_i32()
+        c.round_rect(bx - 4, by - 4, box_w + 8, box_h + 8, 8, C_RED, pulse_a)
+    } else if is_winner {
+        c.round_rect(bx - 3, by - 3, box_w + 6, box_h + 6, 8, C_RED_HI, 150)
+    }
+    let bg_col: u32 = if s.folded { 0xFF141214 } else if is_winner { C_RED_BLK } else { C_STONE_DK }
+    let border_col: u32 = if is_turn { C_RED_HI } else if is_winner { C_RED } else if s.folded { C_DIM } else { C_STONE_HI }
+    c.round_rect(bx, by, box_w, box_h, 6, bg_col, if s.folded { 195 } else { 244 })
+    c.rect_border(bx, by, box_w, box_h, if is_turn || is_winner { 2 } else { 1 }, border_col)
+
+    let name_px = (if portrait { 11.0 } else { 13.0 }) * scale
+    let name_col: u32 = if s.folded { C_GREY } else if s.is_cpu { C_RED_HI } else { C_WHITE }
+    draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32(), by + (box_h * 41 / 100), name_px, name_col, 0.35)
+
+    // Stack number.
+    let sbuf: [u8; 24] = [0; 24]
+    let slen = format_u64(s.stack, mut sbuf)
+    let stack_col: u32 = if s.busted { C_RED } else if s.folded { C_DIM } else { C_GOLD }
+    draw_text_center(mut c, f, sbuf[0..slen], (bx + box_w / 2).to_f32(), by + (box_h * 82 / 100), name_px * 0.96, stack_col, 0.45)
+
+    // Dealer puck.
+    if st.dealer.to_u64() == seat_idx && st.street != ST_LOBBY {
+        let dr = (10.0 * scale)
+        let dx = (bx + box_w - 2).to_f32()
+        let dy = (by + 2).to_f32()
+        c.oval(dx, dy, dr, dr, C_BONE, 256)
+        c.oval(dx, dy, dr * 0.8, dr * 0.8, C_RED_DK, 256)
+        let dch: [u8; 1] = ['D']
+        draw_text_center(mut c, f, dch, dx, (dy + dr * 0.38).to_i32(), dr * 1.15, C_WHITE, 0.6)
+    }
+
+    // Status pill / current street bet badge.
+    if s.last_action.len > 0 {
+        let pw = std.num.min(box_w, (96.0 * scale).to_i32())
+        let ph = (18.0 * scale).to_i32()
+        let px0 = bx + box_w / 2 - pw / 2
+        let py0 = by + box_h + 2
+        if py0 + ph < h {
+            c.round_rect(px0, py0, pw, ph, 4, if is_winner { C_RED } else { C_BG }, 225)
+            draw_text_center(mut c, f, s.last_action.slice(), (px0 + pw / 2).to_f32(), py0 + ph * 72 / 100, (9.5 * scale), if is_winner { C_WHITE } else { C_BONE }, 0.3)
+        }
+    }
+    if s.bet > 0 && st.street >= ST_PREFLOP && st.street <= ST_RIVER {
+        let chip_y = if is_hero { (cards_y - (10.0 * scale).to_i32()).to_f32() } else { (by - (12.0 * scale).to_i32()).to_f32() }
+        if chip_y > 10.0 && !is_hero {
+            draw_chip(mut c, (bx + box_w / 2).to_f32(), chip_y, 6.0 * scale, C_GOLD, C_RED)
+        }
+    }
+}
+
+priv fn opp_rel_slot(occ: u64, opp_ord: u64) -> u64 {
+    match occ {
+        2 => 3
+        3 => if opp_ord == 0 { 2 } else { 4 }
+        4 => if opp_ord == 0 { 1 } else if opp_ord == 1 { 3 } else { 5 }
+        5 => if opp_ord == 0 { 1 } else if opp_ord == 1 { 2 } else if opp_ord == 2 { 4 } else { 5 }
+        _ => std.num.min(opp_ord + 1, 5)
+    }
+}
+
+pub fn render_table(mut s: State) {
+    s.screen.copy_from(s.bg)
+    let w = s.screen.w
+    let h = s.screen.h
+    if w < 64 || h < 64 { return }
+    let scale = s.scale
+    let time = s.time
+    draw_bandar_plaque(mut s.screen, s.font, s.table, w, h, scale, time)
+    draw_board(mut s.screen, s.font, s.table, w, h, scale, time)
+    if s.table.loaded {
+        let hero = s.table.viewer_seat.to_u64()
+        let occ: u64 = 0
+        for i in 0..MAX_SEATS {
+            if s.table.seats[i].occupied { occ += 1 }
+        }
+        // Hero always renders at bottom-center (rel == 0).
+        if hero < MAX_SEATS {
+            draw_seat(mut s.screen, s.font, s.table, hero, 0, w, h, scale, time)
+        }
+        let opp_ord: u64 = 0
+        for step in 1u64..MAX_SEATS {
+            let idx = (hero + step) % MAX_SEATS
+            if s.table.seats[idx].occupied {
+                let rel = opp_rel_slot(occ, opp_ord)
+                draw_seat(mut s.screen, s.font, s.table, idx, rel, w, h, scale, time)
+                opp_ord += 1
+            }
+        }
+    }
+}

@@ -1,0 +1,390 @@
+/// Tests for Bloody Poker rules, hand evaluator, Jev client, and strict card isolation.
+namespace server
+
+priv fn card_from_code(text: str) -> Option<u8> {
+    let b: [u8] = text
+    if b.len() != 2 { return .None }
+    let rank: u8 = match b[0] {
+        '2' => 0
+        '3' => 1
+        '4' => 2
+        '5' => 3
+        '6' => 4
+        '7' => 5
+        '8' => 6
+        '9' => 7
+        'T' | 't' => 8
+        'J' | 'j' => 9
+        'Q' | 'q' => 10
+        'K' | 'k' => 11
+        'A' | 'a' => 12
+        _ => return .None,
+    }
+    let suit: u8 = match b[1] {
+        's' | 'S' => 0
+        'h' | 'H' => 1
+        'd' | 'D' => 2
+        'c' | 'C' => 3
+        _ => return .None,
+    }
+    .Some(suit * 13 + rank)
+}
+
+priv fn c(code: str) -> u8 {
+    match card_from_code(code) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+priv struct JevLog {
+    pub roles: Vec<str> = []
+    pub actors: Vec<str> = []
+    pub bodies: Vec<str> = []
+    pub fail_next: bool = false
+}
+
+priv layer RecordingSystemOne(log: view std.sync.Shared<std.sync.Mutex<JevLog>>, model: str): SystemOne {
+    fn decide(req: JevRequest) -> JevDecision fails { JevError } {
+        let should_fail = log.with_mutex({ mut st =>
+            if st.fail_next {
+                st.fail_next = false
+                return true
+            }
+            st.roles.push(req.role.clone())
+            st.actors.push(req.actor.clone())
+            st.bodies.push(jev_build_body(model, req))
+            false
+        })
+        if should_fail {
+            fail JevError { detail: "simulated System One outage" }
+        }
+        // Pick "check" or "call" when available so hands reliably reach showdown.
+        let pick: str = req.choices[0].key.clone()
+        for ch in req.choices {
+            if ch.key == "check" || ch.key == "call" {
+                pick = ch.key.clone()
+                break
+            }
+        }
+        JevDecision { choice: pick, confidence: 0.88, model: model.clone() }
+    }
+}
+
+test "card codec roundtrips all 52 cards" {
+    for card in 0u8..52 {
+        let code = card_code(card)
+        assert card_from_code(code) is .Some(back) && back == card
+    }
+    assert card_from_code("ZZ") is .None
+    assert card_from_code("A") is .None
+}
+
+test "7-card evaluator ranks all categories and wheel straight accurately" {
+    let royal = eval_best([c("As"), c("Ks"), c("Qs"), c("Js"), c("Ts"), c("2d"), c("3c")])
+    let st_fl = eval_best([c("9h"), c("8h"), c("7h"), c("6h"), c("5h"), c("Ad"), c("Kc")])
+    let quads = eval_best([c("As"), c("Ah"), c("Ad"), c("Ac"), c("Ks"), c("2d"), c("3c")])
+    let boat = eval_best([c("Qs"), c("Qh"), c("Qd"), c("9c"), c("9s"), c("2d"), c("3c")])
+    let flush = eval_best([c("Kh"), c("Jh"), c("9h"), c("4h"), c("2h"), c("As"), c("Qd")])
+    let six_st = eval_best([c("6s"), c("5d"), c("4c"), c("3h"), c("2s"), c("Kc"), c("Qd")])
+    let wheel = eval_best([c("As"), c("2d"), c("3c"), c("4h"), c("5s"), c("Kc"), c("Qd")])
+    let trips = eval_best([c("7s"), c("7h"), c("7d"), c("Ac"), c("Ks"), c("2d"), c("3c")])
+    let two_p = eval_best([c("Js"), c("Jh"), c("8d"), c("8c"), c("As"), c("2d"), c("3c")])
+    let pair = eval_best([c("Ts"), c("Th"), c("Ad"), c("Kc"), c("9s"), c("2d"), c("3c")])
+    let high = eval_best([c("As"), c("Kd"), c("Jc"), c("9h"), c("4s"), c("2d"), c("3c")])
+
+    assert hand_category_name(royal) == "Royal Flush"
+    assert hand_category_name(st_fl) == "Straight Flush"
+    assert hand_category_name(quads) == "Four of a Kind"
+    assert hand_category_name(boat) == "Full House"
+    assert hand_category_name(flush) == "Flush"
+    assert hand_category_name(six_st) == "Straight"
+    assert hand_category_name(wheel) == "Straight"
+    assert hand_category_name(trips) == "Three of a Kind"
+    assert hand_category_name(two_p) == "Two Pair"
+    assert hand_category_name(pair) == "One Pair"
+    assert hand_category_name(high) == "High Card"
+
+    assert royal.score > st_fl.score
+    assert st_fl.score > quads.score
+    assert quads.score > boat.score
+    assert boat.score > flush.score
+    assert flush.score > six_st.score
+    assert six_st.score > wheel.score
+    assert wheel.score > trips.score
+    assert trips.score > two_p.score
+    assert two_p.score > pair.score
+    assert pair.score > high.score
+
+    // Exact kicker tiebreak and split equality.
+    let ace_kicker = eval_best([c("Ks"), c("Kh"), c("Ad"), c("4c"), c("2s"), c("7d"), c("9c")])
+    let queen_kicker = eval_best([c("Ks"), c("Kh"), c("Qd"), c("4c"), c("2s"), c("7d"), c("9c")])
+    let queen_kicker_2 = eval_best([c("Kd"), c("Kc"), c("Qs"), c("4h"), c("2d"), c("7c"), c("9s")])
+    assert ace_kicker.score > queen_kicker.score
+    assert queen_kicker.score == queen_kicker_2.score
+}
+
+test "side pots and split pots conserve every chip" {
+    let t = poker_new_table("TEST01", "cpu", 3, 10, 20, 1000, 0)
+    assert table_add_human(mut t, "Hero", "t1") is .Ok(_)
+    assert table_add_cpu(mut t, 0) is .Ok(_)
+    assert table_add_cpu(mut t, 1) is .Ok(_)
+    // Force unequal all-in stacks: seat 0=100 (best hand), seat 1=300 (ties seat 2), seat 2=500.
+    t.dealer = 0
+    t.street = ST_RIVER
+    t.community = [c("2c"), c("5d"), c("9h"), c("Jc"), c("3s")]
+    t.seats[0].hole = [c("As"), c("Ah")]
+    t.seats[0].stack = 0
+    t.seats[0].total_bet = 100
+    t.seats[0].all_in = true
+    t.seats[1].hole = [c("Ks"), c("Kd")]
+    t.seats[1].stack = 0
+    t.seats[1].total_bet = 300
+    t.seats[1].all_in = true
+    t.seats[2].hole = [c("Kh"), c("Kc")]
+    t.seats[2].stack = 200
+    t.seats[2].total_bet = 300
+    t.pot = 700
+    table_settle_showdown(mut t)
+    // Main pot (300) -> seat 0; Side pot (400) -> split 200 each to seats 1 & 2.
+    assert t.seats[0].stack == 300
+    assert t.seats[1].stack == 200
+    assert t.seats[2].stack == 400
+    assert t.seats[0].stack + t.seats[1].stack + t.seats[2].stack == 900
+    assert t.pot == 0
+}
+
+test "heads-up blinds and turn order follow Texas Hold'em rules" {
+    provide { std.sys.Random.Fixed } {
+        let t = poker_new_table("HU0001", "online", 2, 10, 20, 1000, 0)
+        assert table_add_human(mut t, "A", "ta") is .Ok(_)
+        assert table_add_human(mut t, "B", "tb") is .Ok(_)
+        assert table_start_hand(mut t) is .Ok(_)
+        // In heads-up, dealer posts SB and acts first preflop.
+        assert t.turn == t.dealer
+        assert t.seats[t.dealer.to_u64()].bet == 10
+        let other = (t.dealer.to_u64() + 1) % 2
+        assert t.seats[other].bet == 20
+        assert table_apply_action(mut t, t.dealer, "call", 0) is .Ok(_)
+        assert t.turn == other.to_u8()
+        assert table_apply_action(mut t, other.to_u8(), "check", 0) is .Ok(_)
+        assert t.pending_bandar is .Some(pb) && pb.target_street == ST_FLOP
+    }
+}
+
+test "SystemOne.Http sends exact /v1/systemone payload and rejects invalid choices" {
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(
+            http.Method.Post,
+            http.StubMatch.Url { url: "http://mock-jev:20128/v1/systemone" },
+            200,
+            "{\"model\":\"jev-latest\",\"answers\":{\"action\":{\"type\":\"choice\",\"choice\":\"call\",\"probabilities\":{\"fold\":0.1,\"call\":0.9},\"confidence\":0.91}}}",
+        ))
+    let cfg = JevConfig { url: "http://mock-jev:20128/v1/systemone", api_key: "secret-key", model: "jev-latest" }
+    let req = JevRequest {
+        role: "cpu",
+        actor: "The Butcher",
+        question_key: "action",
+        instructions: "Pick a move",
+        state_json: "{\"pot\":40}",
+        choices: [JevChoice { key: "fold", desc: "Fold" }, JevChoice { key: "call", desc: "Call" }],
+    }
+    provide { http.Client.Stub(move stub), SystemOne.Http(cfg) } {
+        let dec = SystemOne.decide(req)?
+        assert dec.choice == "call"
+        assert dec.model == "jev-latest"
+        assert dec.confidence > 0.9
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert (sent[0].headers.get("authorization") ?? "") == "Bearer secret-key"
+    }
+    let bad_stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(
+            http.Method.Post,
+            http.StubMatch.Url { url: "http://mock-jev:20128/v1/systemone" },
+            200,
+            "{\"model\":\"jev-latest\",\"answers\":{\"action\":{\"type\":\"choice\",\"choice\":\"cheat\"}}}",
+        ))
+    let cfg2 = JevConfig { url: "http://mock-jev:20128/v1/systemone", api_key: "", model: "jev-latest" }
+    let req2 = JevRequest {
+        role: "cpu",
+        actor: "The Butcher",
+        question_key: "action",
+        instructions: "Pick a move",
+        state_json: "{}",
+        choices: [JevChoice { key: "fold", desc: "Fold" }, JevChoice { key: "call", desc: "Call" }],
+    }
+    provide { http.Client.Stub(move bad_stub), SystemOne.Http(cfg2) } {
+        let failed = try { let _ = SystemOne.decide(req2)?; false } catch { JevError { .. } => true }
+        assert failed
+    }
+}
+
+priv fn test_resp_str(res: http.Response) -> str {
+    std.text.from_utf8_lossy(server_test_body(res))
+}
+
+priv fn json_extract_code(body: str) -> str {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return "" }
+    json_str(doc.root(), "roomCode", "")
+}
+
+priv fn json_extract_token(body: str) -> str {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return "" }
+    json_str(doc.root(), "seatToken", "")
+}
+
+test "strict information isolation holds across online humans, CPUs, and blind Bandar" {
+    let jev_log: std.sync.Shared<std.sync.Mutex<JevLog>> = std.sync.Shared.new_mutex(JevLog {})
+    defer std.sync.Shared.release_mutex(move jev_log)
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, RecordingSystemOne(jev_log, "jev-latest"), StaticSite(server_site(server_test_files()), rooms) } {
+        // Create online room for 2 humans + 2 Jev CPUs.
+        let r_create = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":4,\"cpuCount\":2}")
+        assert r_create.status == 201
+        let cbody = test_resp_str(r_create)
+        let code = json_extract_code(cbody)
+        let tok_a = json_extract_token(cbody)
+
+        let r_join = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Bob\"}")
+        assert r_join.status == 200
+        let jbody = test_resp_str(r_join)
+        let tok_b = json_extract_token(jbody)
+        let jdoc = std.json.Doc.parse(jbody)?
+        let seat_b = json_u64(jdoc.root(), "seat", 99)
+        assert seat_b == 3
+
+        let r_start = http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+        assert r_start.status == 200
+
+        // Capture every seat's secret hole card codes directly from server state.
+        let holes: [[str; 2]; 4] = [["", ""], ["", ""], ["", ""], ["", ""]]
+        let names: [str; 4] = ["", "", "", ""]
+        rooms.with_mutex({ mut store =>
+            let .Some(ri) = store_find_mut(store, code) else { assert false; return }
+            let tbl = store.rooms[ri]
+            for i in 0..4u64 {
+                names[i] = tbl.seats[i].name.clone()
+                holes[i][0] = card_code(tbl.seats[i].hole[0])
+                holes[i][1] = card_code(tbl.seats[i].hole[1])
+            }
+        })
+
+        // Verify simulated Jev outage returns 503 and does NOT mutate rev/street.
+        let rev_before: u64 = rooms.with_mutex({ mut store =>
+            let .Some(ri) = store_find_mut(store, code) else { return 0 }
+            store.rooms[ri].rev
+        })
+        let street_now: u8 = ST_PREFLOP
+        // Drive hand all the way through showdown, checking client masking and outage behavior.
+        let tested_outage = false
+        for _ in 0..40 {
+            let st_a_res = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tok_a}")
+            let st_b_res = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tok_b}")
+            let sa_doc = std.json.Doc.parse(test_resp_str(st_a_res))?
+            let sb_doc = std.json.Doc.parse(test_resp_str(st_b_res))?
+            let sa = sa_doc.root().get("state")
+            let sb = sb_doc.root().get("state")
+            let .Some(sa_node) = sa else { assert false; return }
+            let .Some(sb_node) = sb else { assert false; return }
+            let st_name = json_str(sa_node, "street", "")
+            if st_name == "showdown" {
+                street_now = ST_SHOWDOWN
+                break
+            }
+            // Before showdown, each human ONLY sees their own hole cards!
+            if sa_node.get("seats") is .Some(seats_a) {
+                for si in 0..4u64 {
+                    if seats_a.at(si) is .Some(snode) {
+                        if si == 0 {
+                            assert snode.get("hole") is .Some(hn) && hn.is_array()
+                        } else {
+                            assert snode.get("hole") is .Some(hn) && hn.is_null()
+                        }
+                    }
+                }
+            }
+            if sb_node.get("seats") is .Some(seats_b) {
+                for si in 0..4u64 {
+                    if seats_b.at(si) is .Some(snode) {
+                        if si == seat_b {
+                            assert snode.get("hole") is .Some(hn) && hn.is_array()
+                        } else {
+                            assert snode.get("hole") is .Some(hn) && hn.is_null()
+                        }
+                    }
+                }
+            }
+
+            let awaiting = json_str(sa_node, "awaitingJev", "none")
+            if awaiting != "none" {
+                if !tested_outage {
+                    tested_outage = true
+                    let before_rev = json_u64(sa_node, "rev", 0)
+                    jev_log.with_mutex({ mut lg => lg.fail_next = true })
+                    let err_res = http.call(http.Method.Post, "/api/poker/rooms/step", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+                    assert err_res.status == 503
+                    let after_res = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tok_a}")
+                    let after_doc = std.json.Doc.parse(test_resp_str(after_res))?
+                    let .Some(after_st) = after_doc.root().get("state") else { assert false; return }
+                    assert json_u64(after_st, "rev", 999) == before_rev
+                }
+                let step_res = http.call(http.Method.Post, "/api/poker/rooms/step", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+                assert step_res.status == 200
+            } else {
+                let turn_n = match sa_node.get("turn") { .Some(v) => v.as_i64() ?? -1, .None => -1 }
+                if turn_n == 0 {
+                    let act = if json_bool(sa_node.get("legal") ?? sa_node, "canCheck", false) { "check" } else { "call" }
+                    let r_act = http.call(http.Method.Post, "/api/poker/rooms/action", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\",\"action\":\"${act}\"}")
+                    assert r_act.status == 200
+                } else if turn_n == seat_b.to_i64() {
+                    let act = if json_bool(sb_node.get("legal") ?? sb_node, "canCheck", false) { "check" } else { "call" }
+                    let r_act = http.call(http.Method.Post, "/api/poker/rooms/action", "X-Seat-Token: ${tok_b}", "{\"roomCode\":\"${code}\",\"action\":\"${act}\"}")
+                    assert r_act.status == 200
+                }
+            }
+        }
+        let _ = rev_before
+        assert tested_outage
+        assert street_now == ST_SHOWDOWN
+
+        // Audit every single recorded /v1/systemone request!
+        jev_log.with_mutex({ mut lg =>
+            let bandar_calls: u64 = 0
+            let cpu_calls: u64 = 0
+            for k in 0..lg.bodies.len() {
+                let role = lg.roles[k]
+                let actor = lg.actors[k]
+                let body = lg.bodies[k]
+                if role == "bandar" {
+                    bandar_calls += 1
+                    // Bandar MUST NOT receive any seat's hole cards anywhere in its payload.
+                    for si in 0..4u64 {
+                        assert !body.contains("\"${holes[si][0]}\"")
+                        assert !body.contains("\"${holes[si][1]}\"")
+                    }
+                } else {
+                    cpu_calls += 1
+                    // Identify which CPU seat this is and ensure ONLY its 2 hole cards appear!
+                    let owner: u64 = 99
+                    for si in 0..4u64 {
+                        if names[si] == actor { owner = si; break }
+                    }
+                    assert owner < 4
+                    assert body.contains("\"${holes[owner][0]}\"")
+                    assert body.contains("\"${holes[owner][1]}\"")
+                    for si in 0..4u64 {
+                        if si == owner { continue }
+                        assert !body.contains("\"${holes[si][0]}\"")
+                        assert !body.contains("\"${holes[si][1]}\"")
+                    }
+                }
+            }
+            // Flop, Turn, AND River must each have used Bandar Jev, plus CPUs acted!
+            assert bandar_calls == 3
+            assert cpu_calls >= 2
+        })
+    }
+}

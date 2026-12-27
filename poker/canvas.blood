@@ -1,0 +1,155 @@
+/// Software rasterizer canvas for Bloody Poker Wasm (zero imports, zero per-frame allocs).
+namespace poker
+
+pub struct Canvas {
+    pub px: Vec<u32>
+    pub w: i32 = 1
+    pub h: i32 = 1
+}
+
+pub fn Canvas.new() -> Canvas { Canvas { px: Vec.filled(MAX_PIXELS, C_BG) } }
+
+pub fn Canvas.put(mut c: Canvas, x: i32, y: i32, col: u32) {
+    if x >= 0 && x < c.w && y >= 0 && y < c.h {
+        c.px[(y * c.w + x).to_u64()] = col
+    }
+}
+
+@overflow(wrap)
+pub fn mix(under: u32, over: u32, a: u32) -> u32 {
+    let b = 256 - a
+    let rb = (((under & 0x00FF00FF) * b + (over & 0x00FF00FF) * a) >> 8) & 0x00FF00FF
+    let g = (((under & 0x0000FF00) * b + (over & 0x0000FF00) * a) >> 8) & 0x0000FF00
+    0xFF000000 | rb | g
+}
+
+pub fn Canvas.blend(mut c: Canvas, x: i32, y: i32, col: u32, a: i32) {
+    if x < 0 || x >= c.w || y < 0 || y >= c.h || a <= 0 { return }
+    let i = (y * c.w + x).to_u64()
+    if a >= 256 {
+        c.px[i] = col
+    } else {
+        c.px[i] = mix(c.px[i], col, a.to_u32())
+    }
+}
+
+pub fn Canvas.rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, col: u32) {
+    let xa = std.num.max(x, 0)
+    let ya = std.num.max(y, 0)
+    let xb = std.num.min(x + w, c.w)
+    let yb = std.num.min(y + h, c.h)
+    let yy = ya
+    while yy < yb {
+        let row = (yy * c.w).to_u64()
+        let xx = xa
+        while xx < xb {
+            c.px[row + xx.to_u64()] = col
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+pub fn Canvas.rect_alpha(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, col: u32, a: i32) {
+    let xa = std.num.max(x, 0)
+    let ya = std.num.max(y, 0)
+    let xb = std.num.min(x + w, c.w)
+    let yb = std.num.min(y + h, c.h)
+    let yy = ya
+    while yy < yb {
+        let xx = xa
+        while xx < xb {
+            c.blend(xx, yy, col, a)
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+pub fn Canvas.rect_border(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, t: i32, col: u32) {
+    let th = std.num.max(t, 1)
+    c.rect(x, y, w, th, col)
+    c.rect(x, y + h - th, w, th, col)
+    c.rect(x, y, th, h, col)
+    c.rect(x + w - th, y, th, h, col)
+}
+
+pub fn Canvas.round_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, r: i32, col: u32, alpha: i32) {
+    let rad = std.num.clamp(r, 0, std.num.min(w, h) / 2)
+    let xa = std.num.max(x, 0)
+    let ya = std.num.max(y, 0)
+    let xb = std.num.min(x + w, c.w)
+    let yb = std.num.min(y + h, c.h)
+    let r2 = rad * rad
+    let yy = ya
+    while yy < yb {
+        let dy: i32 = if yy < y + rad { y + rad - yy } else if yy >= y + h - rad { yy - (y + h - rad - 1) } else { 0 }
+        let xx = xa
+        while xx < xb {
+            let dx: i32 = if xx < x + rad { x + rad - xx } else if xx >= x + w - rad { xx - (x + w - rad - 1) } else { 0 }
+            if dx * dx + dy * dy <= r2 {
+                c.blend(xx, yy, col, alpha)
+            }
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+pub fn Canvas.copy_from(mut c: Canvas, src: Canvas) {
+    c.w = src.w
+    c.h = src.h
+    let n = (src.w * src.h).to_u64()
+    for i in 0..n {
+        c.px[i] = src.px[i]
+    }
+}
+
+priv fn cover(d: f32) -> i32 {
+    if d >= 0.5 { 0 } else if d <= -0.5 { 256 } else { ((0.5 - d) * 256.0).to_i32() }
+}
+
+pub fn Canvas.oval(mut c: Canvas, cx: f32, cy: f32, rx: f32, ry: f32, col: u32, alpha: i32) {
+    if rx <= 0.3 || ry <= 0.3 { return }
+    let y = std.num.max((cy - ry - 1.0).to_i32(), 0)
+    let y1 = std.num.min((cy + ry + 2.0).to_i32(), c.h - 1)
+    let thin = std.f32.min(rx, ry)
+    while y <= y1 {
+        let x = std.num.max((cx - rx - 1.0).to_i32(), 0)
+        let x1 = std.num.min((cx + rx + 2.0).to_i32(), c.w - 1)
+        while x <= x1 {
+            let dx = (x.to_f32() + 0.5 - cx) / rx
+            let dy = (y.to_f32() + 0.5 - cy) / ry
+            let d = (std.f32.sqrt(dx * dx + dy * dy) - 1.0) * thin
+            let a = cover(d)
+            if a > 0 { c.blend(x, y, col, a * alpha / 256) }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+pub fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, wide: f32, col: u32, alpha: i32) {
+    let r = wide * 0.5
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.max(dx * dx + dy * dy, 0.0001)
+    let y = std.num.max((std.f32.min(y0, y1) - r - 1.0).to_i32(), 0)
+    let yb = std.num.min((std.f32.max(y0, y1) + r + 2.0).to_i32(), c.h - 1)
+    let xa = std.num.max((std.f32.min(x0, x1) - r - 1.0).to_i32(), 0)
+    let xb = std.num.min((std.f32.max(x0, x1) + r + 2.0).to_i32(), c.w - 1)
+    while y <= yb {
+        let x = xa
+        while x <= xb {
+            let px = x.to_f32() + 0.5 - x0
+            let py = y.to_f32() + 0.5 - y0
+            let t = std.f32.clamp((px * dx + py * dy) / len, 0.0, 1.0)
+            let ex = px - dx * t
+            let ey = py - dy * t
+            let a = cover(std.f32.sqrt(ex * ex + ey * ey) - r)
+            if a > 0 { c.blend(x, y, col, a * alpha / 256) }
+            x += 1
+        }
+        y += 1
+    }
+}

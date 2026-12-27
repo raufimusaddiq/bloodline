@@ -95,6 +95,18 @@ const ui = window.MenuGlue;
 let message = "";          // shown on menu.wasm's message screen
 let saving = false;        // on menu.wasm's saves screen
 let biosLoaded = false;
+let section = "emulators"; // "emulators" | "board"
+let pokerActive = false;
+let pokerLoading = null;
+function applySectionDom() {
+  for (const t of all(".sec-tab")) {
+    const on = t.dataset.section === section;
+    t.classList.toggle("on", on);
+    t.setAttribute("aria-selected", String(on));
+  }
+  $("emu-choices").hidden = section !== "emulators";
+  $("board-choices").hidden = section !== "board";
+}
 function sync() {
   const s = session;
   if (s) {
@@ -106,27 +118,32 @@ function sync() {
   }
   if (!ui || !ui.on) return;
   let name;
-  if (s && !s.ready) name = "loading";
+  if (pokerActive) name = null;
+  else if (pokerLoading) name = "loading";
+  else if (s && !s.ready) name = "loading";
   else if (s && !s.paused) name = null;
   else if (message) name = "message";
   else if (saving) name = "saves";
-  else name = s ? "pause" : document.body.dataset.screen === "home" ? "home" : kind;
+  else name = s ? "pause" : document.body.dataset.screen === "home" ? (section === "board" ? "board" : "home") : kind;
   // The menu lies over the game's own buttons.
   $("bar").inert = $("pads").inert = !!name;
   ui.show(name, {
-    game: picked ? picked.label : "",
+    game: pokerLoading ? "Bloody Poker" : (picked ? picked.label : ""),
     message,
     flags: { bios: biosLoaded, sound: !muted, fullscreen: canFull, still: window.matchMedia("(prefers-reduced-motion: reduce)").matches, resume: !!s,
       sticks: withSticks(), analog: !!s && s.analog[0], disc: !!s && onDisc(s),
       picture: !!s && s.kind === "psx", twice: !!s && s.sharp === 2, four: !!s && s.sharp === 4 },
   });
   placeCredit();
-  $("keys-float").hidden = !name || !(hasKeyboard.matches || keyed);
-  $("share-float").hidden = !name || name === "loading";
+  $("keys-float").hidden = pokerActive || !name || !(hasKeyboard.matches || keyed);
+  $("share-float").hidden = pokerActive || !name || name === "loading";
 }
 const menuActions = {
   psx: () => openConsole("psx"), gba: () => openConsole("gba"),
   nes: () => openConsole("nes"), snes: () => openConsole("snes"), gbc: () => openConsole("gbc"),
+  emulators: () => openEmulators(),
+  board: () => openBoardGames(),
+  poker: () => { unlockAudio(); openBloodyPoker(""); },
   back: () => { if (!saving) return goHome(); saving = false; sync(); },
   // The menu has no Play item: the tap on Open unlocks sound, and picking the file starts the game.
   open: () => { unlockAudio(); $("open").click(); },
@@ -139,6 +156,81 @@ const menuActions = {
   biosLoad: () => $("bios-load").click(), biosRemove: () => $("bios-remove").click(),
   ok: () => { if (message) message = ""; else saving = false; sync(); },
 };
+function openEmulators() {
+  section = "emulators";
+  applySectionDom();
+  show("home");
+}
+function openBoardGames() {
+  section = "board";
+  applySectionDom();
+  show("home");
+}
+function loadAssetStyle(href) {
+  return new Promise((ok, no) => {
+    const existing = document.querySelector(`link[href="${href}"]`);
+    if (existing) return ok();
+    const l = document.createElement("link");
+    l.rel = "stylesheet"; l.href = href;
+    l.onload = ok; l.onerror = () => no(new Error("Could not load " + href));
+    document.head.append(l);
+  });
+}
+function loadAssetScript(src) {
+  return new Promise((ok, no) => {
+    if (window.BloodyPoker) return ok();
+    const s = document.createElement("script");
+    s.src = src; s.async = true;
+    s.onload = ok; s.onerror = () => no(new Error("Could not load " + src));
+    document.head.append(s);
+  });
+}
+async function openBloodyPoker(joinCode) {
+  section = "board";
+  applySectionDom();
+  if (!window.BloodyPoker) {
+    if (!pokerLoading) {
+      pokerLoading = (async () => {
+        await Promise.all([
+          loadAssetStyle(new URL("poker.css", base).toString()),
+          loadAssetScript(new URL("poker.js", base).toString()),
+        ]);
+        await window.BloodyPoker.init({
+          base,
+          mount: $("poker"),
+          playSound: menuSound,
+          isMuted: () => muted,
+          onMuteToggle: () => { unlockAudio(); setMuted(!muted); },
+          onExit: exitBloodyPoker,
+        });
+      })();
+      sync();
+    }
+    try {
+      await pokerLoading;
+    } catch (e) {
+      pokerLoading = null;
+      say("Could not download Bloody Poker. Check your connection and try again.");
+      return;
+    }
+    pokerLoading = null;
+  }
+  pokerActive = true;
+  $("home").hidden = true;
+  $("setup").hidden = true;
+  $("play").hidden = true;
+  $("poker").hidden = false;
+  document.body.dataset.screen = "poker";
+  sync();
+  window.BloodyPoker.open(joinCode || "");
+}
+function exitBloodyPoker() {
+  pokerActive = false;
+  $("poker").hidden = true;
+  section = "board";
+  applySectionDom();
+  show("home");
+}
 async function exportAll() {
   let any = false;
   for (let card = 0; card < saveKeys().length; card++) any = await exportSave(card, true) || any;
@@ -183,6 +275,7 @@ function show(screen) {
   $("home").hidden = screen !== "home";
   $("setup").hidden = screen !== "setup";
   $("play").hidden = screen !== "play";
+  if ($("poker")) $("poker").hidden = screen !== "poker";
   placeCredit();
   window.scrollTo(0, 0);
   sync();
@@ -1456,7 +1549,12 @@ for (const id of ["help", "menu"]) $(id).addEventListener("close", stopWaiting);
 // After a click on the bar, keys belong to the game again, not to the clicked button.
 $("bar").addEventListener("click", e => { if (e.detail && session && !session.paused) $("screen").focus({ preventScroll: true }); });
 window.addEventListener("keydown", () => { if (!keyed) { keyed = true; sync(); } });
-for (const b of all(".choice")) b.addEventListener("click", () => openConsole(b.dataset.console));
+for (const b of all(".choice[data-console]")) b.addEventListener("click", () => openConsole(b.dataset.console));
+for (const t of all(".sec-tab")) t.addEventListener("click", () => {
+  if (t.dataset.section === "board") openBoardGames();
+  else openEmulators();
+});
+for (const b of all("[data-board=\"poker\"]")) b.addEventListener("click", () => { unlockAudio(); openBloodyPoker(""); });
 $("back").addEventListener("click", goHome);
 $("open").addEventListener("click", () => {
   $("file").value = ""; $("file").click(); });
@@ -1545,7 +1643,10 @@ window.addEventListener("touchstart", e => {
 }, { passive: true });
 
 sweepScratch();
-if (updated && updated.to === version && updated.screen !== "home" && CONSOLES[updated.kind]) openConsole(updated.kind);
+const inviteRoom = (new URLSearchParams(window.location.search).get("poker") || "").trim().toUpperCase();
+if (inviteRoom) {
+  openBloodyPoker(inviteRoom);
+} else if (updated && updated.to === version && updated.screen !== "home" && CONSOLES[updated.kind]) openConsole(updated.kind);
 else show("home");
 if (updated && updated.to === version) toast("Bloodline was updated." + (updated.failed ? " Open your game again." : ""));
 if (ui) {

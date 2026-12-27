@@ -1,0 +1,82 @@
+/// Unit tests for Bloody Poker Wasm renderer, JSON state parser, SFX, and zero-alloc tick.
+namespace poker
+
+priv fn block_font() -> Vec<u8> {
+    let f: Vec<u8> = ['B', 'S', 'D', 'F']
+    let header: [u16; 10] = [32, 95, 4, 6, 48, 5, 6144, 6, 0, 0]
+    for v in header {
+        f.push((v % 256).to_u8())
+        f.push((v / 256).to_u8())
+    }
+    for _ in 0u64..2280 { f.push(200) }
+    f
+}
+
+priv fn sample_showdown_json() -> str {
+    "{\"code\":\"BLD777\",\"viewerSeat\":0,\"maxSeats\":6,\"handNo\":3,\"rev\":14,\"street\":\"showdown\",\"dealer\":1,\"turn\":-1,\"pot\":0,\"awaitingJev\":\"none\",\"awaitingActor\":\"\",\"community\":[\"As\",\"Kh\",\"Qs\",\"Js\",\"Ts\"],\"best5\":[\"As\",\"Ks\",\"Qs\",\"Js\",\"Ts\"],\"winners\":[0],\"winnerHand\":\"Royal Flush\",\"lastJev\":{\"summary\":\"Bandar dealt river: Ts\",\"confidence\":92},\"seats\":[{\"idx\":0,\"occupied\":true,\"isCpu\":false,\"name\":\"Hero\",\"stack\":1640,\"bet\":0,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"As\",\"Ks\"],\"lastAction\":\"WIN +640\",\"won\":640,\"handName\":\"Royal Flush\"},{\"idx\":1,\"occupied\":true,\"isCpu\":true,\"name\":\"The Butcher\",\"stack\":680,\"bet\":0,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CALL 120\",\"won\":0,\"handName\":\"\"},{\"idx\":2,\"occupied\":true,\"isCpu\":true,\"name\":\"Crimson Widow\",\"stack\":880,\"bet\":0,\"folded\":true,\"allIn\":false,\"busted\":false,\"hasCards\":false,\"revealed\":false,\"hole\":null,\"lastAction\":\"FOLD\",\"won\":0,\"handName\":\"\"},{\"idx\":3,\"occupied\":true,\"isCpu\":true,\"name\":\"Iron Deacon\",\"stack\":800,\"bet\":0,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CHECK\",\"won\":0,\"handName\":\"\"}]}"
+}
+
+test "parses table state JSON and renders desktop and phone frames cleanly" {
+    let s = State.new()
+    let font = block_font()
+    assert set_font(mut s, font.view_of())
+    let raw: [u8] = sample_showdown_json()
+    assert set_state_json(mut s, raw)
+    assert s.table.loaded
+    assert s.table.street == ST_SHOWDOWN
+    assert s.table.community_len == 5
+    assert s.table.seats[0].hole0 == 12
+    assert s.table.seats[1].hole0 == CARD_NONE
+    resize(mut s, 1440.0, 900.0, 1.0)
+    tick(mut s, 32.0)
+    let reds: u64 = 0
+    let n = (s.screen.w * s.screen.h).to_u64()
+    for i in 0..n {
+        if s.screen.px[i] == C_RED { reds += 1 }
+    }
+    assert reds > 100
+    resize(mut s, 390.0, 844.0, 2.0)
+    tick(mut s, 32.0)
+    assert s.screen.w > 0 && s.screen.h > 0
+}
+
+test "hostile inputs and malformed JSON leave renderer safe" {
+    let s = State.new()
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    resize(mut s, nan, inf, -3.0)
+    assert s.screen.w >= 1 && s.screen.h >= 1
+    assert (s.screen.w * s.screen.h).to_u64() <= MAX_PIXELS
+    assert !set_state_json(mut s, b"{broken")
+    assert !set_state_json(mut s, b"")
+    tick(mut s, nan)
+    let out: Vec<f32> = Vec.filled(SFX_MAX_FRAMES * 2, 0.0)
+    let _ = take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_poker_ticks(mut s: State) {
+    for _ in 0..10 {
+        tick(mut s, 16.0)
+    }
+}
+
+test "tick loop allocates zero heap memory" {
+    let s = State.new()
+    resize(mut s, 844.0, 390.0, 1.0)
+    assert set_state_json(mut s, sample_showdown_json())
+    run_poker_ticks(mut s)
+    assert s.time > 0.0
+}
+
+test "SFX queues on showdown transition and respects mute flag" {
+    let s = State.new()
+    set_flags(mut s, F_SOUND)
+    assert set_state_json(mut s, sample_showdown_json())
+    let out: Vec<f32> = Vec.filled(SFX_MAX_FRAMES * 2, 0.0)
+    assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) > 0
+    assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) == 0
+    set_flags(mut s, 0)
+    assert set_state_json(mut s, sample_showdown_json())
+    assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) == 0
+}

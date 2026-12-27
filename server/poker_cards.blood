@@ -1,0 +1,167 @@
+/// Card representation and CSPRNG helpers for Bloody Poker.
+namespace server
+
+pub const CARD_NONE: u8 = 255
+priv const ROOM_ALPHABET: [u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+priv const HEX_LOWER: [u8; 16] = b"0123456789abcdef"
+
+/// Rank 0..12 corresponds to 2..A.
+pub fn card_rank(card: u8) -> u8 {
+    card % 13
+}
+
+/// Suit 0=s, 1=h, 2=d, 3=c.
+pub fn card_suit(card: u8) -> u8 {
+    card / 13
+}
+
+pub fn rank_char(rank: u8) -> u8 {
+    match rank {
+        0 => '2'
+        1 => '3'
+        2 => '4'
+        3 => '5'
+        4 => '6'
+        5 => '7'
+        6 => '8'
+        7 => '9'
+        8 => 'T'
+        9 => 'J'
+        10 => 'Q'
+        11 => 'K'
+        12 => 'A'
+        _ => '?'
+    }
+}
+
+pub fn suit_char(suit: u8) -> u8 {
+    match suit {
+        0 => 's'
+        1 => 'h'
+        2 => 'd'
+        3 => 'c'
+        _ => '?'
+    }
+}
+
+pub fn rank_name(rank: u8) -> str {
+    match rank {
+        0 => "Two"
+        1 => "Three"
+        2 => "Four"
+        3 => "Five"
+        4 => "Six"
+        5 => "Seven"
+        6 => "Eight"
+        7 => "Nine"
+        8 => "Ten"
+        9 => "Jack"
+        10 => "Queen"
+        11 => "King"
+        12 => "Ace"
+        _ => "Unknown"
+    }
+}
+
+pub fn suit_name(suit: u8) -> str {
+    match suit {
+        0 => "Spades"
+        1 => "Hearts"
+        2 => "Diamonds"
+        3 => "Clubs"
+        _ => "Unknown"
+    }
+}
+
+pub fn card_code(card: u8) -> str {
+    if card >= 52 { return "??" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte(rank_char(card_rank(card)))
+    out.push_byte(suit_char(card_suit(card)))
+    out.into_str_lossy()
+}
+
+pub fn card_label(card: u8) -> str {
+    if card >= 52 { return "Unknown Card" }
+    "${rank_name(card_rank(card))} of ${suit_name(card_suit(card))}"
+}
+
+@overflow(wrap)
+priv fn bytes_to_u64_le(raw: [u8]) -> u64 {
+    let acc: u64 = 0x9E37_79B9_7F4A_7C15u64
+    for i in 0..raw.len() {
+        if i >= 8 { break }
+        acc = (acc ^ (raw[i].to_u64() << (i * 8))) * 0xBF58_476D_1CE4_E5B9u64
+    }
+    if acc == 0 { 0xD6E8_FEB8_6659_FD93u64 } else { acc }
+}
+
+pub fn poker_random_u64() -> u64 needs { std.sys.Random } {
+    let raw: Vec<u8> = std.sys.Random.bytes(8) catch {
+        std.os.Errno { .. } => return 0x9E37_79B9_7F4A_7C15u64,
+    }
+    bytes_to_u64_le(raw.view_of())
+}
+
+pub fn poker_fresh_deck() -> Vec<u8> {
+    let deck: Vec<u8> = []
+    for c in 0u8..52 {
+        deck.push(c)
+    }
+    deck
+}
+
+/// Cryptographically seeded Fisher-Yates shuffle.
+pub fn poker_shuffle_deck(mut deck: Vec<u8>) needs { std.sys.Random } {
+    let rng = std.rand.seeded(poker_random_u64())
+    if deck.len() < 2 { return }
+    let i = deck.len() - 1
+    while i > 0 {
+        let j = rng.below(i + 1)
+        let tmp = deck[i]
+        deck[i] = deck[j]
+        deck[j] = tmp
+        i -= 1
+    }
+}
+
+@overflow(wrap)
+priv fn mix_u64(a: u64, b: u64) -> u64 {
+    let x = a ^ (b * 0x9E37_79B9_7F4A_7C15u64)
+    let y = (x ^ (x >> 30)) * 0xBF58_476D_1CE4_E5B9u64
+    let z = (y ^ (y >> 27)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31)
+}
+
+pub fn poker_room_code() -> str needs { std.sys.Random } {
+    let rng = std.rand.seeded(mix_u64(poker_random_u64(), std.sync.next_unique_id()))
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..6 {
+        let idx = rng.below(32)
+        out.push_byte(ROOM_ALPHABET[idx])
+    }
+    out.into_str_lossy()
+}
+
+pub fn poker_seat_token() -> str needs { std.sys.Random } {
+    let raw: Vec<u8> = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => {
+            let rng = std.rand.seeded(poker_random_u64())
+            let fallback: Vec<u8> = []
+            for _ in 0..16 {
+                fallback.push((rng.next() & 0xFF).to_u8())
+            }
+            fallback
+        }
+    }
+    let uniq = mix_u64(std.sync.next_unique_id(), poker_random_u64())
+    for i in 0..8u64 {
+        raw[i] = raw[i] ^ ((uniq >> (i * 8)) & 0xFF).to_u8()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in raw {
+        out.push_byte(HEX_LOWER[(b >> 4).to_u64()])
+        out.push_byte(HEX_LOWER[(b & 0x0F).to_u64()])
+    }
+    out.into_str_lossy()
+}

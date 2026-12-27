@@ -1,0 +1,135 @@
+/// TypeSafe System One (`/v1/systemone` Jev) client for Bloody Poker CPUs and Bandar.
+namespace server
+
+pub struct JevConfig {
+    pub url: str
+    pub api_key: str
+    pub model: str
+}
+
+pub struct JevChoice {
+    pub key: str
+    pub desc: str
+}
+
+pub struct JevRequest {
+    pub role: str
+    pub actor: str
+    pub question_key: str
+    pub instructions: str
+    pub state_json: str
+    pub choices: Vec<JevChoice>
+}
+
+pub struct JevDecision {
+    pub choice: str
+    pub confidence: f64
+    pub model: str
+}
+
+@derive(Show)
+pub struct JevError {
+    pub detail: str
+}
+
+pub service SystemOne {
+    fn decide(req: JevRequest) -> JevDecision fails { JevError }
+}
+
+priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    let val: str = std.os.env(name) catch {
+        NotFound { .. } => return fallback.clone(),
+    }
+    let trimmed: str = val.trim()
+    if trimmed.len() == 0 { fallback.clone() } else { trimmed.clone() }
+}
+
+pub fn jev_config_from_env() -> JevConfig needs { std.sys.Env } {
+    JevConfig {
+        url: env_or("SYSTEMONE_URL", "http://literouter:20128/v1/systemone"),
+        api_key: env_or("SYSTEMONE_API_KEY", ""),
+        model: env_or("SYSTEMONE_MODEL", "jev-latest"),
+    }
+}
+
+pub fn jev_build_body(model: str, req: JevRequest) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"model\":")
+    std.json.push_str(mut out, model)
+    out.push_str(",\"state\":")
+    out.push_str(req.state_json)
+    out.push_str(",\"questions\":{")
+    std.json.push_str(mut out, req.question_key)
+    out.push_str(":{\"type\":\"choice\",\"instructions\":")
+    std.json.push_str(mut out, req.instructions)
+    out.push_str(",\"criteria\":{")
+    for i in 0..req.choices.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, req.choices[i].key)
+        out.push_byte(':')
+        std.json.push_str(mut out, req.choices[i].desc)
+    }
+    out.push_str("}}}}")
+    out.into_str_lossy()
+}
+
+pub fn jev_parse_response(body: [u8], question_key: str, allowed: Vec<JevChoice>, fallback_model: str) -> JevDecision fails { JevError } {
+    let doc: std.json.Doc = std.json.Doc.parse_bytes(body) catch {
+        std.json.Bad { .. } => fail JevError { detail: "Invalid JSON from /v1/systemone" },
+    }
+    let root = doc.root()
+    let .Some(answers) = root.get("answers") else {
+        fail JevError { detail: "Missing answers object in /v1/systemone response" }
+    }
+    let .Some(ans) = answers.get(question_key) else {
+        fail JevError { detail: "Missing answer for question '${question_key}'" }
+    }
+    let .Some(choice_node) = ans.get("choice") else {
+        fail JevError { detail: "Missing choice field in /v1/systemone answer" }
+    }
+    let .Some(choice) = choice_node.as_str() else {
+        fail JevError { detail: "Non-string choice in /v1/systemone answer" }
+    }
+    let valid = for opt in allowed {
+        if opt.key == choice { break true }
+    } else { false }
+    if !valid {
+        fail JevError { detail: "Jev returned disallowed choice '${choice}'" }
+    }
+    let conf: f64 = match ans.get("confidence") {
+        .Some(c) => match c.as_f64() {
+            .Some(v) => if std.f64.is_finite(v) { std.f64.clamp(v, 0.0, 1.0) } else { 0.0 },
+            .None => 0.0,
+        },
+        .None => 0.0,
+    }
+    let model: str = match root.get("model") {
+        .Some(m) => match m.as_str() {
+            .Some(s) => if s.len() > 0 { s } else { fallback_model.clone() },
+            .None => fallback_model.clone(),
+        },
+        .None => fallback_model.clone(),
+    }
+    JevDecision { choice, confidence: conf, model }
+}
+
+pub layer SystemOne.Http(cfg: JevConfig): SystemOne needs { http.Client } {
+    fn decide(req: JevRequest) -> JevDecision fails { JevError } {
+        let body = jev_build_body(cfg.model, req)
+        let creq = http.ClientRequest.post(cfg.url)
+            .with_json_body(body)
+            .with_timeout(http.ClientTimeout { connect_ms: 4_000, headers_ms: 12_000, total_ms: 15_000, idle_ms: 12_000 })
+        if cfg.api_key.len() > 0 {
+            creq = creq.with_bearer(cfg.api_key) catch {
+                _ => fail JevError { detail: "Invalid SYSTEMONE_API_KEY header value" },
+            }
+        }
+        let resp = http.Client.execute(creq) catch {
+            err => fail JevError { detail: "System One request failed: ${err.describe()}" },
+        }
+        if resp.status < 200 || resp.status >= 300 {
+            fail JevError { detail: "System One returned HTTP ${resp.status}" }
+        }
+        jev_parse_response(resp.bytes(), req.question_key, req.choices, cfg.model)?
+    }
+}

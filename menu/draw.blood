@@ -2,7 +2,9 @@ namespace menu
 
 /// Which altar bleeds: the focused one at home, the chosen console everywhere else.
 pub fn chosen(s: State) -> u32 {
-    if s.at == HOME { s.focus.to_u32() + 1 } else { s.console }
+    if s.at == BOARD { 6 }
+    else if s.at == HOME { if s.focus < 5 { s.focus.to_u32() + 1 } else { s.console } }
+    else { s.console }
 }
 
 priv fn cell_of(s: State) -> i32 { std.num.max((s.scale * 1.5).to_i32(), 2) }
@@ -12,7 +14,7 @@ priv fn draw_station(mut s: State, st: Station) {
     let open = if s.at == LOADING { lid_of(s.step) } else { 0 }
     let scale = s.scale
     if st.u <= 0.0 { return }
-    let picker_art = s.at == HOME || setup_screen(s.at)
+    let picker_art = s.at == HOME || s.at == BOARD || setup_screen(s.at)
     // Keep dots solid at phone scale so the thin console details survive downsampling.
     let dot = if picker_art { std.num.clamp(st.u.to_i32(), 1, 2) } else { cell_of(s) }
     let pen = Pen { cell: dot, gain: if lit { 256 } else { 196 } }
@@ -44,8 +46,10 @@ priv fn engrave_altar(mut c: Canvas, pen: Pen, st: Station, scale: f32, lit: boo
         draw_nes(mut c, pen, st, scale, lit)
     } else if st.kind == 4 {
         draw_snes(mut c, pen, st, scale, lit)
-    } else {
+    } else if st.kind == 5 {
         draw_gbc(mut c, pen, st, scale, lit)
+    } else {
+        draw_poker(mut c, pen, st, scale, lit)
     }
 }
 
@@ -56,7 +60,8 @@ priv fn formats(kind: u32) -> str {
         2 => ".gba .agb"
         3 => ".nes"
         4 => ".sfc .smc"
-        _ => ".gbc .gb"
+        5 => ".gbc .gb"
+        _ => "Texas Hold'em"
     }
 }
 
@@ -66,16 +71,36 @@ priv fn caption(mut s: State, text: str, cx: f32, y: i32, px: f32) {
     draw_text(mut s.base, s.body, bytes, x, y, px, 0.0, Type { col: C_SILVER })
 }
 
+priv fn draw_tab(mut s: State, i: u64, active: bool) {
+    let it = s.items[i]
+    let k = s.scale
+    let compact = (s.css_h - std.f32.max(s.safe_b + 28.0, 64.0) - s.safe_t) < 390.0
+    let px = (if compact { 13.0 } else { std.f32.clamp(std.f32.max(s.css_w - s.safe_l - s.safe_r - 32.0, 60.0) * 0.036, 13.5, 17.5) }) * k
+    let space = px * 0.04
+    let label = label_now(s, it.action)
+    let bytes: [u8] = label
+    let wide = s.body.width(bytes.len(), px, space)
+    let x = it.tx.to_f32()
+    if active {
+        draw_text(mut s.base, s.body, bytes, x, it.ty, px, space, Type { col: C_WHITE, weight: 0.6 })
+        let y = it.ty.to_f32() + px * 0.42
+        s.base.line(x - px * 0.15, y, x + wide + px * 0.15, y, std.f32.max(k * 2.4, 2.0), C_RED, 256)
+    } else if i == s.focus && it.enabled {
+        let pad = (px * 0.3).to_i32()
+        strip(mut s.base, it.tx - pad, it.ty - (px * 1.0).to_i32(), wide.to_i32() + pad * 2, (px * 1.32).to_i32(), std.num.max(k.to_i32(), 1))
+        draw_text(mut s.base, s.body, bytes, x, it.ty, px, space, Type { col: C_BG, weight: 0.8 })
+    } else {
+        draw_text(mut s.base, s.body, bytes, x, it.ty, px, space, Type { col: C_GREY })
+        let y = it.ty.to_f32() + px * 0.38
+        s.base.line(x, y, x + wide, y, std.f32.max(k, 1.0), C_LINE, 200)
+    }
+}
+
 priv fn picker(mut s: State) {
     let p = s.plan
     let k = s.scale
     title(mut s, "Bloodline")
-    if p.sub_y > 0 {
-        let px = std.f32.clamp(p.title_px * 0.42, 16.0, 22.0) * k
-        let mid = p.home_mid.to_f32()
-        caption(mut s, "Choose a console", mid, p.sub_y, px)
-    }
-    for i in 0..p.n {
+    for i in 0..5u64 {
         draw_word(mut s, i)
         let it = s.items[i]
         let cx = it.x.to_f32() + it.w.to_f32() * 0.5
@@ -83,6 +108,24 @@ priv fn picker(mut s: State) {
         let text = if i == 0 && it.w.to_f32() < k * 120.0 { ".cue .bin" } else { formats(i.to_u32() + 1) }
         caption(mut s, text, cx, y, p.text_px * k)
     }
+    draw_tab(mut s, 5, true)
+    draw_tab(mut s, 6, false)
+}
+
+priv fn board_picker(mut s: State) {
+    let p = s.plan
+    let k = s.scale
+    title(mut s, "Bloodline")
+    draw_word(mut s, 0)
+    let it = s.items[0]
+    let cx = it.x.to_f32() + it.w.to_f32() * 0.5
+    let y = it.ty + ((p.item_px * 0.5 + p.text_px) * k).to_i32()
+    caption(mut s, "Texas Hold'em - Online & Jev CPU", cx, y, p.text_px * k)
+    if (y + (p.text_px * 1.4 * k).to_i32()) < (s.base.h - (64.0 * k).to_i32()) {
+        caption(mut s, "On demand - Cold download", cx, y + (p.text_px * 1.35 * k).to_i32(), p.text_px * 0.85 * k)
+    }
+    draw_tab(mut s, 1, false)
+    draw_tab(mut s, 2, true)
 }
 
 /// A screen's title on a sign hanging from the top of the picture.
@@ -201,6 +244,8 @@ pub fn compose(mut s: State) {
     draw_station(mut s, p.e)
     if s.at == HOME {
         picker(mut s)
+    } else if s.at == BOARD {
+        board_picker(mut s)
     } else if s.at == MESSAGE {
         message_text(mut s)
         draw_word(mut s, 0)
@@ -300,6 +345,10 @@ priv fn loading_moving(mut s: State) {
                 }
                 touched(mut s, area)
             }
+        } else if st.kind == 6 {
+            let y = -120.0 - ease * 34.0
+            draw_poker_drop(mut s.screen, pen, st, y)
+            touched(mut s, area)
         } else {
             // The cartridge sinks until only its end shows above the slot.
             let y = -79.0 - ease * 60.0
@@ -342,6 +391,7 @@ priv fn flow_of(s: State, kind: u32) -> f32 {
         3 => s.flow3
         4 => s.flow4
         5 => s.flow5
+        6 => s.flow6
         _ => s.flow1
     }
 }
@@ -454,18 +504,21 @@ pub fn tick(mut s: State, ms: f32) {
     let t3: f32 = if c == 3 { 1.0 } else { 0.0 }
     let t4: f32 = if c == 4 { 1.0 } else { 0.0 }
     let t5: f32 = if c == 5 { 1.0 } else { 0.0 }
+    let t6: f32 = if c == 6 { 1.0 } else { 0.0 }
     if calm {
         s.flow1 = t1
         s.flow2 = t2
         s.flow3 = t3
         s.flow4 = t4
         s.flow5 = t5
+        s.flow6 = t6
     } else {
         s.flow1 = toward(s.flow1, t1, dt / 1100.0, dt / 600.0)
         s.flow2 = toward(s.flow2, t2, dt / 1100.0, dt / 600.0)
         s.flow3 = toward(s.flow3, t3, dt / 1100.0, dt / 600.0)
         s.flow4 = toward(s.flow4, t4, dt / 1100.0, dt / 600.0)
         s.flow5 = toward(s.flow5, t5, dt / 1100.0, dt / 600.0)
+        s.flow6 = toward(s.flow6, t6, dt / 1100.0, dt / 600.0)
     }
     if s.at == LOADING {
         let step = if calm { 5 } else { step_at(s.since) }

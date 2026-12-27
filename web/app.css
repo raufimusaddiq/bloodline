@@ -195,3 +195,11 @@ html:not(.touch) #stage{margin:0 56px}
 }
 @media (orientation:portrait) and (max-width:360px){.dpad{width:144px;height:144px;grid-template:repeat(3,48px)/repeat(3,48px)}.sq{width:58px}}
 @media (orientation:portrait) and (max-width:340px){#bar{gap:6px}#bar .btn{font-size:13px;letter-spacing:0;white-space:nowrap}html.touch #pads{zoom:.9}html.sticks .sys .pill{font-size:12px;letter-spacing:0}}
+
+.sections{display:flex;justify-content:center;gap:12px;margin:0 0 18px}
+.sec-tab{min-height:44px;padding:0 18px;background:transparent;border:0;border-bottom:2px solid #4a4a4a;color:#8c8c8c;font:inherit;font-size:15px;letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+.sec-tab.on{color:#f2f2f2;border-bottom-color:#d7213a}
+.sec-tab:focus-visible{outline:2px solid #d7213a;outline-offset:2px}
+#board-choices:not([hidden]){display:flex;justify-content:center}
+.board-choice{max-width:420px;width:100%}
+#poker{position:fixed;inset:0;z-index:10;background:#0d0d0d}

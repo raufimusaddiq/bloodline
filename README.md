@@ -5,11 +5,35 @@
 <h1 align="center"><img src=".github/pad.svg" alt="" width="114"><br>Bloodline</h1>
 
 <p align="center">
-  <b>Old consoles, resurrected in your browser.</b><br>
-  The PSX, Game Boy Advance, NES, Super Nintendo and Game Boy Color have risen. More will follow. All written in <a href="https://blood-lang.org">Blood</a>.
+  <b>Old consoles and blood-soaked board games in your browser.</b><br>
+  Emulators (PSX, GBA, NES, SNES, GBC) stay local on your device. Board games load on demand — starting with <b>Bloody Poker</b>. All written in <a href="https://blood-lang.org">Blood</a>.
 </p>
 
 <p align="center"><a href="https://games.musaddiqr.com"><b>Enter the crypt → games.musaddiqr.com</b></a></p>
+
+---
+
+Bloodline is split into two sections: **Emulators** (loaded at once; your ROM files never leave your device) and **Board games** (**cold download** — `poker.css`, `poker.js`, and `poker.wasm` are fetched only when you enter Bloody Poker).
+
+## <img src=".github/pad.svg" alt="" height="16"> Board games: Bloody Poker
+
+No-Limit Texas Hold'em in Bloodline's gothic crimson theme, playable **Vs Jev CPUs** or in **Online rooms** (create/join by room code or `?poker=CODE` invite link, with optional Jev CPU fill).
+
+- **Server-authoritative Blood engine** (`server/`): handles deck shuffles (`std.sys.Random`), side pots, split pots, heads-up/multi-way blinds, and exact 7-card hand evaluation.
+- **TypeSafe System One (`/v1/systemone` Jev)** drives every CPU decision **and** the blind **Bandar (dealer)** card draws (Flop, Turn, and River).
+- **Strict hidden-card isolation:**
+  - Every CPU Jev request contains **only its own 2 hole cards** plus public board/pot/stack state.
+  - Every Bandar Jev request contains **zero hole cards** (only public board/pot/street tension and blind unseen candidate slices from the CSPRNG-shuffled deck).
+  - Clients receive `"hole": null` for all other seats until showdown (folded seats remain hidden).
+  - If `/v1/systemone` is unavailable, the server returns HTTP `503` without mutating the hand and the UI shows an alert with **Retry Jev**.
+
+Configure via environment variables (optional defaults shown from `compose.yml`):
+
+```sh
+SYSTEMONE_URL=http://literouter:20128/v1/systemone
+SYSTEMONE_API_KEY=...
+SYSTEMONE_MODEL=jev-latest
+```
 
 ---
 
@@ -61,19 +85,20 @@ An `.m3u` is picked together with the discs it lists. A game on several discs st
 | [`nes/`](nes) | The NES: 6502 processor, 2C02 PPU, 2A03 APU, and common mappers (0, 1, 2, 3, 4, 7, 9, 10, 11, 66, 71) |
 | [`snes/`](snes) | The SNES: 65C816 processor, S-PPU1/2 (Modes 0–7), SPC700 with IPL boot ROM, S-DSP, DMA/HDMA |
 | [`gbc/`](gbc) | The Game Boy Color: Sharp SM83 processor, DMG/CGB scanline PPU (double-speed, HDMA, dual VRAM), 4-channel stereo APU, ROM/MBC1/MBC2/MBC3+RTC/MBC5 |
+| [`poker/`](poker) | Bloody Poker canvas renderer, procedural gothic cards, blood-drip showdown FX, and 48 kHz SFX (cold-downloaded `poker.wasm`, 0 imports) |
 | [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
-| [`menu/`](menu) | Draws the altars, the signs, the blood and the share pictures |
-| [`server/`](server) | The small web server |
-| [`web/`](web) | The thin skin of HTML, CSS and JavaScript. [`INTERFACE.md`](web/INTERFACE.md) is the pact every console follows, the next ones too |
+| [`menu/`](menu) | Draws the two sections (Emulators & Board games), altars, signs, blood and share pictures |
+| [`server/`](server) | The web server, authoritative Bloody Poker room engine, and `/v1/systemone` Jev client |
+| [`web/`](web) | The thin skin of HTML, CSS and JavaScript (`poker.js`/`poker.css` are cold-downloaded only on demand). [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
 
-The emulators, unpacker and menu are built to WebAssembly. The server is a native program.
+The emulators, Bloody Poker renderer, unpacker and menu are built to WebAssembly. The server is a native program.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Blood test
 
 Draw a sample from every package:
 
 ```sh
-for p in psx gba nes snes gbc unpack menu server; do (cd $p && blood test && blood check) || break; done
+for p in psx gba nes snes gbc poker unpack menu server; do (cd $p && blood test && blood check) || break; done
 ```
 
 `blood test` runs the tests. `blood check` verifies types and ownership.
