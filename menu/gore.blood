@@ -48,7 +48,8 @@ pub fn top_pool(mut c: Canvas, st: Station, cell: i32) {
 /// The area the running streams can touch.
 pub fn stream_box(st: Station) -> Box {
     let u = st.u
-    Box { x: st.cx - (u * 50.0).to_i32(), y: st.base - (u * 49.0).to_i32(), w: (u * 100.0).to_i32() + 2, h: (u * 58.0).to_i32() + 2 }
+    // Include the antialiased lip even when the scale rounds down.
+    Box { x: st.cx - (u * 50.0).to_i32(), y: st.base - (u * 49.0).to_i32() - 2, w: (u * 100.0).to_i32() + 2, h: (u * 58.0).to_i32() + 4 }
 }
 
 priv fn stream(mut c: Canvas, x: f32, top: f32, len: f32, wide: f32, floor: f32, run: f32) {

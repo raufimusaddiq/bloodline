@@ -225,10 +225,10 @@ pub fn compose(mut s: State) {
     }
 }
 
-/// Composes again and, unless a sheet of blood is still coming down, puts it all on screen.
+/// Composes again and, unless the blood is still flowing over it, puts it all on screen.
 pub fn refresh(mut s: State) {
     compose(mut s)
-    if !s.melting() { present(mut s) }
+    if !s.pour.active() { present(mut s) }
 }
 
 /// Redraws the hall, then everything on it.
@@ -328,7 +328,7 @@ priv fn move_lid(mut s: State) {
     draw_console(mut s.base, pen, st, scale, true)
     let open = lid_of(s.step)
     if open > 0 { draw_lid_open(mut s.base, pen, st, scale, open) } else { draw_lid_closed(mut s.base, pen, st, scale) }
-    if !s.melting() { s.screen.copy_rect(s.base, Box { x, y: top, w, h: st.base - (u * 40.0).to_i32() - top }) }
+    if !s.pour.active() { s.screen.copy_rect(s.base, Box { x, y: top, w, h: st.base - (u * 40.0).to_i32() - top }) }
 }
 
 priv fn flow_of(s: State, kind: u32) -> f32 {
@@ -369,63 +369,6 @@ priv fn moving(mut s: State) {
     if s.at == LOADING { loading_moving(mut s) }
 }
 
-/// A smooth value in 0..1 along a row of knots `span` pixels apart.
-priv fn wave(x: i32, span: i32, salt: i32) -> f32 {
-    let n = x / span
-    let f = (x - n * span).to_f32() / span.to_f32()
-    let a = (jitter(n, salt) % 1000).to_f32() / 999.0
-    let b = (jitter(n + 1, salt) % 1000).to_f32() / 999.0
-    a + (b - a) * f * f * (3.0 - 2.0 * f)
-}
-
-/// How far a round headed drip hangs below the front at `x`, one drip to each `span`.
-priv fn tongue(x: i32, span: i32) -> f32 {
-    let n = x / span
-    let r = span.to_f32() * (0.16 + (jitter(n, 41) % 100).to_f32() / 600.0)
-    let dx = (x - n * span).to_f32() - span.to_f32() * 0.5
-    if std.f32.abs(dx) >= r { return 0.0 }
-    let long = (jitter(n, 57) % 100).to_f32() / 100.0
-    long * long * span.to_f32() * 3.0 + std.f32.sqrt(r * r - dx * dx)
-}
-
-/// A sheet of blood runs down: the new screen above it, the old one still below.
-priv fn melt(mut s: State) {
-    let t = s.melt / MELT_MS
-    let w = s.screen.w
-    let h = s.screen.h
-    let k = std.num.max((s.scale + 0.5).to_i32(), 1)
-    let sheet = std.num.clamp(h / 11, 4, 180)
-    let reach = (h + sheet + k * 90).to_f32()
-    let lip = k * 3
-    let x: i32 = 0
-    while x < w {
-        let part = std.f32.clamp((t - wave(x, k * 150, 77) * 0.07 - wave(x, k * 60, 9) * 0.02) / 0.9, 0.0, 1.0)
-        if part > 0.0 {
-            let grow = std.f32.min(part * 3.0, 1.0)
-            let edge = (part * part * (3.0 - 2.0 * part) * reach + tongue(x, k * 34) * grow).to_i32()
-            // Everything above the last front is already the new screen.
-            let col = (x / k).to_u64()
-            let done = s.fronts[col]
-            let shown = std.num.clamp(edge - sheet, 0, h)
-            s.screen.copy_rect(s.base, Box { x, y: done, w: k, h: shown - done })
-            s.fronts[col] = shown
-            let top = edge - sheet
-            // Thinned to dots where it has almost run off, then dark, then the glossy front.
-            let thin = sheet / 3
-            let y = std.num.max(top, 0)
-            while y < top + thin && y < h {
-                if ((x / k + y / k) & 1) == 0 { s.screen.rect(x, y, k, 1, C_RED_DK) }
-                else { s.screen.copy_rect(s.base, Box { x, y, w: k, h: 1 }) }
-                y += 1
-            }
-            s.screen.rect(x, top + thin, k, sheet - thin, C_RED_DK)
-            s.screen.rect(x, edge - sheet / 4, k, sheet / 4, C_RED)
-            s.screen.rect(x, edge - lip * 3, k, lip, mix(C_RED, 0xFFFFFFFF, 46))
-        }
-        x += k
-    }
-}
-
 priv fn toward(v: f32, target: f32, up: f32, down: f32) -> f32 {
     if v < target { std.f32.min(v + up, target) } else { std.f32.max(v - down, target) }
 }
@@ -436,8 +379,6 @@ pub fn tick(mut s: State, ms: f32) {
     s.time += dt
     if s.time > 3600000.0 { s.time -= 3600000.0 }
     s.since = std.f32.min(s.since + dt, 100000.0)
-    let was = s.melting()
-    s.melt = std.f32.min(s.melt + dt, 100000.0)
     let c = chosen(s)
     let t1: f32 = if c == 1 { 1.0 } else { 0.0 }
     let t2: f32 = if c == 2 { 1.0 } else { 0.0 }
@@ -464,13 +405,10 @@ pub fn tick(mut s: State, ms: f32) {
             if calm && before == 0 { s.play(S_DROP) }
         }
     }
-    if s.melting() {
-        melt(mut s)
+    if s.pour.active() {
+        s.pour.draw(mut s.screen, s.base, s.bg, dt)
+        if !s.pour.active() { present(mut s) }
         return
-    }
-    if was {
-        s.screen.copy_from(s.base)
-        s.dirty_n = 0
     }
     for i in 0..s.dirty_n { s.screen.copy_rect(s.base, s.dirty[i]) }
     s.dirty_n = 0

@@ -291,10 +291,7 @@ test "blood stays on the altar and its pool" {
     }
 }
 
-test "dirty areas leave the same picture as a fresh copy" {
-    let s = State.new()
-    resize(mut s, 390.0, 844.0, 2.0)
-    for _ in 0..200 { tick(mut s, 50.0) }
+priv fn check_picture(mut s: State) {
     let n = (s.screen.w * s.screen.h).to_u64()
     let kept: Vec<u32> = []
     for i in 0..n { kept.push(s.screen.px[i]) }
@@ -302,6 +299,25 @@ test "dirty areas leave the same picture as a fresh copy" {
     let differ: u64 = 0
     for i in 0..n { if s.screen.px[i] != kept[i] { differ += 1 } }
     assert differ == 0
+}
+
+test "dirty areas leave the same picture as a fresh copy" {
+    let s = State.new()
+    resize(mut s, 390.0, 844.0, 2.0)
+    for _ in 0..200 { tick(mut s, 50.0) }
+    check_picture(mut s)
+    // Let a full pour run off the screen. Its last frame must leave no residue.
+    show(mut s, GBA)
+    tick(mut s, 80.0)
+    assert s.pour.active()
+    for _ in 0..9 { tick(mut s, 50.0) }
+    assert !s.pour.active()
+    check_picture(mut s)
+    // A small altar's top lip still has to be restored on every refresh.
+    resize(mut s, 320.0, 568.0, 1.0)
+    show(mut s, PS1)
+    for _ in 0..72 { tick(mut s, 1000.0 / 120.0) }
+    check_picture(mut s)
 }
 
 test "reduced motion holds the hall still" {
@@ -313,6 +329,15 @@ test "reduced motion holds the hall still" {
     let first: Vec<u32> = []
     for i in 0..n { first.push(s.screen.px[i]) }
     for _ in 0..60 { tick(mut s, 50.0) }
+    for i in 0..n { assert s.screen.px[i] == first[i] }
+    show(mut s, PS1)
+    assert !s.pour.active()
+    set_flags(mut s, F_SOUND)
+    show(mut s, HOME)
+    tick(mut s, 80.0)
+    assert s.pour.active()
+    set_flags(mut s, F_SOUND | F_REDUCED)
+    assert !s.pour.active()
     for i in 0..n { assert s.screen.px[i] == first[i] }
 }
 

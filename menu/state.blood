@@ -16,8 +16,7 @@ pub struct State {
     pub dirty: Vec<Box>
     pub dirty_n: u64 = 0
     pub sounds: Sounds
-    /// How far down each column of the running sheet has already uncovered the new screen.
-    pub fronts: Vec<i32>
+    pub pour: Pour
     pub plan: Plan = Plan {}
 
     pub css_w: f32 = 390.0
@@ -43,7 +42,6 @@ pub struct State {
 
     pub time: f32 = 0.0
     pub since: f32 = 10000.0
-    pub melt: f32 = 10000.0
     pub flow1: f32 = 1.0
     pub flow2: f32 = 0.0
     pub flow3: f32 = 0.0
@@ -62,16 +60,12 @@ pub fn State.new() -> State {
         items: Vec.filled(MAX_ITEMS, Item {})
         dirty: Vec.filled(MAX_DIRTY, Box {})
         sounds: Sounds.new()
-        fronts: Vec.filled(4096, 0)
+        pour: Pour.new()
     }
     s
 }
 
 pub fn State.reduced(s: State) -> bool { (s.flags & F_REDUCED) != 0 }
-
-pub fn State.melting(s: State) -> bool { s.melt < MELT_MS }
-
-pub const MELT_MS: f32 = 420.0
 
 priv fn sane(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
     if v >= lo && v <= hi { v } else if v > hi { hi } else if v < lo { lo } else { fallback }
@@ -94,7 +88,7 @@ pub fn resize(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
     s.base.h = h
     s.bg.w = w
     s.bg.h = h
-    s.melt = 10000.0
+    s.pour.stop()
     relayout(mut s)
 }
 
@@ -103,7 +97,7 @@ pub fn safe_area(mut s: State, t: f32, r: f32, b: f32, l: f32) {
     s.safe_r = sane(r, 0.0, 400.0, 0.0)
     s.safe_b = sane(b, 0.0, 400.0, 0.0)
     s.safe_l = sane(l, 0.0, 400.0, 0.0)
-    s.melt = 10000.0
+    s.pour.stop()
     relayout(mut s)
 }
 
@@ -134,9 +128,11 @@ pub fn show(mut s: State, screen: u32) {
     s.at = screen
     s.since = 0.0
     s.step = 0
-    // The frame on screen stays as it is and the new one is let down over it.
-    s.melt = if s.reduced() { 10000.0 } else { 0.0 }
-    for i in 0..4096u64 { s.fronts[i] = 0 }
+    if s.reduced() || s.pour.active() {
+        s.pour.stop()
+    } else {
+        s.pour.start(s.screen.w, s.screen.h, from.to_i32() * 13 + screen.to_i32())
+    }
     s.dirty_n = 0
     let console = s.console
     s.focus = 0
@@ -162,9 +158,7 @@ pub fn show(mut s: State, screen: u32) {
 pub fn set_flags(mut s: State, bits: u32) {
     if bits == s.flags { return }
     s.flags = bits
-    if s.reduced() {
-        s.melt = 10000.0
-        }
+    if s.reduced() { s.pour.stop() }
     let focus = s.focus
     plan_layout(mut s)
     s.focus = std.num.min(focus, std.num.max(s.plan.n, 1) - 1)
@@ -201,6 +195,7 @@ pub fn skip_disabled(mut s: State) {
 pub fn set_focus(mut s: State, i: u64, loud: bool) {
     if i >= s.plan.n || i == s.focus || !s.items[i].enabled { return }
     s.focus = i
+    s.pour.stop()
     refresh(mut s)
     if loud { s.play(S_MOVE) }
 }
