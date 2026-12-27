@@ -1,0 +1,30 @@
+namespace snes
+
+test "hardware multiply, divide, and divide-by-zero" {
+    let m = Machine.new()
+    bus_write(mut m, 0x00, 0x4202, 25)
+    bus_write(mut m, 0x00, 0x4203, 12)
+    assert bus_read(mut m, 0x00, 0x4216) == (300u16 & 0xFF).to_u8()
+    assert bus_read(mut m, 0x00, 0x4217) == (300u16 >> 8).to_u8()
+
+    bus_write(mut m, 0x00, 0x4204, 100)
+    bus_write(mut m, 0x00, 0x4205, 0)
+    bus_write(mut m, 0x00, 0x4206, 7)
+    assert bus_read(mut m, 0x00, 0x4214) == 14
+    assert bus_read(mut m, 0x00, 0x4216) == 2
+
+    bus_write(mut m, 0x00, 0x4206, 0)
+    assert bus_read(mut m, 0x00, 0x4214) == 0xFF
+    assert bus_read(mut m, 0x00, 0x4215) == 0xFF
+    assert bus_read(mut m, 0x00, 0x4216) == 100
+}
+
+test "auto-joypad maps 12-bit masks for pads 0 and 1" {
+    let m = Machine.new()
+    m.nmitimen = 0x01
+    m.pad[0] = 0x0109 // B(0) + Start(3) + A(8) -> bits 15, 12, 7 = 0x9080
+    m.pad[1] = 0x0C02 // Y(1) + L(10) + R(11) -> bits 14, 5, 4 = 0x4030
+    sys_auto_joypad(mut m)
+    assert m.joy_latch[0] == 0x9080
+    assert m.joy_latch[1] == 0x4030
+}

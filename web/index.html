@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
 <title>Bloodline</title>
-<meta name="description" content="Play your own games for old consoles in the browser: PSX, GBA and more to come. The file stays on your device.">
+<meta name="description" content="Play your own games for old consoles in the browser: PSX, GBA, NES, SNES and more to come. The file stays on your device.">
 <meta name="theme-color" content="#0d0d0d">
 <meta name="color-scheme" content="dark">
 <meta property="og:type" content="website">
@@ -16,7 +16,7 @@
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A PSX and a GBA on two bleeding stone altars">
+<meta property="og:image:alt" content="PSX, GBA, NES and SNES on bleeding stone altars">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://games.musaddiqr.com/">
 <link rel="icon" type="image/png" sizes="96x96" href="/v/__V__/icon.png">
@@ -36,6 +36,8 @@
 <div class="choices">
 <button type="button" class="choice on" data-console="psx" aria-label="PSX"><b>PSX</b><span>.cue .bin .iso .img .exe .chd .pbp .zip .7z .ccd .mds .toc .ecm .m3u .sbi</span></button>
 <button type="button" class="choice" data-console="gba" aria-label="GBA"><b>GBA</b><span>.gba .agb .bin .zip .7z</span></button>
+<button type="button" class="choice" data-console="nes" aria-label="NES"><b>NES</b><span>.nes .zip .7z</span></button>
+<button type="button" class="choice" data-console="snes" aria-label="SNES"><b>SNES</b><span>.sfc .smc .swc .fig .zip .7z</span></button>
 </div>
 <noscript><p>This page needs JavaScript.</p></noscript>
 </main>
@@ -140,5 +142,7 @@
 <input type="file" id="biosfile" hidden>
 <template id="pads-psx"><div class="sh l"><button type="button" tabindex="-1" class="key sq" data-btn="l2" aria-label="L2">L2</button><button type="button" tabindex="-1" class="key sq" data-btn="l1" aria-label="L1">L1</button></div><div class="sh r"><button type="button" tabindex="-1" class="key sq" data-btn="r1" aria-label="R1">R1</button><button type="button" tabindex="-1" class="key sq" data-btn="r2" aria-label="R2">R2</button></div><div class="move"><div class="dpad" role="group" aria-label="Direction pad"><span data-btn="up" class="arm up">▲</span><span data-btn="left" class="arm left">◀</span><span class="hub"></span><span data-btn="right" class="arm right">▶</span><span data-btn="down" class="arm down">▼</span></div></div><div class="act face"><button type="button" tabindex="-1" class="key round triangle" data-btn="triangle" aria-label="Triangle"><svg viewBox="0 0 24 24"><path d="M12 4 21 19H3Z"/></svg></button><button type="button" tabindex="-1" class="key round square" data-btn="square" aria-label="Square"><svg viewBox="0 0 24 24"><path d="M5 5h14v14H5Z"/></svg></button><button type="button" tabindex="-1" class="key round circle" data-btn="circle" aria-label="Circle"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></button><button type="button" tabindex="-1" class="key round cross" data-btn="cross" aria-label="Cross"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div><div class="sys l"><span class="stick round" data-stick="l" role="img" aria-label="Left stick"><i class="round"></i></span><button type="button" tabindex="-1" class="key pill" data-btn="select" aria-label="Select">Select</button></div><div class="sys r"><button type="button" tabindex="-1" class="key pill" data-btn="start" aria-label="Start">Start</button><span class="stick round" data-stick="r" role="img" aria-label="Right stick"><i class="round"></i></span></div></template>
 <template id="pads-gba"><div class="sh l"><button type="button" tabindex="-1" class="key sq wide" data-btn="l" aria-label="L">L</button></div><div class="sh r"><button type="button" tabindex="-1" class="key sq wide" data-btn="r" aria-label="R">R</button></div><div class="move"><div class="dpad" role="group" aria-label="Direction pad"><span data-btn="up" class="arm up">▲</span><span data-btn="left" class="arm left">◀</span><span class="hub"></span><span data-btn="right" class="arm right">▶</span><span data-btn="down" class="arm down">▼</span></div></div><div class="act ab"><button type="button" tabindex="-1" class="key round b" data-btn="b" aria-label="B">B</button><button type="button" tabindex="-1" class="key round a" data-btn="a" aria-label="A">A</button></div><div class="sys l"><button type="button" tabindex="-1" class="key pill" data-btn="select" aria-label="Select">Select</button></div><div class="sys r"><button type="button" tabindex="-1" class="key pill" data-btn="start" aria-label="Start">Start</button></div></template>
+<template id="pads-nes"><div class="move"><div class="dpad" role="group" aria-label="Direction pad"><span data-btn="up" class="arm up">▲</span><span data-btn="left" class="arm left">◀</span><span class="hub"></span><span data-btn="right" class="arm right">▶</span><span data-btn="down" class="arm down">▼</span></div></div><div class="act ab"><button type="button" tabindex="-1" class="key round b" data-btn="b" aria-label="B">B</button><button type="button" tabindex="-1" class="key round a" data-btn="a" aria-label="A">A</button></div><div class="sys l"><button type="button" tabindex="-1" class="key pill" data-btn="select" aria-label="Select">Select</button></div><div class="sys r"><button type="button" tabindex="-1" class="key pill" data-btn="start" aria-label="Start">Start</button></div></template>
+<template id="pads-snes"><div class="sh l"><button type="button" tabindex="-1" class="key sq wide" data-btn="l" aria-label="L">L</button></div><div class="sh r"><button type="button" tabindex="-1" class="key sq wide" data-btn="r" aria-label="R">R</button></div><div class="move"><div class="dpad" role="group" aria-label="Direction pad"><span data-btn="up" class="arm up">▲</span><span data-btn="left" class="arm left">◀</span><span class="hub"></span><span data-btn="right" class="arm right">▶</span><span data-btn="down" class="arm down">▼</span></div></div><div class="act face"><button type="button" tabindex="-1" class="key round x" data-btn="x" aria-label="X">X</button><button type="button" tabindex="-1" class="key round y" data-btn="y" aria-label="Y">Y</button><button type="button" tabindex="-1" class="key round a" data-btn="a" aria-label="A">A</button><button type="button" tabindex="-1" class="key round b" data-btn="b" aria-label="B">B</button></div><div class="sys l"><button type="button" tabindex="-1" class="key pill" data-btn="select" aria-label="Select">Select</button></div><div class="sys r"><button type="button" tabindex="-1" class="key pill" data-btn="start" aria-label="Start">Start</button></div></template>
 </body>
 </html>

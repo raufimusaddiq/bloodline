@@ -1,0 +1,42 @@
+namespace snes
+
+test "general DMA copies WRAM to VRAM and CGRAM" {
+    let m = Machine.new()
+    m.wram[0x0000] = 0x34
+    m.wram[0x0001] = 0x12
+    m.wram[0x0002] = 0x78
+    m.wram[0x0003] = 0x56
+    ppu_write(mut m.ppu, 0x2115, 0x80)
+    ppu_write(mut m.ppu, 0x2116, 0x00)
+    ppu_write(mut m.ppu, 0x2117, 0x00)
+    bus_write(mut m, 0x00, 0x4300, 0x01) // mode 1 (2 regs: $2118/$2119)
+    bus_write(mut m, 0x00, 0x4301, 0x18) // VMDATAL
+    bus_write(mut m, 0x00, 0x4302, 0x00)
+    bus_write(mut m, 0x00, 0x4303, 0x00)
+    bus_write(mut m, 0x00, 0x4304, 0x7E)
+    bus_write(mut m, 0x00, 0x4305, 0x04)
+    bus_write(mut m, 0x00, 0x4306, 0x00)
+    bus_write(mut m, 0x00, 0x420B, 0x01)
+    assert m.ppu.vram[0] == 0x1234
+    assert m.ppu.vram[1] == 0x5678
+}
+
+test "HDMA updates PPU register per scanline" {
+    let m = Machine.new()
+    // Direct table at $7E:0100: 1 line = brightness 0x05, 1 line = 0x0A, end (0x00)
+    m.wram[0x0100] = 0x01; m.wram[0x0101] = 0x05
+    m.wram[0x0102] = 0x01; m.wram[0x0103] = 0x0A
+    m.wram[0x0104] = 0x00
+    bus_write(mut m, 0x00, 0x4300, 0x00) // mode 0, direct
+    bus_write(mut m, 0x00, 0x4301, 0x00) // INIDISP ($2100)
+    bus_write(mut m, 0x00, 0x4302, 0x00)
+    bus_write(mut m, 0x00, 0x4303, 0x01)
+    bus_write(mut m, 0x00, 0x4304, 0x7E)
+    bus_write(mut m, 0x00, 0x420C, 0x01)
+    hdma_init(mut m)
+    hdma_step(mut m)
+    assert m.ppu.inidisp == 0x05
+    hdma_step(mut m)
+    assert m.ppu.inidisp == 0x0A
+    assert !m.dma.hdma_active[0]
+}

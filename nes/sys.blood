@@ -1,0 +1,59 @@
+namespace nes
+
+// Frame loop and clock coupling: CPU, PPU (3 dots/CPU cycle), APU, DMC fetches, and interrupts.
+
+pub fn sys_reset(mut m: Machine) {
+    for x in mut m.ram { x = 0 }
+    let pal = m.cart.pal
+    ppu_reset(mut m.ppu)
+    m.ppu.pal = pal
+    apu_reset(mut m.apu)
+    m.apu.pal = pal
+    cart_reset(mut m.cart)
+    m.pad_shift[0] = 0
+    m.pad_shift[1] = 0
+    m.pad_strobe = false
+    m.cycles = 0
+    m.nmi_pending = false
+    m.dma_stall = 0
+    cpu_reset(mut m)
+}
+
+@overflow(wrap)
+pub fn sys_step(mut m: Machine) -> u32 {
+    let cyc: u32 = if m.dma_stall > 0 {
+        let s = std.num.min(m.dma_stall, 4u32)
+        m.dma_stall -= s
+        s
+    } else if ppu_take_nmi(mut m.ppu) {
+        cpu_nmi(mut m)
+    } else if bus_irq_pending(m) && (m.cpu.p & FLAG_I) == 0 {
+        cpu_irq(mut m)
+    } else {
+        cpu_step(mut m)
+    }
+    if m.dma_stall > 0 {
+        let s = m.dma_stall
+        m.dma_stall = 0
+        cyc += s
+    }
+    m.cycles += cyc.to_u64()
+    ppu_step(mut m.ppu, mut m.cart, cyc * 3)
+    apu_step(mut m.apu, cyc)
+    if m.apu.d_need_read && m.apu.d_bytes_rem > 0 {
+        let addr = m.apu.d_cur_addr
+        let sample = bus_read(mut m, addr)
+        apu_supply_dmc(mut m.apu, sample)
+        m.dma_stall += 4
+    }
+    cyc
+}
+
+pub fn sys_run_frame(mut m: Machine) {
+    m.ppu.frame_done = false
+    let cap: u64 = if m.cart.pal { 45000 } else { 40000 }
+    let used: u64 = 0
+    while !m.ppu.frame_done && used < cap {
+        used += sys_step(mut m).to_u64()
+    }
+}

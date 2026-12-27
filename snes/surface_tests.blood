@@ -1,0 +1,75 @@
+namespace snes
+
+priv fn make_snes_test_rom() -> Vec<u8> {
+    let rom = Vec.filled(32768, 0u8)
+    let title: [u8] = "BLOODLINE SNES TEST  "
+    for i in 0..21u64 { rom[0x7FC0 + i] = title[i] }
+    rom[0x7FD5] = 0x20 // LoROM
+    rom[0x7FD7] = 0x05 // 32 KB
+    rom[0x7FD8] = 0x03 // 8 KB SRAM
+    rom[0x7FD9] = 0x01 // NTSC
+    rom[0x7FDC] = 0xFF; rom[0x7FDD] = 0xFF
+    rom[0x7FDE] = 0x00; rom[0x7FDF] = 0x00
+    rom[0x7FFC] = 0x00; rom[0x7FFD] = 0x80 // Reset -> $8000
+
+    // Code at $8000:
+    // Set backdrop color CGRAM[0] = 0x001F (red), INIDISP = 0x0F (full bright),
+    // enable auto-joypad, write 0x5A to SRAM $70:0000, wait for SPC $AA/$BB, loop forever.
+    let prog: [u8; 39] = [
+        0x78,                         // SEI
+        0xA9, 0x00, 0x8D, 0x21, 0x21, // CGADD = 0
+        0xA9, 0x1F, 0x8D, 0x22, 0x21, // CGDATA low
+        0xA9, 0x00, 0x8D, 0x22, 0x21, // CGDATA high
+        0xA9, 0x0F, 0x8D, 0x00, 0x21, // INIDISP = 0x0F
+        0xA9, 0x01, 0x8D, 0x00, 0x42, // NMITIMEN = auto-joypad
+        0xA9, 0x5A, 0x8F, 0x00, 0x00, 0x70, // STA $700000
+        0xAD, 0x40, 0x21,             // LDA $2140 (sync SPC)
+        0xC9, 0xAA,                   // CMP #$AA
+        0xD0, 0xF9,                   // BNE wait
+    ]
+    let p2: [u8; 3] = [0x80, 0xFE, 0xEA] // BRA self
+    for i in 0..prog.len() { rom[i] = prog[i] }
+    for i in 0..p2.len() { rom[prog.len() + i] = p2[i] }
+    rom
+}
+
+test "a loaded SNES game runs, renders, produces audio, reads pads, saves, and resets" {
+    let c = Core.new()
+    let rom = make_snes_test_rom()
+    assert c.load(1, rom)
+    assert c.frame_rate() > 60.0 && c.frame_rate() < 60.2
+    c.buttons(0, 0x0101)
+    c.buttons(1, 0x0008)
+    assert c.run_frame() == 0
+    assert c.m.ppu.width == 256 && c.m.ppu.height == 224
+    assert c.m.ppu.inidisp == 0x0F
+    assert c.m.ppu.cgram[0] == 0x001F
+    assert c.m.ppu.frame[256 * 10] == 0xFF0000FF
+    assert c.m.joy_latch[0] == 0x8080
+    assert c.m.joy_latch[1] == 0x1000
+    assert c.save_size(0) == 8192
+    assert c.m.cart.changed > 0
+    let save = Vec.filled(8192, 0u8)
+    assert c.save_read(0, mut save.items.slice_mut(0, 8192)) == 8192
+    assert save[0] == 0x5A
+    let audio = Vec.filled(4000, 0.0f32)
+    let got = c.take_audio(mut audio.items.slice_mut(0, 4000))
+    assert got > 650 && got < 850
+    // Subsequent frames must run full 262 lines, not exit immediately at VBlank.
+    assert c.run_frame() == 0
+    let got2 = c.take_audio(mut audio.items.slice_mut(0, 4000))
+    assert got2 > 750 && got2 < 850
+    assert c.run_frame() == 0
+    let got3 = c.take_audio(mut audio.items.slice_mut(0, 4000))
+    assert got3 > 750 && got3 < 850
+    c.reset()
+    assert c.run_frame() == 0
+}
+
+test "bad SNES files are refused with plain errors" {
+    let c = Core.new()
+    assert !c.load(1, [1u8, 2, 3, 4])
+    assert c.error.len() > 0
+    assert c.run_frame() == 2
+    assert !c.load(5, [1u8, 2, 3])
+}

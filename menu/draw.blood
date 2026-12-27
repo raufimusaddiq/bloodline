@@ -2,7 +2,7 @@ namespace menu
 
 /// Which altar bleeds: the focused one at home, the chosen console everywhere else.
 pub fn chosen(s: State) -> u32 {
-    if s.at == HOME { if s.focus == 1 { 2 } else { 1 } } else { s.console }
+    if s.at == HOME { s.focus.to_u32() + 1 } else { s.console }
 }
 
 priv fn cell_of(s: State) -> i32 { std.num.max((s.scale * 1.5).to_i32(), 2) }
@@ -26,8 +26,12 @@ pub fn altar(mut c: Canvas, st: Station, scale: f32, lit: bool, open: i32) {
     if st.kind == 1 {
         draw_console(mut c, pen, st, scale, lit)
         if open > 0 { draw_lid_open(mut c, pen, st, scale, open) } else { draw_lid_closed(mut c, pen, st, scale) }
-    } else {
+    } else if st.kind == 2 {
         draw_handheld(mut c, pen, st, scale, lit)
+    } else if st.kind == 3 {
+        draw_nes(mut c, pen, st, scale, lit)
+    } else {
+        draw_snes(mut c, pen, st, scale, lit)
     }
 }
 
@@ -150,6 +154,8 @@ pub fn compose(mut s: State) {
     let p = s.plan
     draw_station(mut s, p.a)
     draw_station(mut s, p.b)
+    draw_station(mut s, p.c)
+    draw_station(mut s, p.d)
     if s.at == HOME {
         for i in 0..s.plan.n { draw_name(mut s, i) }
         title(mut s, "Bloodline")
@@ -163,7 +169,15 @@ pub fn compose(mut s: State) {
         name_line(mut s, y, room)
     } else {
         for i in 0..s.plan.n { draw_word(mut s, i) }
-        title_sign(mut s, if s.at == PS1 { "PSX" } else if s.at == GBA { "GBA" } else if s.at == PAUSE { "Paused" } else { "Saves" })
+        let label = match s.at {
+            PS1 => "PSX"
+            GBA => "GBA"
+            NES => "NES"
+            SNES => "SNES"
+            PAUSE => "Paused"
+            _ => "Saves"
+        }
+        title_sign(mut s, label)
         if s.at == SAVES {
             let room = if s.css_w > s.css_h * 1.05 { s.base.w * 40 / 100 } else { s.base.w - s.plan.title_x * 2 }
             let y = s.plan.sub_y
@@ -278,20 +292,39 @@ priv fn move_lid(mut s: State) {
     if !s.melting() { s.screen.copy_rect(s.base, Box { x, y: top, w, h: st.base - (u * 40.0).to_i32() - top }) }
 }
 
+priv fn flow_of(s: State, kind: u32) -> f32 {
+    match kind {
+        2 => s.flow2
+        3 => s.flow3
+        4 => s.flow4
+        _ => s.flow1
+    }
+}
+
 /// Draws what moves on top of the still picture and remembers where.
 priv fn moving(mut s: State) {
     let p = s.plan
     let calm = s.reduced()
     let time = s.time
-    let flow1 = s.flow1
-    let flow2 = s.flow2
     if p.a.u > 0.0 {
-        streams(mut s.screen, p.a, if p.a.kind == 1 { flow1 } else { flow2 }, time, !calm)
+        let f = flow_of(s, p.a.kind)
+        streams(mut s.screen, p.a, f, time, !calm)
         touched(mut s, stream_box(p.a))
     }
     if p.b.u > 0.0 {
-        streams(mut s.screen, p.b, if p.b.kind == 1 { flow1 } else { flow2 }, time, !calm)
+        let f = flow_of(s, p.b.kind)
+        streams(mut s.screen, p.b, f, time, !calm)
         touched(mut s, stream_box(p.b))
+    }
+    if p.c.u > 0.0 {
+        let f = flow_of(s, p.c.kind)
+        streams(mut s.screen, p.c, f, time, !calm)
+        touched(mut s, stream_box(p.c))
+    }
+    if p.d.u > 0.0 {
+        let f = flow_of(s, p.d.kind)
+        streams(mut s.screen, p.d, f, time, !calm)
+        touched(mut s, stream_box(p.d))
     }
     if s.at == LOADING { loading_moving(mut s) }
 }
@@ -368,12 +401,18 @@ pub fn tick(mut s: State, ms: f32) {
     let c = chosen(s)
     let t1: f32 = if c == 1 { 1.0 } else { 0.0 }
     let t2: f32 = if c == 2 { 1.0 } else { 0.0 }
+    let t3: f32 = if c == 3 { 1.0 } else { 0.0 }
+    let t4: f32 = if c == 4 { 1.0 } else { 0.0 }
     if calm {
         s.flow1 = t1
         s.flow2 = t2
+        s.flow3 = t3
+        s.flow4 = t4
     } else {
         s.flow1 = toward(s.flow1, t1, dt / 1100.0, dt / 600.0)
         s.flow2 = toward(s.flow2, t2, dt / 1100.0, dt / 600.0)
+        s.flow3 = toward(s.flow3, t3, dt / 1100.0, dt / 600.0)
+        s.flow4 = toward(s.flow4, t4, dt / 1100.0, dt / 600.0)
     }
     if s.at == LOADING {
         let step = if calm { 5 } else { step_at(s.since) }

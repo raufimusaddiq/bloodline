@@ -1,0 +1,71 @@
+namespace snes
+
+priv fn write_header(mut rom: Vec<u8>, base: u64, title: str, mode: u8, rom_sz: u8, ram_sz: u8, territory: u8, reset: u16) {
+    let bytes: [u8] = title
+    for i in 0..21u64 {
+        rom[base + i] = if i < bytes.len() { bytes[i] } else { ' ' }
+    }
+    rom[base + 0x15] = mode
+    rom[base + 0x17] = rom_sz
+    rom[base + 0x18] = ram_sz
+    rom[base + 0x19] = territory
+    // Checksum + complement = 0xFFFF
+    rom[base + 0x1C] = 0xAA
+    rom[base + 0x1D] = 0x55
+    rom[base + 0x1E] = 0x55
+    rom[base + 0x1F] = 0xAA
+    rom[base + 0x3C] = (reset & 0xFF).to_u8()
+    rom[base + 0x3D] = (reset >> 8).to_u8()
+}
+
+test "SMC copier header is stripped and LoROM/PAL/SRAM detected" {
+    let rom = Vec.filled(512 + 32768, 0u8)
+    let inner = Vec.filled(32768, 0u8)
+    write_header(mut inner, 0x7FC0, "TEST LOROM", 0x20, 0x05, 0x03, 0x02, 0x8000)
+    inner[0] = 0x78
+    for i in 0..32768u64 { rom[512 + i] = inner[i] }
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert c.mapping == MAP_LOROM
+    assert c.pal
+    assert c.save_len == 8192
+    assert cart_read(c, 0x00, 0x8000) == 0x78
+    assert cart_read(c, 0x80, 0x8000) == 0x78
+    // SRAM at $70:0000
+    cart_write(mut c, 0x70, 0x0010, 0x42)
+    assert cart_read(c, 0x70, 0x0010) == 0x42
+    assert c.changed == 1
+    let s = Vec.filled(8192, 0u8)
+    assert cart_save_read(c, mut s.items.slice_mut(0, 8192)) == 8192
+    assert s[0x10] == 0x42
+}
+
+test "HiROM header scoring and SRAM mapping" {
+    let rom = Vec.filled(65536, 0u8)
+    write_header(mut rom, 0xFFC0, "TEST HIROM", 0x21, 0x06, 0x03, 0x01, 0x8000)
+    rom[0x0042] = 0x99
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert c.mapping == MAP_HIROM
+    assert !c.pal
+    assert cart_read(c, 0xC0, 0x0042) == 0x99
+    cart_write(mut c, 0x20, 0x6005, 0xAB)
+    assert cart_read(c, 0x30, 0x6005) == 0xAB
+}
+
+test "ExHiROM detection and dual-half reads" {
+    let rom = Vec.filled(0x41_0000, 0u8)
+    write_header(mut rom, 0x40FFC0, "TEST EXHIROM", 0x25, 0x0D, 0x00, 0x01, 0x8000)
+    rom[0x0012] = 0x11
+    rom[0x40_0012] = 0x22
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert c.mapping == MAP_EXHIROM
+    assert cart_read(c, 0xC0, 0x0012) == 0x11
+    assert cart_read(c, 0x40, 0x0012) == 0x22
+}
+
+test "invalid SNES ROMs are refused" {
+    let c = Cart.new()
+    assert cart_load(mut c, [1u8, 2, 3, 4]) is .Err(_)
+}

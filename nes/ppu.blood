@@ -1,0 +1,582 @@
+namespace nes
+
+// Ricoh 2C02 PPU: 256x240 RGBA (0xAABBGGRR), Loopy scrolling, hybrid dot-accurate scanlines.
+
+pub const PPU_WIDTH: u64 = 256
+pub const PPU_HEIGHT: u64 = 240
+pub const PPU_PIXELS: u64 = 61440
+
+// Authentic 64-color NTSC NES master palette packed as 0xAABBGGRR.
+pub const PPU_PALETTE: [u32; 64] = [
+    0xFF666666, 0xFF882A00, 0xFFA71214, 0xFFA4003B, 0xFF7E005C, 0xFF40006E, 0xFF00066C, 0xFF001D56,
+    0xFF003533, 0xFF00480B, 0xFF005200, 0xFF084F00, 0xFF4D4000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFADADAD, 0xFFD95F15, 0xFFFF4042, 0xFFFE2775, 0xFFCC1BA0, 0xFF7B1EB7, 0xFF2031B5, 0xFF004E99,
+    0xFF006D6B, 0xFF008738, 0xFF00930C, 0xFF328F00, 0xFF8D7C00, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFEFF, 0xFFFFB064, 0xFFFF9092, 0xFFFF76C6, 0xFFFF6AF3, 0xFFCC6EFE, 0xFF7081FE, 0xFF229EEA,
+    0xFF00BEBC, 0xFF00D888, 0xFF30E45C, 0xFF82E045, 0xFFDECD48, 0xFF4F4F4F, 0xFF000000, 0xFF000000,
+    0xFFFFFEFF, 0xFFFFDFC0, 0xFFFFD2D3, 0xFFFFC8E8, 0xFFFFC2FB, 0xFFEBC4FE, 0xFFC5CCFE, 0xFFA5D8F7,
+    0xFF94E5E4, 0xFF96EFCF, 0xFFABFABD, 0xFFCCF3B3, 0xFFF2EBB5, 0xFFB8B8B8, 0xFF000000, 0xFF000000,
+]
+
+pub struct Ppu {
+    pub frame: Vec<u32>
+    pub ciram: [u8; 4096]
+    pub pal_ram: [u8; 32]
+    pub oam: [u8; 256]
+    // Registers
+    pub ctrl: u8
+    pub mask: u8
+    pub status: u8
+    pub oam_addr: u8
+    pub data_buf: u8
+    pub open_bus: u8
+    // Loopy internal scroll registers
+    pub v: u16
+    pub t: u16
+    pub fine_x: u8
+    pub w: bool
+    // Timing
+    pub scanline: u32
+    pub dot: u32
+    pub odd_frame: bool
+    pub pal: bool
+    pub frame_done: bool
+    pub nmi_output: bool
+    pub nmi_occurred: bool
+    pub nmi_line: bool
+    pub nmi_edge: bool
+    // Per-scanline rendering state
+    pub bg_opaque: [u8; 256]
+    pub bg_pixels: [u8; 256]
+    pub spr_count: u32
+    pub spr_indices: [u8; 8]
+    pub spr_x: [u8; 8]
+    pub spr_attr: [u8; 8]
+    pub spr_lo: [u8; 8]
+    pub spr_hi: [u8; 8]
+    pub spr_has_zero: bool
+    pub rendered_x: u32
+    pub line_eval_done: bool
+    pub line_base_v: u16
+    pub line_fine_x: u8
+}
+
+pub fn Ppu.new() -> Ppu {
+    Ppu {
+        frame: Vec.filled(PPU_PIXELS, 0xFF000000)
+        ciram: [0; 4096]
+        pal_ram: [0; 32]
+        oam: [0; 256]
+        ctrl: 0
+        mask: 0
+        status: 0
+        oam_addr: 0
+        data_buf: 0
+        open_bus: 0
+        v: 0
+        t: 0
+        fine_x: 0
+        w: false
+        scanline: 0
+        dot: 0
+        odd_frame: false
+        pal: false
+        frame_done: false
+        nmi_output: false
+        nmi_occurred: false
+        nmi_line: false
+        nmi_edge: false
+        bg_opaque: [0; 256]
+        bg_pixels: [0; 256]
+        spr_count: 0
+        spr_indices: [0; 8]
+        spr_x: [0; 8]
+        spr_attr: [0; 8]
+        spr_lo: [0; 8]
+        spr_hi: [0; 8]
+        spr_has_zero: false
+        rendered_x: 0
+        line_eval_done: false
+        line_base_v: 0
+        line_fine_x: 0
+    }
+}
+
+pub fn ppu_reset(mut p: Ppu) {
+    p.ctrl = 0
+    p.mask = 0
+    p.status = 0
+    p.oam_addr = 0
+    p.data_buf = 0
+    p.open_bus = 0
+    p.v = 0
+    p.t = 0
+    p.fine_x = 0
+    p.w = false
+    p.scanline = 0
+    p.dot = 0
+    p.odd_frame = false
+    p.frame_done = false
+    p.nmi_output = false
+    p.nmi_occurred = false
+    p.nmi_line = false
+    p.nmi_edge = false
+    p.rendered_x = 0
+    p.line_eval_done = false
+    p.spr_count = 0
+    p.spr_has_zero = false
+}
+
+pub fn ppu_frame_copy(p: Ppu, mut out: [u32]) {
+    let n = std.num.min(out.len(), PPU_PIXELS)
+    for i in 0..n { out[i] = p.frame[i] }
+}
+
+priv fn ppu_update_nmi(mut p: Ppu) {
+    let next = p.nmi_output && p.nmi_occurred
+    if next && !p.nmi_line {
+        p.nmi_edge = true
+    }
+    p.nmi_line = next
+}
+
+priv fn ppu_nt_index(addr: u16, mirroring: u32) -> u64 {
+    let a = (addr - 0x2000) & 0x0FFF
+    let table = (a >> 10) & 3
+    let off = (a & 0x03FF).to_u64()
+    let bank: u64 = match mirroring {
+        0 => (table >> 1).to_u64() // Horizontal
+        1 => (table & 1).to_u64()  // Vertical
+        2 => 0                      // Single screen low
+        3 => 1                      // Single screen high
+        _ => table.to_u64()         // Four screen
+    }
+    bank * 1024 + off
+}
+
+priv fn ppu_pal_index(addr: u16) -> u64 {
+    let idx = (addr & 0x1F).to_u64()
+    if idx >= 16 && (idx & 3) == 0 { idx - 16 } else { idx }
+}
+
+pub fn ppu_mem_read(p: Ppu, cart: Cart, addr: u16) -> u8 {
+    let a = addr & 0x3FFF
+    if a < 0x2000 {
+        cart_chr_read(cart, a)
+    } else if a < 0x3F00 {
+        let nt = 0x2000 + (a & 0x0FFF)
+        p.ciram[ppu_nt_index(nt, cart.mirroring)]
+    } else {
+        p.pal_ram[ppu_pal_index(a)] & 0x3F
+    }
+}
+
+pub fn ppu_mem_write(mut p: Ppu, mut cart: Cart, addr: u16, val: u8) {
+    let a = addr & 0x3FFF
+    if a < 0x2000 {
+        cart_chr_write(mut cart, a, val)
+    } else if a < 0x3F00 {
+        let nt = 0x2000 + (a & 0x0FFF)
+        p.ciram[ppu_nt_index(nt, cart.mirroring)] = val
+    } else {
+        p.pal_ram[ppu_pal_index(a)] = val & 0x3F
+    }
+}
+
+@overflow(wrap)
+priv fn ppu_inc_v(mut p: Ppu) {
+    let step: u16 = if (p.ctrl & 0x04) != 0 { 32 } else { 1 }
+    p.v = (p.v + step) & 0x7FFF
+}
+
+@overflow(wrap)
+priv fn ppu_inc_x(mut p: Ppu) {
+    if (p.v & 0x001F) == 31 {
+        p.v &= 0xFFE0
+        p.v ^= 0x0400
+    } else {
+        p.v += 1
+    }
+}
+
+@overflow(wrap)
+priv fn ppu_inc_y(mut p: Ppu) {
+    if (p.v & 0x7000) != 0x7000 {
+        p.v += 0x1000
+    } else {
+        p.v &= 0x0FFF
+        let y = (p.v & 0x03E0) >> 5
+        if y == 29 {
+            y = 0
+            p.v ^= 0x0800
+        } else if y == 31 {
+            y = 0
+        } else {
+            y += 1
+        }
+        p.v = (p.v & 0x7C1F) | (y << 5)
+    }
+}
+
+priv fn ppu_copy_x(mut p: Ppu) {
+    p.v = (p.v & 0x7BE0) | (p.t & 0x041F)
+}
+
+priv fn ppu_copy_y(mut p: Ppu) {
+    p.v = (p.v & 0x041F) | (p.t & 0x7BE0)
+}
+
+priv fn ppu_rendering(p: Ppu) -> bool {
+    (p.mask & 0x18) != 0
+}
+
+@overflow(wrap)
+priv fn ppu_apply_color(p: Ppu, color_idx: u8) -> u32 {
+    let idx = if (p.mask & 0x01) != 0 { color_idx & 0x30 } else { color_idx & 0x3F }
+    let rgba = PPU_PALETTE[idx.to_u64()]
+    let emp = p.mask >> 5
+    if emp == 0 { return rgba }
+    let r = rgba & 0xFF
+    let g = (rgba >> 8) & 0xFF
+    let b = (rgba >> 16) & 0xFF
+    // NTSC emphasis dims the non-emphasized channels slightly.
+    if (emp & 1) == 0 && (emp & 6) != 0 { r = (r * 204) >> 8 }
+    if (emp & 2) == 0 && (emp & 5) != 0 { g = (g * 204) >> 8 }
+    if (emp & 4) == 0 && (emp & 3) != 0 { b = (b * 204) >> 8 }
+    0xFF00_0000 | r | (g << 8) | (b << 16)
+}
+
+@overflow(wrap)
+priv fn ppu_eval_sprites(mut p: Ppu, mut cart: Cart, line: u32) {
+    p.spr_count = 0
+    p.spr_has_zero = false
+    let spr_h: u32 = if (p.ctrl & 0x20) != 0 { 16 } else { 8 }
+    let found: u32 = 0
+    for i in 0..64u32 {
+        let base = (i * 4).to_u64()
+        let sy = p.oam[base].to_u32() + 1
+        if line >= sy && line < sy + spr_h {
+            if found == 8 {
+                p.status |= 0x20
+                break
+            }
+            let tile = p.oam[base + 1]
+            let attr = p.oam[base + 2]
+            let sx = p.oam[base + 3]
+            let row = line - sy
+            let flip_v = (attr & 0x80) != 0
+            let eff_row = if flip_v { (spr_h - 1) - row } else { row }
+            let pat_addr: u16 = if spr_h == 8 {
+                let table: u16 = if (p.ctrl & 0x08) != 0 { 0x1000 } else { 0x0000 }
+                table + tile.to_u16() * 16 + eff_row.to_u16()
+            } else {
+                let table: u16 = if (tile & 1) != 0 { 0x1000 } else { 0x0000 }
+                let idx = (tile & 0xFE).to_u16() + (if eff_row >= 8 { 1u16 } else { 0u16 })
+                table + idx * 16 + (eff_row & 7).to_u16()
+            }
+            let lo = cart_chr_read_latch(mut cart, pat_addr)
+            let hi = cart_chr_read_latch(mut cart, pat_addr + 8)
+            let slot = found.to_u64()
+            p.spr_indices[slot] = i.to_u8()
+            p.spr_x[slot] = sx
+            p.spr_attr[slot] = attr
+            p.spr_lo[slot] = lo
+            p.spr_hi[slot] = hi
+            if i == 0 { p.spr_has_zero = true }
+            found += 1
+        }
+    }
+    p.spr_count = found
+}
+
+@overflow(wrap)
+priv fn ppu_render_span(mut p: Ppu, mut cart: Cart, line: u32, x0: u32, x1: u32) {
+    if line >= 240 || x0 >= x1 { return }
+    let end = std.num.min(x1, 256u32)
+    let show_bg = (p.mask & 0x08) != 0
+    let show_spr = (p.mask & 0x10) != 0
+    let left_bg = (p.mask & 0x02) != 0
+    let left_spr = (p.mask & 0x04) != 0
+    let bg_table: u16 = if (p.ctrl & 0x10) != 0 { 0x1000 } else { 0x0000 }
+    let universal = p.pal_ram[0] & 0x3F
+    let row_off = line.to_u64() * 256
+    let v_cur = p.v
+    let fine_x = p.fine_x.to_u32()
+
+    // Track tile fetches relative to the current horizontal scroll state.
+    let cached_tx: u32 = 0xFFFF
+    let tile_lo: u8 = 0
+    let tile_hi: u8 = 0
+    let tile_pal: u8 = 0
+
+    for x in x0..end {
+        let bg_px: u8 = 0
+        let bg_col = universal
+        if show_bg && (x >= 8 || left_bg) {
+            let total_x = (x - x0) + fine_x
+            let tile_step = total_x >> 3
+            let px_in_tile = total_x & 7
+            if tile_step != cached_tx {
+                cached_tx = tile_step
+                let tv = v_cur
+                for _ in 0..tile_step {
+                    if (tv & 0x001F) == 31 {
+                        tv = (tv & 0xFFE0) ^ 0x0400
+                    } else {
+                        tv += 1
+                    }
+                }
+                let nt_addr = 0x2000 | (tv & 0x0FFF)
+                let tile_id = p.ciram[ppu_nt_index(nt_addr, cart.mirroring)]
+                let attr_addr = 0x23C0 | (tv & 0x0C00) | ((tv >> 4) & 0x38) | ((tv >> 2) & 0x07)
+                let attr = p.ciram[ppu_nt_index(attr_addr, cart.mirroring)]
+                let shift = ((tv >> 4) & 4) | (tv & 2)
+                tile_pal = ((attr >> shift.to_u8()) & 0x03) << 2
+                let fine_y = (tv >> 12) & 7
+                let pat = bg_table + tile_id.to_u16() * 16 + fine_y
+                tile_lo = cart_chr_read_latch(mut cart, pat)
+                tile_hi = cart_chr_read_latch(mut cart, pat + 8)
+            }
+            let bit = (7 - px_in_tile).to_u8()
+            let p0 = (tile_lo >> bit) & 1
+            let p1 = (tile_hi >> bit) & 1
+            bg_px = (p1 << 1) | p0
+            if bg_px != 0 {
+                bg_col = p.pal_ram[(tile_pal | bg_px).to_u64()] & 0x3F
+            }
+        }
+        let spr_px: u8 = 0
+        let spr_col: u8 = 0
+        let spr_behind = false
+        let spr_is_zero = false
+        if show_spr && (x >= 8 || left_spr) {
+            for s in 0..p.spr_count {
+                let slot = s.to_u64()
+                let sx = p.spr_x[slot].to_u32()
+                if x >= sx && x < sx + 8 {
+                    let attr = p.spr_attr[slot]
+                    let dx = x - sx
+                    let bit = if (attr & 0x40) != 0 { dx.to_u8() } else { (7 - dx).to_u8() }
+                    let p0 = (p.spr_lo[slot] >> bit) & 1
+                    let p1 = (p.spr_hi[slot] >> bit) & 1
+                    let px = (p1 << 1) | p0
+                    if px != 0 {
+                        spr_px = px
+                        spr_col = p.pal_ram[(16 + ((attr & 3) << 2) + px).to_u64()] & 0x3F
+                        spr_behind = (attr & 0x20) != 0
+                        spr_is_zero = p.spr_indices[slot] == 0
+                        break
+                    }
+                }
+            }
+        }
+        // Sprite 0 hit detection (never at x == 255).
+        if spr_is_zero && spr_px != 0 && bg_px != 0 && x < 255 {
+            p.status |= 0x40
+        }
+        let out_col = if bg_px == 0 && spr_px == 0 {
+            if !show_bg && !show_spr && p.v >= 0x3F00 {
+                p.pal_ram[ppu_pal_index(p.v)] & 0x3F
+            } else {
+                universal
+            }
+        } else if bg_px == 0 {
+            spr_col
+        } else if spr_px == 0 {
+            bg_col
+        } else if spr_behind {
+            bg_col
+        } else {
+            spr_col
+        }
+        p.frame[row_off + x.to_u64()] = ppu_apply_color(p, out_col)
+    }
+
+    // Advance v across whole tiles rendered in this span so mid-scanline splits accumulate cleanly.
+    if show_bg {
+        let total = (end - x0) + fine_x
+        let tiles = total >> 3
+        p.fine_x = (total & 7).to_u8()
+        for _ in 0..tiles { ppu_inc_x(mut p) }
+    }
+}
+
+priv fn ppu_flush_line(mut p: Ppu, mut cart: Cart) {
+    if p.scanline >= 240 || p.rendered_x >= 256 { return }
+    let upto = std.num.min(p.dot, 256u32)
+    if upto > p.rendered_x {
+        if !p.line_eval_done {
+            ppu_eval_sprites(mut p, mut cart, p.scanline)
+            p.line_eval_done = true
+        }
+        let start = p.rendered_x
+        ppu_render_span(mut p, mut cart, p.scanline, start, upto)
+        p.rendered_x = upto
+    }
+}
+
+pub fn ppu_reg_read(mut p: Ppu, mut cart: Cart, reg: u16) -> u8 {
+    ppu_flush_line(mut p, mut cart)
+    let r = reg & 7
+    match r {
+        2 => {
+            let res = (p.status & 0xE0) | (p.open_bus & 0x1F)
+            p.status &= 0x7F
+            p.nmi_occurred = false
+            ppu_update_nmi(mut p)
+            p.w = false
+            p.open_bus = res
+            res
+        }
+        4 => {
+            let val = p.oam[p.oam_addr.to_u64()]
+            p.open_bus = val
+            val
+        }
+        7 => {
+            let addr = p.v & 0x3FFF
+            let out: u8 = if addr >= 0x3F00 {
+                // Palette read is immediate, buffer gets mirrored nametable underneath.
+                p.data_buf = ppu_mem_read(p, cart, addr - 0x1000)
+                (p.pal_ram[ppu_pal_index(addr)] & 0x3F) | (p.open_bus & 0xC0)
+            } else {
+                let prev = p.data_buf
+                p.data_buf = ppu_mem_read(p, cart, addr)
+                prev
+            }
+            ppu_inc_v(mut p)
+            p.open_bus = out
+            out
+        }
+        _ => p.open_bus
+    }
+}
+
+@overflow(wrap)
+pub fn ppu_reg_write(mut p: Ppu, mut cart: Cart, reg: u16, val: u8) {
+    ppu_flush_line(mut p, mut cart)
+    p.open_bus = val
+    let r = reg & 7
+    match r {
+        0 => {
+            p.ctrl = val
+            p.t = (p.t & 0x73FF) | ((val & 0x03).to_u16() << 10)
+            p.nmi_output = (val & 0x80) != 0
+            ppu_update_nmi(mut p)
+        }
+        1 => { p.mask = val }
+        3 => { p.oam_addr = val }
+        4 => {
+            p.oam[p.oam_addr.to_u64()] = val
+            p.oam_addr += 1
+        }
+        5 => {
+            if !p.w {
+                p.t = (p.t & 0x7FE0) | ((val >> 3).to_u16())
+                p.fine_x = val & 0x07
+                p.w = true
+            } else {
+                p.t = (p.t & 0x0C1F) | ((val & 0x07).to_u16() << 12) | ((val & 0xF8).to_u16() << 2)
+                p.w = false
+            }
+        }
+        6 => {
+            if !p.w {
+                p.t = (p.t & 0x00FF) | ((val & 0x3F).to_u16() << 8)
+                p.w = true
+            } else {
+                p.t = (p.t & 0x7F00) | val.to_u16()
+                p.v = p.t
+                p.w = false
+            }
+        }
+        7 => {
+            ppu_mem_write(mut p, mut cart, p.v, val)
+            ppu_inc_v(mut p)
+        }
+        _ => ()
+    }
+}
+
+pub fn ppu_oam_dma(mut p: Ppu, bytes: [u8]) {
+    let n = std.num.min(bytes.len(), 256)
+    for i in 0..n {
+        let idx = ((p.oam_addr.to_u64() + i) & 255)
+        p.oam[idx] = bytes[i]
+    }
+}
+
+@overflow(wrap)
+pub fn ppu_step(mut p: Ppu, mut cart: Cart, dots: u32) {
+    let total_lines: u32 = if p.pal { 312 } else { 262 }
+    let pre_render: u32 = total_lines - 1
+    let rem = dots
+    while rem > 0 {
+        let before = p.dot
+        let line_len: u32 = if !p.pal && p.scanline == pre_render && p.odd_frame && ppu_rendering(p) { 340 } else { 341 }
+        // Find next interesting dot on this scanline.
+        let target: u32 = line_len
+        if p.scanline < 240 {
+            if before < 256 && 256 < target { target = 256 }
+            if before < 257 && 257 < target { target = 257 }
+            if before < 260 && 260 < target { target = 260 }
+        } else if p.scanline == 241 {
+            if before < 1 && 1 < target { target = 1 }
+        } else if p.scanline == pre_render {
+            if before < 1 && 1 < target { target = 1 }
+            if before < 260 && 260 < target { target = 260 }
+            if before < 280 && 280 < target { target = 280 }
+        }
+        let step = std.num.min(rem, target - before)
+        p.dot = before + step
+        rem -= step
+
+        // Handle events at the exact dot reached.
+        if p.scanline < 240 {
+            if before < 256 && p.dot >= 256 {
+                ppu_flush_line(mut p, mut cart)
+                if ppu_rendering(p) { ppu_inc_y(mut p) }
+            }
+            if before < 257 && p.dot >= 257 {
+                if ppu_rendering(p) { ppu_copy_x(mut p) }
+            }
+            if before < 260 && p.dot >= 260 {
+                if ppu_rendering(p) { cart_scanline_irq(mut cart) }
+            }
+        } else if p.scanline == 241 && before < 1 && p.dot >= 1 {
+            p.status |= 0x80
+            p.nmi_occurred = true
+            ppu_update_nmi(mut p)
+            p.frame_done = true
+        } else if p.scanline == pre_render {
+            if before < 1 && p.dot >= 1 {
+                p.status &= 0x1F
+                p.nmi_occurred = false
+                ppu_update_nmi(mut p)
+            }
+            if before < 260 && p.dot >= 260 {
+                if ppu_rendering(p) { cart_scanline_irq(mut cart) }
+            }
+            if before < 280 && p.dot >= 280 {
+                if ppu_rendering(p) { ppu_copy_y(mut p) }
+            }
+        }
+
+        if p.dot >= line_len {
+            p.dot = 0
+            p.rendered_x = 0
+            p.line_eval_done = false
+            p.scanline += 1
+            if p.scanline >= total_lines {
+                p.scanline = 0
+                p.odd_frame = !p.odd_frame
+            }
+        }
+    }
+}
+
+pub fn ppu_take_nmi(mut p: Ppu) -> bool {
+    let hit = p.nmi_edge
+    p.nmi_edge = false
+    hit
+}

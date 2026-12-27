@@ -1,0 +1,40 @@
+namespace snes
+
+test "DSP Gaussian weights sum to 2048 at every interpolation phase" {
+    for p in 0..256u64 {
+        let sum = DSP_GAUSS[p] + DSP_GAUSS[255 - p] + DSP_GAUSS[256 + p] + DSP_GAUSS[511 - p]
+        assert sum == 2048
+    }
+}
+
+test "DSP decodes BRR sample, applies ADSR, and resamples 32kHz -> 48kHz" {
+    let aram = Vec.filled(65536, 0u8)
+    // Sample directory at $0200, entry 0 points to $0300 (loop = $0300)
+    aram[0x0200] = 0x00; aram[0x0201] = 0x03
+    aram[0x0202] = 0x00; aram[0x0203] = 0x03
+    // BRR block at $0300: shift 8, filter 0, loop+end flags (0x83), alternating +7 / -7
+    aram[0x0300] = 0x83
+    for i in 1..9u64 { aram[0x0300 + i] = 0x79 }
+    let d = Dsp.new()
+    dsp_write(mut d, aram, 0x6C, 0x20) // unmute, echo write disable
+    dsp_write(mut d, aram, 0x0C, 0x7F) // MVOLL
+    dsp_write(mut d, aram, 0x1C, 0x7F) // MVOLR
+    dsp_write(mut d, aram, 0x5D, 0x02) // DIR = $0200
+    dsp_write(mut d, aram, 0x00, 0x7F) // V0 VOL L
+    dsp_write(mut d, aram, 0x01, 0x7F) // V0 VOL R
+    dsp_write(mut d, aram, 0x02, 0x00)
+    dsp_write(mut d, aram, 0x03, 0x10) // pitch = 0x1000
+    dsp_write(mut d, aram, 0x04, 0x00) // SRCN = 0
+    dsp_write(mut d, aram, 0x05, 0xFF) // max attack rate
+    dsp_write(mut d, aram, 0x06, 0xE0)
+    dsp_write(mut d, aram, 0x4C, 0x01) // KON V0
+    for _ in 0..200 { dsp_tick_sample(mut d, mut aram) }
+    let out = Vec.filled(1024, 0.0f32)
+    let got = dsp_take(mut d, mut out.items.slice_mut(0, 1024))
+    assert got / 2 == 300 // exact 3:2 ratio: 200 -> 300 stereo frames
+    let nonzero = false
+    for i in 0..got {
+        if out[i] != 0.0 { nonzero = true }
+    }
+    assert nonzero
+}

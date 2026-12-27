@@ -1,0 +1,58 @@
+namespace nes
+
+priv fn cpu_test_machine(code: [u8]) -> Machine {
+    let m = Machine.new()
+    let c = Cart.new()
+    c.prg = Vec.filled(32768, 0xEAu8)
+    c.prg_banks_16k = 2
+    c.prg_banks_8k = 4
+    for i in 0..code.len() { c.prg[i] = code[i] }
+    // Reset vector -> $8000
+    c.prg[0x7FFC] = 0x00
+    c.prg[0x7FFD] = 0x80
+    m.cart = move c
+    cpu_reset(mut m)
+    m
+}
+
+test "ADC and SBC ignore decimal flag on 2A03" {
+    // SED, CLC, LDA #$09, ADC #$01 (expect $0A, NOT $10), SEC, SBC #$01 (expect $09)
+    let m = cpu_test_machine([0xF8, 0x18, 0xA9, 0x09, 0x69, 0x01, 0x38, 0xE9, 0x01])
+    for _ in 0..4 { let _ = cpu_step(mut m) }
+    assert m.cpu.a == 0x0A
+    for _ in 0..2 { let _ = cpu_step(mut m) }
+    assert m.cpu.a == 0x09
+}
+
+test "JMP indirect wraps page boundary on 6502" {
+    let m = cpu_test_machine([0x6C, 0xFF, 0x02])
+    m.ram[0x02FF] = 0x34
+    m.ram[0x0200] = 0x92 // wraps to $0200, NOT $0300
+    m.ram[0x0300] = 0xAA
+    let cyc = cpu_step(mut m)
+    assert cyc == 5
+    assert m.cpu.pc == 0x9234
+}
+
+test "branch timing adds page-cross cycle penalty" {
+    // $8000: BNE +126 -> $8080 (same page: 3)
+    // $80F0: BNE +30 -> crosses page (4)
+    let m = cpu_test_machine([0xD0, 0x7E])
+    m.cpu.p = FLAG_U | FLAG_I
+    assert cpu_step(mut m) == 3
+    assert m.cpu.pc == 0x8080
+    m.cpu.pc = 0x80F0
+    m.cart.prg[0x00F0] = 0xD0
+    m.cart.prg[0x00F1] = 0x20
+    assert cpu_step(mut m) == 4
+    assert m.cpu.pc == 0x8112
+}
+
+test "unofficial LAX, SAX, DCP opcodes behave properly" {
+    // LAX #$00? (no imm), use ZP: LDA #$3C, STA $10, LAX $10, LDX #$0F, SAX $11, DCP $10
+    let m = cpu_test_machine([0xA9, 0x3C, 0x85, 0x10, 0xA7, 0x10, 0xA2, 0x0F, 0x87, 0x11, 0xC7, 0x10])
+    for _ in 0..6 { let _ = cpu_step(mut m) }
+    assert m.ram[0x11] == 0x0C
+    assert m.ram[0x10] == 0x3B
+    assert (m.cpu.p & FLAG_C) != 0
+}

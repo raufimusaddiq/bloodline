@@ -1,0 +1,6 @@
+Package {
+    name: "nes"
+    version: "0.1.1"
+    ffi: Ffi { symbols: ["core_*"] }
+    toolchain: "0.0.24"
+}

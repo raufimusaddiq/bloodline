@@ -1,12 +1,12 @@
 # Core interface
 
-`psx.wasm` and `gba.wasm` export the same functions, apart from the few marked below and PSX's
+`psx.wasm`, `gba.wasm`, `nes.wasm` and `snes.wasm` export the same functions, apart from the few marked below and PSX's
 `core_debug_*`, which the page never calls: they are for measuring a core from outside. The host is
-`worker.js`. The cores are `psx/surface.blood` and `gba/surface.blood`.
+`worker.js`. The cores are `psx/surface.blood`, `gba/surface.blood`, `nes/surface.blood` and `snes/surface.blood`.
 
 ## Building a core
 
-- Package name and namespace: `psx` or `gba`, in the folder of that name.
+- Package name and namespace: `psx`, `gba`, `nes` or `snes`, in the folder of that name.
 - The exports live in `<package>/surface.blood`.
 - `package.blood` needs `ffi: Ffi { symbols: ["core_*"] }`.
 - Build, from inside the folder: `blood build psx --release --opt 3 --target wasm32-unknown-unknown --emit cdylib -o ../dist/psx.wasm`.
@@ -80,6 +80,8 @@ core_debug_cpu(handle: u64, mut out: [u8]) -> u32
 2. PSX only, if the user has one: `core_load(3, bios)`. A refused BIOS is reported; the game still loads.
 3. The game, one of:
    - GBA: `core_load(1, rom)`, the whole file, at most 32 MB.
+   - NES: `core_load(1, rom)`, the whole `.nes` file (iNES 1.0 or NES 2.0), at most 16 MB.
+   - SNES: `core_load(1, rom)`, the whole `.sfc`/`.smc`/`.swc`/`.fig` file, at most 16 MB plus optional 512-byte copier header.
    - PSX program: `core_load(2, exe)`, the whole file.
    - PSX with a cue: `core_disc_file(i, size)` for each `FILE` line of the cue, in cue order from 0,
      then `core_load(4, cue_text)`.
@@ -87,19 +89,20 @@ core_debug_cpu(handle: u64, mut out: [u8]) -> u32
      `min(size, 65536)` bytes. The core decides the sector size (2352 or 2048).
    - PSX with a `.sbi` (LibCrypt data): `core_load(8, sbi)` after the disc. GetlocP then reports the
      last unlisted sector while the head is on a listed one.
-4. Saves, if the browser has them: `core_load(5, card1)`, `core_load(6, card2)`. GBA has only 5.
+4. Saves, if the browser has them: `core_load(5, card1)`, `core_load(6, card2)`. GBA, NES and SNES have only 5.
 5. GBA: `core_clock(secs)`, the visitor's local time in seconds since 1970, for cartridges with a clock.
    The host calls it again whenever the game resumes.
 6. Frames.
 
 A game that is refused ends the session. A refused BIOS, `.sbi` or save is only reported.
 
-`core_load` kinds: 1 GBA ROM, 2 PSX EXE, 3 PSX BIOS, 4 cue text, 5 save or memory card 1,
+`core_load` kinds: 1 cartridge ROM (GBA, NES, SNES), 2 PSX EXE, 3 PSX BIOS, 4 cue text, 5 save or memory card 1,
 6 memory card 2, 7 disc head, 8 `.sbi`. The core copies what it keeps; the buffer is freed after the call.
 
 Kinds 5 and 6 can also arrive later (the user imports a save). The host then calls `core_reset`.
 A PSX card is exactly 131072 bytes. A GBA save is 512, 8192, 32768, 65536 or 131072 bytes; accept
-the file as given even if the save type is not detected yet.
+the file as given even if the save type is not detected yet. A NES save is 8192, 16384 or 32768 bytes.
+A SNES save is a power of two from 2048 to 131072 bytes.
 
 ## Frames
 
@@ -137,7 +140,8 @@ closes two seconds later on the new disc. A refused disc leaves the old one in.
 
 `core_picture` writes `width * height` pixels, row by row, as `0xAABBGGRR` (bytes R, G, B, A, alpha
 255) and returns the count, or 0 if `out` is too small. The host's buffer holds 1024 x 576 pixels.
-The size may change between frames. The page always shows PSX at 4:3 and GBA at 3:2.
+The size may change between frames. The page shows PSX, NES and SNES at 4:3 and GBA at 3:2.
+NES outputs 256 x 240. SNES outputs 256 x 224 (or 256 x 239 in overscan and 512 x 224 / 512 x 239 in hi-res).
 
 ## The hardware renderer (PSX)
 
@@ -244,7 +248,7 @@ The host takes after every video frame. Cap what waits at about one second.
 
 ## Frame rate
 
-`core_frame_rate` is about 59.82 or 59.93 (NTSC), 49.75 or 49.99 (PAL) or 59.73 (GBA). It is read every tick.
+`core_frame_rate` is about 59.82 or 59.93 (NTSC), 49.75 or 49.99 (PAL), 59.73 (GBA), 60.0988 (NES/SNES NTSC), or 50.0070 (NES/SNES PAL). It is read every tick.
 
 ## Saves
 
@@ -257,29 +261,29 @@ times a second for each card), on pause, and on leaving the page.
 
 `mask` has a 1 for each held button, in the console's own bit order.
 
-| Bit | PSX | GBA |
-| --- | --- | --- |
-| 0 | Select | A |
-| 1 | L3 | B |
-| 2 | R3 | Select |
-| 3 | Start | Start |
-| 4 | Up | Right |
-| 5 | Right | Left |
-| 6 | Down | Up |
-| 7 | Left | Down |
-| 8 | L2 | R |
-| 9 | R2 | L |
-| 10 | L1 | |
-| 11 | R1 | |
-| 12 | Triangle | |
-| 13 | Circle | |
-| 14 | Cross | |
-| 15 | Square | |
+| Bit | PSX | GBA | NES | SNES |
+| --- | --- | --- | --- | --- |
+| 0 | Select | A | A | B |
+| 1 | L3 | B | B | Y |
+| 2 | R3 | Select | Select | Select |
+| 3 | Start | Start | Start | Start |
+| 4 | Up | Right | Up | Up |
+| 5 | Right | Left | Down | Down |
+| 6 | Down | Up | Left | Left |
+| 7 | Left | Down | Right | Right |
+| 8 | L2 | R | | A |
+| 9 | R2 | L | | X |
+| 10 | L1 | | | L |
+| 11 | R1 | | | R |
+| 12 | Triangle | | | |
+| 13 | Circle | | | |
+| 14 | Cross | | | |
+| 15 | Square | | | |
 
 `core_sticks` values are 0..255 with 128 at rest, x then y, right stick then left. Keys and
 touch buttons leave them at 128; the touch sticks move those of pad 0. The PSX pads are DualShocks, which start without their sticks: `core_analog` is 1 once the
 game has switched them on, or the player has with `core_analog_press`, which a game can lock. Until then, and
-always on GBA, the host turns the left stick into arrow presses.
+always on GBA, NES and SNES, the host turns the left stick into arrow presses.
 
 `core_rumble` is what the game asks of the motors now: bits 0 to 7 are the big one's strength, bit 8 the
 small one.

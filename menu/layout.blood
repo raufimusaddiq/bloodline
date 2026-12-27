@@ -77,6 +77,8 @@ pub fn label_of(action: u32) -> str {
         16 => "Analog on"
         17 => "Change disc"
         18 => "Picture 1x"
+        19 => "NES"
+        20 => "SNES"
         _ => ""
     }
 }
@@ -97,6 +99,7 @@ priv fn enabled(s: State, a: u32) -> bool {
 }
 
 priv fn home(mut s: State, r: Room) {
+    let row4 = s.css_w > s.css_h * 1.35 && r.w >= 680.0
     let wide = s.css_w > s.css_h * 0.95
     let short = s.css_h < 500.0
     let px = fit(s, 9, std.f32.clamp(s.css_w * (if wide { 0.04 } else { 0.098 }), 28.0, 58.0), r.w)
@@ -106,29 +109,41 @@ priv fn home(mut s: State, r: Room) {
     s.plan.title_x = dev(r, r.left + (r.w - s.body.width(9, px, px * 0.06)) * 0.5)
     s.plan.title_y = dev(r, r.top + gap + px * 0.72)
     let under = r.top + gap + px + (if short { 4.0 } else { 20.0 })
-    let name: f32 = if short { 24.0 } else { 34.0 }
+    let rest = std.f32.max(r.bottom - under, 100.0)
+    let colw = if row4 { r.w * 0.25 } else { r.w * 0.5 }
+    let cellh = if row4 { rest } else { rest * 0.5 }
+    let sign_w = s.body.width(4, 1.0, SIGN_SPACE) + SIGN_PAD * 2.0
+    let name: f32 = if short { 22.0 } else { 30.0 }
+    name = std.f32.min(name, (colw - 8.0) / std.f32.max(sign_w, 1.0))
+    name = std.f32.max(name, 14.0)
     s.plan.item_px = name
     let row = std.f32.max(name * 1.9, 46.0)
-    let rest = std.f32.max(r.bottom - under, 100.0)
-    let colw = if wide { r.w * 0.5 } else { r.w }
-    let cellh = if wide { rest } else { rest * 0.5 }
-    for i in 0..2u64 {
-        let k = i.to_u32().to_f32()
-        let x = if wide { r.left + colw * k } else { r.left }
-        let y = if wide { under } else { under + cellh * k }
+    let actions: [u32; 4] = [A_PS1, A_GBA, A_NES, A_SNES]
+    for i in 0..4u64 {
+        let col = if row4 { i } else { i % 2 }
+        let r_i = if row4 { 0u64 } else { i / 2 }
+        let x = r.left + colw * col.to_u32().to_f32()
+        let y = under + cellh * r_i.to_u32().to_f32()
         let st = station(r, x, y, colw, std.f32.max(cellh - row - 8.0, 1.0), 0.0, i.to_u32() + 1)
-        if i == 0 { s.plan.a = st } else { s.plan.b = st }
-        // The name stands centred under its altar.
-        let tx = st.cx.to_f32() / r.k - s.body.width(3, name, name * SIGN_SPACE) * 0.5
-        let it = word_item(r, x, y, colw, std.f32.max(cellh - 2.0, 46.0), tx, name, if i == 0 { A_PS1 } else { A_GBA }, true)
-        it.ty = dev(r, y + cellh - row * 0.5 + name * 0.34)
-        // No farther from its floor than a line's breadth.
-        if st.u > 0.0 { it.ty = std.num.min(it.ty, st.base + (st.u * 13.0).to_i32() + dev(r, name * 1.2)) }
+        if i == 0 { s.plan.a = st }
+        else if i == 1 { s.plan.b = st }
+        else if i == 2 { s.plan.c = st }
+        else { s.plan.d = st }
+        let label: [u8] = label_of(actions[i])
+        let tx = st.cx.to_f32() / r.k - s.body.width(label.len(), name, name * SIGN_SPACE) * 0.5
+        let it = word_item(r, x, y, std.f32.max(colw - 2.0, 44.0), std.f32.max(cellh - 2.0, 44.0), tx, name, actions[i], true)
+        it.ty = if st.u > 0.0 {
+            std.num.min(dev(r, y + cellh - row * 0.5 + name * 0.34), st.base + (st.u * 13.0).to_i32() + dev(r, name * 1.2))
+        } else {
+            dev(r, y + cellh * 0.5 + name * 0.34)
+        }
         s.items[i] = it
     }
     let a = s.plan.a
-    s.plan.horizon = if wide && a.u > 0.0 { a.base - (a.u * 12.0).to_i32() } else { 0 }
-    s.plan.n = 2
+    s.plan.horizon = if row4 && a.u > 0.0 { a.base - (a.u * 12.0).to_i32() } else { 0 }
+    // Keep cols = 1 on 4x1 row so Left/Right step by 1 rather than wrapping to self.
+    s.plan.cols = if row4 { 1 } else { 2 }
+    s.plan.n = 4
 }
 
 /// Title and a column of words, with the altar beside them or between them.
@@ -302,7 +317,7 @@ pub fn plan_layout(mut s: State) {
         let bios = if (s.flags & F_BIOS) != 0 { A_REMOVE_BIOS } else { A_LOAD_BIOS }
         let list: [u32; 4] = [A_OPEN, bios, A_SAVES, A_BACK]
         menu_screen(mut s, r, list, false)
-    } else if s.at == GBA {
+    } else if s.at == GBA || s.at == NES || s.at == SNES {
         let list: [u32; 3] = [A_OPEN, A_SAVES, A_BACK]
         menu_screen(mut s, r, list, false)
     } else if s.at == PAUSE {

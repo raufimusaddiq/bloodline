@@ -46,6 +46,8 @@ pub struct State {
     pub melt: f32 = 10000.0
     pub flow1: f32 = 1.0
     pub flow2: f32 = 0.0
+    pub flow3: f32 = 0.0
+    pub flow4: f32 = 0.0
     pub step: i32 = 0
 }
 
@@ -113,7 +115,7 @@ pub fn set_font(mut s: State, slot: u32, bytes: [u8]) -> bool {
 }
 
 pub fn show(mut s: State, screen: u32) {
-    if screen < HOME || screen > LOADING { return }
+    if screen < HOME || screen > SNES { return }
     if screen == s.at {
         if screen == LOADING {
             s.since = 0.0
@@ -126,6 +128,8 @@ pub fn show(mut s: State, screen: u32) {
     if screen == MESSAGE { s.message_from = s.at; s.message_focus = s.focus }
     if screen == PS1 { s.console = 1 }
     if screen == GBA { s.console = 2 }
+    if screen == NES { s.console = 3 }
+    if screen == SNES { s.console = 4 }
     let from = s.at
     s.at = screen
     s.since = 0.0
@@ -137,7 +141,7 @@ pub fn show(mut s: State, screen: u32) {
     let console = s.console
     s.focus = 0
     plan_layout(mut s)
-    if screen == HOME && console == 2 { s.focus = 1 }
+    if screen == HOME && console >= 1 && console <= 4 { s.focus = (console - 1).to_u64() }
     // Returning from saves or a message lands on the control that opened it.
     if from == SAVES {
         for i in 0..s.plan.n { if s.items[i].action == A_SAVES { s.focus = i } }
@@ -145,8 +149,11 @@ pub fn show(mut s: State, screen: u32) {
     if from == MESSAGE && screen == s.message_from { s.focus = std.num.min(s.message_focus, std.num.max(s.plan.n, 1) - 1) }
     skip_disabled(mut s)
     if s.reduced() {
-        s.flow1 = if chosen(s) == 1 { 1.0 } else { 0.0 }
-        s.flow2 = if chosen(s) == 2 { 1.0 } else { 0.0 }
+        let c = chosen(s)
+        s.flow1 = if c == 1 { 1.0 } else { 0.0 }
+        s.flow2 = if c == 2 { 1.0 } else { 0.0 }
+        s.flow3 = if c == 3 { 1.0 } else { 0.0 }
+        s.flow4 = if c == 4 { 1.0 } else { 0.0 }
     }
     repaint(mut s)
     if screen == MESSAGE { s.play(S_ALERT) }
@@ -206,6 +213,8 @@ pub fn activate(mut s: State, i: u64) {
     s.play(if a == A_BACK || a == A_QUIT { S_BACK } else { S_SELECT })
     if a == A_PS1 { show(mut s, PS1) }
     else if a == A_GBA { show(mut s, GBA) }
+    else if a == A_NES { show(mut s, NES) }
+    else if a == A_SNES { show(mut s, SNES) }
     else if a == A_SAVES { show(mut s, SAVES) }
     else if a == A_BACK {
         let to = if s.at == SAVES { s.saves_from } else { HOME }
@@ -214,7 +223,7 @@ pub fn activate(mut s: State, i: u64) {
         let to = s.message_from
         show(mut s, to)
     } else if a == A_QUIT {
-        let to = if s.console == 2 { GBA } else { PS1 }
+        let to = match s.console { 2 => GBA, 3 => NES, 4 => SNES, _ => PS1 }
         show(mut s, to)
     }
 }

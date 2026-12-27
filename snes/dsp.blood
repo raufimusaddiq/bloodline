@@ -1,0 +1,463 @@
+namespace snes
+
+// S-DSP audio synthesizer: 8 BRR ADPCM voices, 4-point Gaussian interpolation, ADSR/GAIN,
+// pitch modulation, LFSR noise, echo buffer with 8-tap FIR filter, resampled 32 kHz -> 48 kHz.
+
+pub const DSP_RING_FRAMES: u64 = 4096
+pub const DSP_RING_MASK: u64 = 4095
+
+// 512-entry SNES Gaussian interpolation table (11-bit positive weights; each 4-tap phase sums near 2048).
+pub const DSP_GAUSS: [i32; 512] = [
+    24, 25, 25, 26, 26, 26, 27, 27, 27, 28, 28, 29, 29, 30, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 42, 42, 43, 43, 44, 45, 45, 46, 46, 47, 48,
+    48, 49, 50, 50, 51, 52, 52, 53, 54, 55, 55, 56, 57, 58, 58, 59,
+    60, 61, 61, 62, 63, 64, 65, 66, 66, 67, 68, 69, 70, 71, 72, 73,
+    74, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 88, 89,
+    90, 91, 92, 93, 94, 95, 96, 98, 99, 100, 101, 102, 104, 105, 106, 107,
+    109, 110, 111, 113, 114, 115, 117, 118, 119, 121, 122, 123, 125, 126, 128, 129,
+    131, 132, 134, 135, 137, 138, 140, 141, 143, 144, 146, 148, 149, 151, 153, 154,
+    156, 158, 159, 161, 163, 165, 166, 168, 170, 172, 174, 175, 177, 179, 181, 183,
+    185, 187, 189, 191, 193, 195, 197, 199, 201, 203, 205, 207, 209, 211, 213, 215,
+    217, 219, 222, 224, 226, 228, 231, 233, 235, 237, 240, 242, 244, 247, 249, 251,
+    254, 256, 259, 261, 264, 266, 268, 271, 274, 276, 279, 281, 284, 286, 289, 292,
+    294, 297, 300, 302, 305, 308, 310, 313, 316, 319, 322, 324, 327, 330, 333, 336,
+    339, 342, 345, 347, 350, 353, 356, 359, 362, 365, 369, 372, 375, 378, 381, 384,
+    387, 390, 393, 397, 400, 403, 406, 410, 413, 416, 419, 423, 426, 429, 433, 436,
+    439, 443, 446, 449, 452, 456, 459, 462, 466, 469, 472, 476, 479, 482, 486, 489,
+    492, 496, 499, 503, 506, 510, 513, 516, 520, 523, 527, 530, 534, 537, 541, 544,
+    548, 552, 555, 559, 562, 566, 569, 573, 577, 580, 584, 587, 591, 595, 598, 602,
+    606, 609, 613, 617, 620, 624, 628, 631, 635, 639, 642, 646, 650, 653, 657, 661,
+    665, 668, 672, 676, 679, 683, 687, 690, 694, 698, 702, 705, 709, 713, 716, 720,
+    724, 728, 731, 735, 739, 742, 746, 750, 753, 757, 761, 765, 768, 772, 776, 779,
+    783, 787, 790, 794, 797, 801, 805, 808, 812, 816, 819, 823, 826, 830, 833, 837,
+    840, 844, 848, 851, 855, 858, 862, 865, 868, 872, 875, 879, 882, 886, 889, 892,
+    896, 899, 902, 906, 909, 913, 915, 920, 922, 925, 929, 931, 935, 938, 941, 945,
+    948, 951, 954, 957, 960, 963, 966, 969, 972, 975, 978, 982, 984, 987, 989, 992,
+    995, 997, 1001, 1004, 1006, 1009, 1012, 1015, 1017, 1020, 1023, 1025, 1028, 1031, 1033, 1035,
+    1038, 1041, 1042, 1045, 1048, 1050, 1052, 1055, 1057, 1059, 1061, 1064, 1066, 1068, 1070, 1072,
+    1074, 1077, 1078, 1080, 1082, 1085, 1086, 1088, 1090, 1092, 1093, 1096, 1097, 1099, 1101, 1102,
+    1104, 1106, 1107, 1109, 1111, 1111, 1114, 1115, 1116, 1118, 1118, 1121, 1122, 1123, 1124, 1125,
+    1127, 1127, 1129, 1130, 1132, 1132, 1134, 1134, 1136, 1136, 1136, 1137, 1138, 1139, 1140, 1141,
+    1142, 1142, 1143, 1143, 1143, 1145, 1145, 1145, 1146, 1146, 1147, 1147, 1147, 1148, 1147, 1149,
+]
+
+// Envelope counter rate periods in 32 kHz samples (index 0 = never).
+pub const DSP_RATE_PERIODS: [u32; 32] = [
+    0x7FFF_FFFF, 2048, 1536, 1280, 1024, 768, 640, 512,
+    384, 320, 256, 192, 160, 128, 96, 80,
+    64, 48, 40, 32, 24, 20, 16, 12,
+    10, 8, 6, 5, 4, 3, 2, 1,
+]
+
+pub struct Dsp {
+    pub regs: [u8; 128]
+    // Per-voice state (8 voices)
+    pub pitch_cnt: [u32; 8]
+    pub brr_addr: [u16; 8]
+    pub brr_off: [u8; 8]
+    pub brr_hdr: [u8; 8]
+    pub brr_buf: [i32; 96] // 8 voices * 12 decoded samples ring (history in last 4)
+    pub brr_hist1: [i32; 8]
+    pub brr_hist2: [i32; 8]
+    pub env_mode: [u8; 8]  // 0=release, 1=attack, 2=decay, 3=sustain
+    pub env_level: [i32; 8]
+    pub env_cnt: [u32; 8]
+    pub outx: [i32; 8]
+    pub kon_active: [bool; 8]
+    pub noise_lfsr: i32
+    pub sample_cnt: u32
+    // Echo ring buffer inside ARAM
+    pub echo_pos: u32
+    pub echo_len: u32
+    pub fir_l: [i32; 8]
+    pub fir_r: [i32; 8]
+    pub fir_idx: u64
+    // 32 kHz -> 48 kHz resampler (exact 3:2 ratio -> alternate 1 and 2 samples, phase toggles 0/1/2)
+    pub rs_phase: u8
+    pub prev_l: f32
+    pub prev_r: f32
+    pub ring: Vec<f32>
+    pub ring_head: u64
+    pub ring_count: u64
+}
+
+pub fn Dsp.new() -> Dsp {
+    Dsp {
+        regs: [0; 128]
+        pitch_cnt: [0; 8]
+        brr_addr: [0; 8]
+        brr_off: [0; 8]
+        brr_hdr: [0; 8]
+        brr_buf: [0; 96]
+        brr_hist1: [0; 8]
+        brr_hist2: [0; 8]
+        env_mode: [0; 8]
+        env_level: [0; 8]
+        env_cnt: [0; 8]
+        outx: [0; 8]
+        kon_active: [false; 8]
+        noise_lfsr: 0x4000
+        sample_cnt: 0
+        echo_pos: 0
+        echo_len: 4
+        fir_l: [0; 8]
+        fir_r: [0; 8]
+        fir_idx: 0
+        rs_phase: 0
+        prev_l: 0.0
+        prev_r: 0.0
+        ring: Vec.filled(DSP_RING_FRAMES * 2, 0.0)
+        ring_head: 0
+        ring_count: 0
+    }
+}
+
+pub fn dsp_reset(mut d: Dsp) {
+    d = Dsp.new()
+    d.regs[0x6C] = 0xE0 // FLG reset + mute + echo disable
+}
+
+priv fn clamp16(v: i32) -> i32 {
+    if v > 32767 { 32767 } else if v < -32768 { -32768 } else { v }
+}
+
+priv fn clip15(v: i32) -> i32 {
+    let s = clamp16(v)
+    // BRR wraps/clips to signed 15-bit range (-16384..16383) shifted left on output.
+    if s > 16383 { 16383 } else if s < -16384 { -16384 } else { s }
+}
+
+/// Decode one 9-byte BRR block using filter 0..3 into `d.brr_buf[v*12..]`.
+@overflow(wrap)
+pub fn dsp_decode_brr(mut d: Dsp, aram: [u8], v: u64) {
+    let addr = d.brr_addr[v]
+    let hdr = aram[(addr & 0xFFFF).to_u64()]
+    d.brr_hdr[v] = hdr
+    let shift = (hdr >> 4).to_u32()
+    let filter = (hdr >> 2) & 0x03
+    let base = v * 12
+    let p1 = d.brr_hist1[v]
+    let p2 = d.brr_hist2[v]
+    for i in 0..8u64 {
+        let byte = aram[((addr + 1 + i.to_u16()) & 0xFFFF).to_u64()]
+        for n in 0..2u64 {
+            let raw_nib = if n == 0 { (byte >> 4) & 0x0F } else { byte & 0x0F }
+            let nib: i32 = if raw_nib >= 8 { raw_nib.to_i32() - 16 } else { raw_nib.to_i32() }
+            let s: i32 = if shift <= 12 {
+                (nib << shift.to_i32()) >> 1
+            } else {
+                if nib < 0 { -2048 } else { 0 }
+            }
+            let filtered: i32 = match filter {
+                0 => s
+                1 => s + p1 + ((-p1) >> 4)
+                2 => s + (p1 << 1) + ((-p1 * 3) >> 5) - p2 + (p2 >> 4)
+                _ => s + (p1 << 1) + ((-p1 * 13) >> 6) - p2 + ((p2 * 3) >> 4)
+            }
+            let out = clip15(filtered) * 2
+            p2 = p1
+            p1 = out >> 1
+            let idx = i * 2 + n
+            if idx < 12 {
+                d.brr_buf[base + idx] = out
+            } else {
+                // Keep 12-sample rolling buffer for interpolation; store last 4 in slots 8..11
+                for k in 0..11u64 { d.brr_buf[base + k] = d.brr_buf[base + k + 1] }
+                d.brr_buf[base + 11] = out
+            }
+        }
+    }
+    d.brr_hist1[v] = p1
+    d.brr_hist2[v] = p2
+}
+
+priv fn dsp_rate_hit(sample_cnt: u32, rate: u32) -> bool {
+    if rate == 0 { return false }
+    (sample_cnt % DSP_RATE_PERIODS[(rate & 31).to_u64()]) == 0
+}
+
+@overflow(wrap)
+priv fn dsp_step_env(mut d: Dsp, v: u64) {
+    let base = v * 16
+    let adsr1 = d.regs[base + 5]
+    let adsr2 = d.regs[base + 6]
+    let gain = d.regs[base + 7]
+    let lvl = d.env_level[v]
+    if d.env_mode[v] == 0 {
+        // Release
+        lvl = std.num.max(lvl - 8, 0)
+        d.env_level[v] = lvl
+        d.regs[base + 8] = (lvl >> 4).to_u8()
+        return
+    }
+    if (adsr1 & 0x80) != 0 {
+        let mode = d.env_mode[v]
+        if mode == 1 {
+            let ar = ((adsr1 & 0x0F).to_u32() * 2) + 1
+            if dsp_rate_hit(d.sample_cnt, ar) {
+                lvl += if ar == 31 { 1024 } else { 32 }
+                if lvl >= 0x7FF {
+                    lvl = 0x7FF
+                    d.env_mode[v] = 2
+                }
+            }
+        } else if mode == 2 {
+            let dr = (((adsr1 >> 4) & 0x07).to_u32() * 2) + 16
+            if dsp_rate_hit(d.sample_cnt, dr) {
+                lvl -= ((lvl - 1) >> 8) + 1
+                let sl = (((adsr2 >> 5) & 0x07).to_i32() + 1) * 0x100
+                if lvl <= sl {
+                    d.env_mode[v] = 3
+                }
+            }
+        } else {
+            let sr = (adsr2 & 0x1F).to_u32()
+            if dsp_rate_hit(d.sample_cnt, sr) {
+                lvl -= ((lvl - 1) >> 8) + 1
+            }
+        }
+    } else if (gain & 0x80) == 0 {
+        lvl = (gain & 0x7F).to_i32() << 4
+    } else {
+        let gmode = (gain >> 5) & 0x03
+        let gr = (gain & 0x1F).to_u32()
+        if dsp_rate_hit(d.sample_cnt, gr) {
+            lvl = match gmode {
+                0 => lvl - 32
+                1 => lvl - (((lvl - 1) >> 8) + 1)
+                2 => lvl + 32
+                _ => lvl + (if lvl < 0x600 { 32 } else { 8 })
+            }
+        }
+    }
+    lvl = std.num.clamp(lvl, 0, 0x7FF)
+    d.env_level[v] = lvl
+    d.regs[base + 8] = (lvl >> 4).to_u8()
+}
+
+pub fn dsp_key_on(mut d: Dsp, aram: [u8], mask: u8) {
+    let dir = d.regs[0x5D].to_u16() << 8
+    for v in 0..8u64 {
+        if (mask & (1u8 << v.to_u8())) != 0 {
+            let srcn = d.regs[v * 16 + 4].to_u16()
+            let entry = (dir + srcn * 4).to_u64()
+            let lo = aram[entry & 0xFFFF].to_u16()
+            let hi = aram[(entry + 1) & 0xFFFF].to_u16()
+            d.brr_addr[v] = lo | (hi << 8)
+            d.brr_off[v] = 0
+            d.brr_hist1[v] = 0
+            d.brr_hist2[v] = 0
+            d.pitch_cnt[v] = 0
+            d.env_level[v] = 0
+            d.env_mode[v] = 1
+            d.kon_active[v] = true
+            d.regs[0x7C] &= ~(1u8 << v.to_u8())
+            dsp_decode_brr(mut d, aram, v)
+        }
+    }
+}
+
+pub fn dsp_key_off(mut d: Dsp, mask: u8) {
+    for v in 0..8u64 {
+        if (mask & (1u8 << v.to_u8())) != 0 {
+            d.env_mode[v] = 0
+        }
+    }
+}
+
+pub fn dsp_read(d: Dsp, reg: u8) -> u8 {
+    d.regs[(reg & 0x7F).to_u64()]
+}
+
+pub fn dsp_write(mut d: Dsp, aram: [u8], reg: u8, val: u8) {
+    let r = reg & 0x7F
+    d.regs[r.to_u64()] = val
+    if r == 0x4C {
+        dsp_key_on(mut d, aram, val)
+    } else if r == 0x5C {
+        dsp_key_off(mut d, val)
+    } else if r == 0x7C {
+        d.regs[0x7C] = 0
+    } else if r == 0x7D {
+        let edl = (val & 0x0F).to_u32()
+        d.echo_len = if edl == 0 { 4 } else { edl * 2048 }
+    }
+}
+
+priv fn dsp_push_stereo(mut d: Dsp, l: f32, r: f32) {
+    let idx: u64 = if d.ring_count < DSP_RING_FRAMES {
+        let pos = (d.ring_head + d.ring_count) & DSP_RING_MASK
+        d.ring_count += 1
+        pos
+    } else {
+        let pos = d.ring_head
+        d.ring_head = (d.ring_head + 1) & DSP_RING_MASK
+        pos
+    }
+    d.ring[idx * 2] = l
+    d.ring[idx * 2 + 1] = r
+}
+
+@overflow(wrap)
+pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
+    d.sample_cnt += 1
+    let flg = d.regs[0x6C]
+    // LFSR noise clock
+    let nrate = (flg & 0x1F).to_u32()
+    if dsp_rate_hit(d.sample_cnt, nrate) {
+        let fb = ((d.noise_lfsr >> 1) ^ d.noise_lfsr) & 1
+        d.noise_lfsr = (d.noise_lfsr >> 1) | (fb << 14)
+    }
+    let main_l: i32 = 0
+    let main_r: i32 = 0
+    let echo_l: i32 = 0
+    let echo_r: i32 = 0
+    let pmon = d.regs[0x2D]
+    let non = d.regs[0x3D]
+    let eon = d.regs[0x4D]
+    let dir = d.regs[0x5D].to_u16() << 8
+
+    for v in 0..8u64 {
+        let base = v * 16
+        let vol_l = d.regs[base].to_i8().to_i32()
+        let vol_r = d.regs[base + 1].to_i8().to_i32()
+        let pitch_raw = (d.regs[base + 2].to_u16() | ((d.regs[base + 3] & 0x3F).to_u16() << 8)).to_i32()
+        let pitch = pitch_raw
+        if v > 0 && (pmon & (1u8 << v.to_u8())) != 0 {
+            let factor = (d.outx[v - 1] >> 4) + 0x400
+            pitch = (pitch * factor) >> 10
+        }
+        pitch = std.num.clamp(pitch, 0, 0x3FFF)
+
+        let raw_sample: i32 = if (non & (1u8 << v.to_u8())) != 0 {
+            let ns = d.noise_lfsr << 1
+            if (ns & 0x8000) != 0 { ns - 0x10000 } else { ns }
+        } else if d.kon_active[v] {
+            let idx = ((d.pitch_cnt[v] >> 12) & 7).to_u64()
+            let gpos = ((d.pitch_cnt[v] >> 4) & 0xFF).to_u64()
+            let w0 = DSP_GAUSS[255 - gpos]
+            let w1 = DSP_GAUSS[511 - gpos]
+            let w2 = DSP_GAUSS[256 + gpos]
+            let w3 = DSP_GAUSS[gpos]
+            let b = v * 12
+            let s0 = d.brr_buf[b + idx]
+            let s1 = d.brr_buf[b + idx + 1]
+            let s2 = d.brr_buf[b + idx + 2]
+            let s3 = d.brr_buf[b + idx + 3]
+            let sum = (w0 * s0 + w1 * s1 + w2 * s2 + w3 * s3) >> 11
+            clamp16(sum)
+        } else {
+            0
+        }
+
+        // Advance pitch counter and BRR block pointer
+        d.pitch_cnt[v] += pitch.to_u32()
+        if d.kon_active[v] && d.pitch_cnt[v] >= 0xC000 {
+            d.pitch_cnt[v] -= 0xC000
+            let hdr = d.brr_hdr[v]
+            if (hdr & 0x01) != 0 {
+                d.regs[0x7C] |= 1u8 << v.to_u8()
+                if (hdr & 0x02) != 0 {
+                    let srcn = d.regs[base + 4].to_u16()
+                    let entry = (dir + srcn * 4 + 2).to_u64()
+                    d.brr_addr[v] = aram[entry & 0xFFFF].to_u16() | (aram[(entry + 1) & 0xFFFF].to_u16() << 8)
+                } else {
+                    d.env_mode[v] = 0
+                    d.env_level[v] = 0
+                    d.kon_active[v] = false
+                }
+            } else {
+                d.brr_addr[v] += 9
+            }
+            if d.kon_active[v] {
+                dsp_decode_brr(mut d, aram, v)
+            }
+        }
+
+        dsp_step_env(mut d, v)
+        let scaled = (raw_sample * d.env_level[v]) >> 11
+        d.outx[v] = scaled
+        d.regs[base + 9] = (scaled >> 8).to_u8()
+        let vl = (scaled * vol_l) >> 7
+        let vr = (scaled * vol_r) >> 7
+        main_l += vl
+        main_r += vr
+        if (eon & (1u8 << v.to_u8())) != 0 {
+            echo_l += vl
+            echo_r += vr
+        }
+    }
+
+    // Echo + 8-tap FIR filter
+    let esa = d.regs[0x6D].to_u32() << 8
+    let eaddr = (esa + d.echo_pos) & 0xFFFF
+    let e_in_l = aram[eaddr.to_u64()].to_u16() | (aram[((eaddr + 1) & 0xFFFF).to_u64()].to_u16() << 8)
+    let e_in_r = aram[((eaddr + 2) & 0xFFFF).to_u64()].to_u16() | (aram[((eaddr + 3) & 0xFFFF).to_u64()].to_u16() << 8)
+    d.fir_l[d.fir_idx] = e_in_l.to_i16().to_i32()
+    d.fir_r[d.fir_idx] = e_in_r.to_i16().to_i32()
+    let fir_out_l: i32 = 0
+    let fir_out_r: i32 = 0
+    for k in 0..8u64 {
+        let tap = (d.fir_idx + 1 + k) & 7
+        let coeff = d.regs[k * 16 + 0x0F].to_i8().to_i32()
+        fir_out_l += (d.fir_l[tap] * coeff) >> 6
+        fir_out_r += (d.fir_r[tap] * coeff) >> 6
+    }
+    d.fir_idx = (d.fir_idx + 1) & 7
+    let efb = d.regs[0x0D].to_i8().to_i32()
+    let evo_l = d.regs[0x2C].to_i8().to_i32()
+    let evo_r = d.regs[0x3C].to_i8().to_i32()
+    let mvo_l = d.regs[0x0C].to_i8().to_i32()
+    let mvo_r = d.regs[0x1C].to_i8().to_i32()
+
+    if (flg & 0x20) == 0 {
+        let wr_l = clamp16(echo_l + ((fir_out_l * efb) >> 7))
+        let wr_r = clamp16(echo_r + ((fir_out_r * efb) >> 7))
+        aram[eaddr.to_u64()] = (wr_l & 0xFF).to_u8()
+        aram[((eaddr + 1) & 0xFFFF).to_u64()] = ((wr_l >> 8) & 0xFF).to_u8()
+        aram[((eaddr + 2) & 0xFFFF).to_u64()] = (wr_r & 0xFF).to_u8()
+        aram[((eaddr + 3) & 0xFFFF).to_u64()] = ((wr_r >> 8) & 0xFF).to_u8()
+    }
+    d.echo_pos += 4
+    if d.echo_pos >= d.echo_len { d.echo_pos = 0 }
+
+    let out_l: f32 = 0.0
+    let out_r: f32 = 0.0
+    if (flg & 0x40) == 0 {
+        let mix_l = clamp16(((main_l * mvo_l) >> 7) + ((fir_out_l * evo_l) >> 7))
+        let mix_r = clamp16(((main_r * mvo_r) >> 7) + ((fir_out_r * evo_r) >> 7))
+        out_l = mix_l.to_f32() / 32768.0
+        out_r = mix_r.to_f32() / 32768.0
+    }
+    // Exact 32 kHz -> 48 kHz (3:2 ratio):
+    // phase 0: emit midpoint(prev, cur)
+    // phase 1: emit cur
+    // phase 0: emit (1/3 prev + 2/3 cur) and cur? Even simpler exact 3:2 linear:
+    //   input 0 -> output 0 (cur)
+    //   input 1 -> output 1 (0.333 prev + 0.667 cur), output 2 (cur)
+    if d.rs_phase == 0 {
+        dsp_push_stereo(mut d, out_l, out_r)
+        d.rs_phase = 1
+    } else {
+        let ml = d.prev_l * 0.33333334 + out_l * 0.66666669
+        let mr = d.prev_r * 0.33333334 + out_r * 0.66666669
+        dsp_push_stereo(mut d, ml, mr)
+        dsp_push_stereo(mut d, out_l, out_r)
+        d.rs_phase = 0
+    }
+    d.prev_l = out_l
+    d.prev_r = out_r
+}
+
+pub fn dsp_take(mut d: Dsp, mut out: [f32]) -> u64 {
+    let want = std.num.min(out.len() / 2, d.ring_count)
+    for i in 0..want {
+        let idx = (d.ring_head + i) & DSP_RING_MASK
+        out[i * 2] = d.ring[idx * 2]
+        out[i * 2 + 1] = d.ring[idx * 2 + 1]
+    }
+    d.ring_head = (d.ring_head + want) & DSP_RING_MASK
+    d.ring_count -= want
+    want * 2
+}

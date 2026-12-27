@@ -108,20 +108,27 @@ priv fn patch(st: Station) -> Box {
     Box { x: st.cx - (st.u * 57.0).to_i32(), y: st.base - (st.u * 12.0).to_i32(), w: (st.u * 114.0).to_i32(), h: (st.u * 24.0).to_i32() }
 }
 
-/// The empty hall with one or two altars' places in it.
-pub fn hall(mut c: Canvas, a: Station, b: Station, scale: f32) {
+/// The empty hall with up to four altars' places in it.
+pub fn hall(mut c: Canvas, a: Station, b: Station, st_c: Station, st_d: Station, scale: f32) {
     let cell = std.num.max((scale + 0.5).to_i32(), 1)
     ground(mut c, a.cx, a.base - (a.u * 45.0).to_i32(), cell)
-    let near = patch(a)
-    let far = patch(b)
-    arch(mut c, a, scale, near.y)
-    arch(mut c, b, scale, far.y)
-    flags_floor(mut c, near, a.cx, std.f32.max(scale, 1.0))
-    flags_floor(mut c, far, b.cx, std.f32.max(scale, 1.0))
+    let hair = std.f32.max(scale, 1.0)
+    let pa = patch(a)
+    let pb = patch(b)
+    let pc = patch(st_c)
+    let pd = patch(st_d)
+    arch(mut c, a, scale, pa.y)
+    arch(mut c, b, scale, pb.y)
+    arch(mut c, st_c, scale, pc.y)
+    arch(mut c, st_d, scale, pd.y)
+    flags_floor(mut c, pa, a.cx, hair)
+    flags_floor(mut c, pb, b.cx, hair)
+    flags_floor(mut c, pc, st_c.cx, hair)
+    flags_floor(mut c, pd, st_d.cx, hair)
 }
 
 pub fn paint_hall(mut s: State) {
     let p = s.plan
     let scale = s.scale
-    hall(mut s.bg, p.a, p.b, scale)
+    hall(mut s.bg, p.a, p.b, p.c, p.d, scale)
 }

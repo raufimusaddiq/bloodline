@@ -2,7 +2,7 @@ namespace server
 
 priv fn server_test_files() -> Vec<Vec<u8>> {
     let files: Vec<Vec<u8>> = [std.bytes.of_str("<script src=\"/v/__V__/app.js\"></script>")]
-    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "gl", "og"] {
+    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "nes", "snes", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "gl", "og"] {
         files.push(std.bytes.of_str(name))
     }
     // long and repetitive, so that gzip shortens it
@@ -44,14 +44,18 @@ test "loads every file from disk" {
             std.sys.Fs.write(std.path.join(tmp.path(), name), std.bytes.of_str(name))?
         }
         let site: Site = server_load(tmp.path())?
-        assert site.assets.len() == 20
-        assert site.assets[11].kind == "font/woff2"
+        assert site.assets.len() == 22
+        assert site.assets[13].kind == "font/woff2"
         assert site.assets[6].name == "unpack.js"
         assert site.assets[6].kind == "text/javascript; charset=utf-8"
         assert site.assets[8].name == "gba.wasm"
         assert site.assets[8].kind == "application/wasm"
-        assert site.assets[9].name == "unpack.wasm"
-        assert site.assets[10].plain.len() == 0
+        assert site.assets[9].name == "nes.wasm"
+        assert site.assets[9].kind == "application/wasm"
+        assert site.assets[10].name == "snes.wasm"
+        assert site.assets[10].kind == "application/wasm"
+        assert site.assets[11].name == "unpack.wasm"
+        assert site.assets[12].plain.len() == 0
     }
 }
 
@@ -74,6 +78,16 @@ test "page is revalidated, versioned files are kept, old versions are gone" {
         assert (core.header("content-type") ?? "") == "application/wasm"
         assert (core.header("cache-control") ?? "") == FOREVER
         assert server_test_body(core) == std.bytes.of_str("psx")
+
+        let nes_core: http.Response = http.call(http.Method.Get, "/v/${version}/nes.wasm")
+        assert nes_core.status == 200
+        assert (nes_core.header("content-type") ?? "") == "application/wasm"
+        assert server_test_body(nes_core) == std.bytes.of_str("nes")
+
+        let snes_core: http.Response = http.call(http.Method.Get, "/v/${version}/snes.wasm")
+        assert snes_core.status == 200
+        assert (snes_core.header("content-type") ?? "") == "application/wasm"
+        assert server_test_body(snes_core) == std.bytes.of_str("snes")
 
         let worker: http.Response = http.call(http.Method.Head, "/v/${version}/worker.js")
         assert worker.status == 200

@@ -309,3 +309,85 @@ test "a sheet that names one packed image many times reads its index once" {
         assert u.files[1].size == 2352
     }
 }
+
+priv fn push_u16_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push(((v >> 16) & 0xFF).to_u8())
+    out.push(((v >> 24) & 0xFF).to_u8())
+}
+
+priv fn stored_zip(name: str, data: [u8]) -> Vec<u8> {
+    let nb: [u8] = name
+    let crc = std.hash.crc32(data).to_u64()
+    let sz = data.len()
+    let out: Vec<u8> = []
+    // Local file header
+    out.push('P'); out.push('K'); out.push(3); out.push(4)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u32_le(mut out, crc)
+    push_u32_le(mut out, sz)
+    push_u32_le(mut out, sz)
+    push_u16_le(mut out, nb.len())
+    push_u16_le(mut out, 0)
+    for b in nb { out.push(b) }
+    for b in data { out.push(b) }
+    // Central directory header
+    let cd_off = out.len()
+    out.push('P'); out.push('K'); out.push(1); out.push(2)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u32_le(mut out, crc)
+    push_u32_le(mut out, sz)
+    push_u32_le(mut out, sz)
+    push_u16_le(mut out, nb.len())
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, 0)
+    for b in nb { out.push(b) }
+    let cd_size = out.len() - cd_off
+    // End of central directory
+    out.push('P'); out.push('K'); out.push(5); out.push(6)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 1)
+    push_u16_le(mut out, 1)
+    push_u32_le(mut out, cd_size)
+    push_u32_le(mut out, cd_off)
+    push_u16_le(mut out, 0)
+    out
+}
+
+test "NES and SNES archives extract the matching game" {
+    let payload = image(128)
+    let nes_found = run(["g.zip"], [stored_zip("demo.nes", payload.view_of())], CONSOLE_NES)?
+    assert nes_found.len() == 1 && holds_pattern(nes_found[0], 128)
+
+    let sfc_found = run(["g.zip"], [stored_zip("demo.sfc", payload.view_of())], CONSOLE_SNES)?
+    assert sfc_found.len() == 1 && holds_pattern(sfc_found[0], 128)
+
+    let smc_found = run(["g.zip"], [stored_zip("demo.smc", payload.view_of())], CONSOLE_SNES)?
+    assert smc_found.len() == 1 && holds_pattern(smc_found[0], 128)
+
+    assert why(["g.zip"], [stored_zip("readme.txt", image(16).view_of())], CONSOLE_NES) == "There is no NES game in this archive."
+    assert why(["g.zip"], [stored_zip("readme.txt", image(16).view_of())], CONSOLE_SNES) == "There is no SNES game in this archive."
+    assert why(["demo.nes"], [image(16)], CONSOLE_NES) == "demo.nes is not a .nes file."
+    assert why(["demo.sfc"], [image(16)], CONSOLE_SNES) == "demo.sfc is not a SNES file."
+}
+

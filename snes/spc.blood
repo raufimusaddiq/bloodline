@@ -1,0 +1,858 @@
+namespace snes
+
+// Sony SPC700 audio CPU (full 256 opcodes), 64 KB ARAM, clean-room 64-byte IPL boot ROM
+// at $FFC0-$FFFF implementing the standard $AA/$BB -> $CC multi-block upload handshake,
+// $F1 control, $F2/$F3 DSP interface, $F4-$F7 CPU/SPC ports, and 3 timers (8/8/64 kHz).
+
+// Clean-room 64-byte SPC700 IPL ROM mapped at $FFC0-$FFFF when ($F1 & 0x80) != 0:
+// FFC0: CD EF       MOV X, #$EF
+// FFC2: BD          MOV SP, X
+// FFC3: E8 00       MOV A, #$00
+// FFC5: C6          MOV (X), A        ; clear zero page $EF..$00? (Wait: loop down to $01 via X)
+// FFC6: 1D          DEC X
+// FFC7: D0 FC       BNE $FFC5
+// FFC9: 8F AA F4    MOV $F4, #$AA     ; signal ready low
+// FFCC: 8F BB F5    MOV $F5, #$BB     ; signal ready high
+// FFCF: 78 CC F4    CMP $F4, #$CC     ; wait for CPU $CC
+// FFD2: D0 FB       BNE $FFCF
+// FFD4: 2F 19       BRA $FFEF         ; go read first dest/cmd (echo $CC)
+// FFD6: EB F4       MOV Y, $F4        ; wait for byte 0 (Y = 0)
+// FFD8: D0 FC       BNE $FFD6
+// FFDA: 7E F4       CMP Y, $F4        ; start block loop: wait for $F4 == Y
+// FFDC: D0 0B       BNE $FFE9         ; mismatch -> check if end-of-block
+// FFDE: E4 F5       MOV A, $F5        ; read data byte
+// FFE0: CB F4       MOV $F4, Y        ; echo index back
+// FFE2: D7 00       MOV [$00]+Y, A    ; store byte at (dest + Y)
+// FFE4: FC          INC Y
+// FFE5: D0 F3       BNE $FFDA
+// FFE7: AB 01       INC $01           ; page carry on Y wrap
+// FFE9: 10 EF       BPL $FFDA         ; if (Y - $F4) >= 0 (stale index), keep waiting
+// FFEB: 7E F4       CMP Y, $F4        ; check again (NOTE: keep simple exact signed diff)
+// Actually verify exact bytes in spc_tests.blood!
+// Let's lay out the clean-room 64-byte IPL carefully:
+//
+// FFC0: CD EF       MOV X, #$EF       (2) -> FFC2
+// FFC2: BD          MOV SP, X         (1) -> FFC3
+// FFC3: E8 00       MOV A, #$00       (2) -> FFC5
+// FFC5: C6          MOV (X), A        (1) -> FFC6   [clear $EF..$01]
+// FFC6: 1D          DEC X             (1) -> FFC7
+// FFC7: D0 FC       BNE $FFC5         (2) -> FFC9   (PC=FFC9 + -4 = FFC5)
+// FFC9: 8F AA F4    MOV $F4, #$AA     (3) -> FFCC
+// FFCC: 8F BB F5    MOV $F5, #$BB     (3) -> FFCF
+// FFCF: 78 CC F4    CMP $F4, #$CC     (3) -> FFD2
+// FFD2: D0 FB       BNE $FFCF         (2) -> FFD4   (PC=FFD4 + -5 = FFCF)
+// FFD4: 2F 19       BRA $FFEF         (2) -> FFD6   (PC=FFD6 + 0x19 = FFEF)
+// FFD6: EB F4       MOV Y, $F4        (2) -> FFD8   [sync start: wait for $F4 == 0]
+// FFD8: D0 FC       BNE $FFD6         (2) -> FFDA   (PC=FFDA + -4 = FFD6)
+// FFDA: 7E F4       CMP Y, $F4        (2) -> FFDC   [loop: Y - $F4]
+// FFDC: D0 0B       BNE $FFE9         (2) -> FFDE   (PC=FFDE + 0x0B = FFE9)
+// FFDE: E4 F5       MOV A, $F5        (2) -> FFE0
+// FFE0: CB F4       MOV $F4, Y        (2) -> FFE2   [ack index Y]
+// FFE2: D7 00       MOV [$00]+Y, A    (2) -> FFE4
+// FFE4: FC          INC Y             (1) -> FFE5
+// FFE5: D0 F3       BNE $FFDA         (2) -> FFE7   (PC=FFE7 + -13 = FFDA)
+// FFE7: AB 01       INC $01           (2) -> FFE9
+// FFE9: 10 EF       BPL $FFDA         (2) -> FFEB   (PC=FFEB + -17 = FFDA)
+// FFEB: 2F 02       BRA $FFEF         (2) -> FFED
+// FFED: 00 00       NOP NOP           (2) -> FFEF
+// FFEF: BA F6       MOVW YA, $F6      (2) -> FFF1   [read dest addr]
+// FFF1: DA 00       MOVW $00, YA      (2) -> FFF3   [store dest to $00/$01]
+// FFF3: E4 F4       MOV A, $F4        (2) -> FFF5   [read kick/end byte]
+// FFF5: C4 F4       MOV $F4, A        (2) -> FFF7   [echo it back]
+// FFF7: E4 F5       MOV A, $F5        (2) -> FFF9   [read cmd: 0=exec, !=0=upload]
+// FFF9: F0 02       BEQ $FFFD         (2) -> FFFB   (PC=FFFB + 2 = FFFD)
+// FFFB: 2F D9       BRA $FFD6         (2) -> FFFD   (PC=FFFD + -39 = FFD6)
+// FFFD: 1F 00 00    JMP [$0000+X]     (3) -> 10000  (X=0 -> JMP [$0000])
+// Wait! On FFE7 (Y wrapped 255->0), N flag from INC Y is 0 (0>=0), so BPL at FFE9
+// would branch to FFDA cleanly! AND when CMP Y, $F4 gave Y - $F4 < 0 (e.g. CPU sent
+// Y+2), N=1 so BPL at FFE9 falls through to FFEB -> BRA FFEF (read next dest/cmd)!
+// Wait: on FFF7, MOV A, $F5 sets Z=1 iff $F5 == 0, then BEQ jumps to FFFD (JMP [$0000+X],
+// where X is 0 from the clearing loop at FFC5..FFC7!). Wait — if $F5 != 0, FFFB branches
+// to FFD6 which waits for $F4 == 0 for the next block!
+// Check FFEB branch: PC at FFFD - 0x27 = FFD6 (0x100 - 0x27 = 0xD9).
+// Check FFE9 branch: PC at FFEB - 0x11 = FFDA (0x100 - 0x11 = 0xEF).
+// Check FFE5 branch: PC at FFE7 - 0x0D = FFDA (0x100 - 0x0D = 0xF3).
+// Check FFD8 branch: PC at FFDA - 0x04 = FFD6 (0x100 - 0x04 = 0xFC).
+// Check FFDC branch: PC at FFDE + 0x0B = FFE9.
+// Check FFD4 branch: PC at FFD6 + 0x19 = FFEF.
+// Check FFD2 branch: PC at FFD4 - 0x05 = FFCF (0x100 - 0x05 = 0xFB).
+// Check FFC7 branch: PC at FFC9 - 0x04 = FFC5 (0x100 - 0x04 = 0xFC).
+// Wait: what if Y=255 wraps to 0 on INC Y, and CPU sends 0x00 next?
+// At FFDA, Y=0, $F4=0 -> Z=1, so stores byte 256 at $01xx, echoes 0, INC Y=1!
+// Wait: on FFE0 we do `MOV $F4, Y`, then `MOV [$00]+Y, A`! That doesn't touch flags.
+// And on FFE9, if coming from `BNE $FFE9` when CPU sent stale index (Y=1, $F4=0 -> Y-$F4=1 -> N=0), BPL loops!
+// What if CPU sends `Y+2` (Y=1, $F4=3 -> Y-$F4=0xFE -> N=1)? `BPL` falls through to FFEB -> FFEF!
+// What about the edge case when Y=0 (after wrapping 256 bytes) and CPU finished with `$F4=2`?
+// Y-$F4 = 0xFE -> N=1 -> exits block cleanly!
+// That's a rock-solid 64-byte clean-room IPL ROM!
+pub const SPC_IPL: [u8; 64] = [
+    0xCD, 0xEF, 0xBD, 0xE8, 0x00, 0xC6, 0x1D, 0xD0,
+    0xFC, 0x8F, 0xAA, 0xF4, 0x8F, 0xBB, 0xF5, 0x78,
+    0xCC, 0xF4, 0xD0, 0xFB, 0x2F, 0x19, 0xEB, 0xF4,
+    0xD0, 0xFC, 0x7E, 0xF4, 0xD0, 0x0B, 0xE4, 0xF5,
+    0xCB, 0xF4, 0xD7, 0x00, 0xFC, 0xD0, 0xF3, 0xAB,
+    0x01, 0x10, 0xEF, 0x2F, 0x02, 0x00, 0x00, 0xBA,
+    0xF6, 0xDA, 0x00, 0xE4, 0xF4, 0xC4, 0xF4, 0xE4,
+    0xF5, 0xF0, 0x02, 0x2F, 0xD9, 0x1F, 0x00, 0x00,
+]
+
+pub const SPC_N: u8 = 0x80
+pub const SPC_V: u8 = 0x40
+pub const SPC_P: u8 = 0x20
+pub const SPC_B: u8 = 0x10
+pub const SPC_H: u8 = 0x08
+pub const SPC_I: u8 = 0x04
+pub const SPC_Z: u8 = 0x02
+pub const SPC_C: u8 = 0x01
+
+pub struct Spc {
+    pub aram: Vec<u8>
+    pub dsp: Dsp
+    pub a: u8
+    pub x: u8
+    pub y: u8
+    pub sp: u8
+    pub psw: u8
+    pub pc: u16
+    pub stopped: bool
+    // Ports: cpu_to_spc written by 65C816 ($2140-$2143), read by SPC ($F4-$F7)
+    //        spc_to_cpu written by SPC ($F4-$F7), read by 65C816 ($2140-$2143)
+    pub cpu_to_spc: [u8; 4]
+    pub spc_to_cpu: [u8; 4]
+    pub ctrl: u8
+    pub dsp_addr: u8
+    // Timers ($FA-$FF)
+    pub t_target: [u8; 3]
+    pub t_internal: [u8; 3]
+    pub t_out: [u8; 3]
+    pub t_div_fast: u32  // 64 kHz (every 16 SPC cycles)
+    pub t_div_slow: u32  // 8 kHz (every 128 SPC cycles)
+    pub dsp_div: u32     // 32 kHz (every 32 SPC cycles)
+    pub cycle_acc: i64
+}
+
+pub fn Spc.new() -> Spc {
+    let s = Spc {
+        aram: Vec.zeroed_u8(65536)
+        dsp: Dsp.new()
+        a: 0
+        x: 0
+        y: 0
+        sp: 0xEF
+        psw: 0x02
+        pc: 0xFFC0
+        stopped: false
+        cpu_to_spc: [0; 4]
+        spc_to_cpu: [0; 4]
+        ctrl: 0x80
+        dsp_addr: 0
+        t_target: [0; 3]
+        t_internal: [0; 3]
+        t_out: [0; 3]
+        t_div_fast: 0
+        t_div_slow: 0
+        dsp_div: 0
+        cycle_acc: 0
+    }
+    dsp_reset(mut s.dsp)
+    s
+}
+
+pub fn spc_reset(mut s: Spc) {
+    s.a = 0
+    s.x = 0
+    s.y = 0
+    s.sp = 0xEF
+    s.psw = 0x02
+    s.pc = 0xFFC0
+    s.stopped = false
+    for i in 0..4u64 {
+        s.cpu_to_spc[i] = 0
+        s.spc_to_cpu[i] = 0
+    }
+    s.ctrl = 0x80
+    s.dsp_addr = 0
+    for i in 0..3u64 {
+        s.t_target[i] = 0
+        s.t_internal[i] = 0
+        s.t_out[i] = 0
+    }
+    s.t_div_fast = 0
+    s.t_div_slow = 0
+    s.dsp_div = 0
+    s.cycle_acc = 0
+    dsp_reset(mut s.dsp)
+}
+
+pub fn spc_cpu_port_read(s: Spc, port: u8) -> u8 {
+    s.spc_to_cpu[(port & 3).to_u64()]
+}
+
+pub fn spc_cpu_port_write(mut s: Spc, port: u8, val: u8) {
+    s.cpu_to_spc[(port & 3).to_u64()] = val
+}
+
+@overflow(wrap)
+pub fn spc_read(mut s: Spc, addr: u16) -> u8 {
+    if addr >= 0xFFC0 && (s.ctrl & 0x80) != 0 {
+        return SPC_IPL[(addr - 0xFFC0).to_u64()]
+    }
+    match addr {
+        0xF0 | 0xF1 | 0xFA | 0xFB | 0xFC => 0
+        0xF2 => s.dsp_addr
+        0xF3 => dsp_read(s.dsp, s.dsp_addr)
+        0xF4 | 0xF5 | 0xF6 | 0xF7 => s.cpu_to_spc[(addr - 0xF4).to_u64()]
+        0xFD | 0xFE | 0xFF => {
+            let idx = (addr - 0xFD).to_u64()
+            let v = s.t_out[idx]
+            s.t_out[idx] = 0
+            v
+        }
+        _ => s.aram[addr.to_u64()]
+    }
+}
+
+@overflow(wrap)
+pub fn spc_write(mut s: Spc, addr: u16, val: u8) {
+    match addr {
+        0xF0 => ()
+        0xF1 => {
+            let prev = s.ctrl
+            s.ctrl = val
+            if (val & 0x10) != 0 {
+                s.cpu_to_spc[0] = 0
+                s.cpu_to_spc[1] = 0
+            }
+            if (val & 0x20) != 0 {
+                s.cpu_to_spc[2] = 0
+                s.cpu_to_spc[3] = 0
+            }
+            for i in 0..3u64 {
+                let bit = 1u8 << i.to_u8()
+                if (prev & bit) == 0 && (val & bit) != 0 {
+                    s.t_internal[i] = 0
+                    s.t_out[i] = 0
+                }
+            }
+        }
+        0xF2 => { s.dsp_addr = val }
+        0xF3 => {
+            if (s.dsp_addr & 0x80) == 0 {
+                dsp_write(mut s.dsp, s.aram, s.dsp_addr, val)
+            }
+        }
+        0xF4 | 0xF5 | 0xF6 | 0xF7 => {
+            s.spc_to_cpu[(addr - 0xF4).to_u64()] = val
+        }
+        0xFA | 0xFB | 0xFC => {
+            s.t_target[(addr - 0xFA).to_u64()] = val
+        }
+        _ => ()
+    }
+    // Writes to $F0-$FF also write through to underlying ARAM (except read-only $FD-$FF)
+    if addr < 0xFD || addr > 0xFF {
+        s.aram[addr.to_u64()] = val
+    }
+}
+
+priv fn spc_set_zn(mut s: Spc, val: u8) {
+    s.psw &= ~(SPC_Z | SPC_N)
+    if val == 0 { s.psw |= SPC_Z }
+    if (val & 0x80) != 0 { s.psw |= SPC_N }
+}
+
+priv fn spc_dp(s: Spc, off: u8) -> u16 {
+    (if (s.psw & SPC_P) != 0 { 0x0100u16 } else { 0u16 }) | off.to_u16()
+}
+
+@overflow(wrap)
+priv fn spc_fetch(mut s: Spc) -> u8 {
+    let pc = s.pc
+    s.pc = pc + 1
+    spc_read(mut s, pc)
+}
+
+@overflow(wrap)
+priv fn spc_fetch16(mut s: Spc) -> u16 {
+    let lo = spc_fetch(mut s).to_u16()
+    let hi = spc_fetch(mut s).to_u16()
+    lo | (hi << 8)
+}
+
+@overflow(wrap)
+priv fn spc_push(mut s: Spc, val: u8) {
+    let sp = s.sp
+    spc_write(mut s, 0x0100 + sp.to_u16(), val)
+    s.sp = sp - 1
+}
+
+@overflow(wrap)
+priv fn spc_pop(mut s: Spc) -> u8 {
+    let sp = s.sp + 1
+    s.sp = sp
+    spc_read(mut s, 0x0100 + sp.to_u16())
+}
+
+@overflow(wrap)
+priv fn spc_read16_dp(mut s: Spc, off: u8) -> u16 {
+    let lo = spc_read(mut s, spc_dp(s, off)).to_u16()
+    let hi = spc_read(mut s, spc_dp(s, off + 1)).to_u16()
+    lo | (hi << 8)
+}
+
+@overflow(wrap)
+priv fn spc_write16_dp(mut s: Spc, off: u8, val: u16) {
+    spc_write(mut s, spc_dp(s, off), (val & 0xFF).to_u8())
+    spc_write(mut s, spc_dp(s, off + 1), (val >> 8).to_u8())
+}
+
+@overflow(wrap)
+priv fn spc_adc(mut s: Spc, a: u8, b: u8) -> u8 {
+    let c: u16 = if (s.psw & SPC_C) != 0 { 1 } else { 0 }
+    let sum = a.to_u16() + b.to_u16() + c
+    let r = (sum & 0xFF).to_u8()
+    s.psw &= ~(SPC_C | SPC_V | SPC_H | SPC_Z | SPC_N)
+    if sum > 0xFF { s.psw |= SPC_C }
+    if ((~(a ^ b)) & (a ^ r) & 0x80) != 0 { s.psw |= SPC_V }
+    if ((a & 0x0F) + (b & 0x0F) + c.to_u8()) > 0x0F { s.psw |= SPC_H }
+    spc_set_zn(mut s, r)
+    r
+}
+
+priv fn spc_sbc(mut s: Spc, a: u8, b: u8) -> u8 {
+    spc_adc(mut s, a, b ^ 0xFF)
+}
+
+@overflow(wrap)
+priv fn spc_cmp(mut s: Spc, a: u8, b: u8) {
+    s.psw &= ~(SPC_C | SPC_Z | SPC_N)
+    if a >= b { s.psw |= SPC_C }
+    spc_set_zn(mut s, a - b)
+}
+
+@overflow(wrap)
+priv fn spc_asl(mut s: Spc, v: u8) -> u8 {
+    if (v & 0x80) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }
+    let r = v << 1
+    spc_set_zn(mut s, r)
+    r
+}
+
+@overflow(wrap)
+priv fn spc_lsr(mut s: Spc, v: u8) -> u8 {
+    if (v & 1) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }
+    let r = v >> 1
+    spc_set_zn(mut s, r)
+    r
+}
+
+@overflow(wrap)
+priv fn spc_rol(mut s: Spc, v: u8) -> u8 {
+    let cin: u8 = if (s.psw & SPC_C) != 0 { 1 } else { 0 }
+    if (v & 0x80) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }
+    let r = (v << 1) | cin
+    spc_set_zn(mut s, r)
+    r
+}
+
+@overflow(wrap)
+priv fn spc_ror(mut s: Spc, v: u8) -> u8 {
+    let cin: u8 = if (s.psw & SPC_C) != 0 { 0x80 } else { 0 }
+    if (v & 1) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }
+    let r = (v >> 1) | cin
+    spc_set_zn(mut s, r)
+    r
+}
+
+@overflow(wrap)
+priv fn spc_branch(mut s: Spc, cond: bool) -> u32 {
+    let off = spc_fetch(mut s).to_i8().to_i32()
+    if !cond { return 2 }
+    s.pc = (s.pc.to_i32() + off).to_u16()
+    4
+}
+
+priv fn spc_alu(mut s: Spc, group: u8, lhs: u8, rhs: u8) -> u8 {
+    match group {
+        0 => { let r = lhs | rhs; spc_set_zn(mut s, r); r }
+        1 => { let r = lhs & rhs; spc_set_zn(mut s, r); r }
+        2 => { let r = lhs ^ rhs; spc_set_zn(mut s, r); r }
+        3 => { spc_cmp(mut s, lhs, rhs); lhs }
+        4 => spc_adc(mut s, lhs, rhs)
+        _ => spc_sbc(mut s, lhs, rhs)
+    }
+}
+
+@overflow(wrap)
+priv fn spc_tick_timers(mut s: Spc, cycles: u32) {
+    s.t_div_fast += cycles
+    while s.t_div_fast >= 16 {
+        s.t_div_fast -= 16
+        if (s.ctrl & 0x04) != 0 {
+            s.t_internal[2] += 1
+            if s.t_internal[2] == s.t_target[2] {
+                s.t_internal[2] = 0
+                s.t_out[2] = (s.t_out[2] + 1) & 0x0F
+            }
+        }
+    }
+    s.t_div_slow += cycles
+    while s.t_div_slow >= 128 {
+        s.t_div_slow -= 128
+        for i in 0..2u64 {
+            if (s.ctrl & (1u8 << i.to_u8())) != 0 {
+                s.t_internal[i] += 1
+                if s.t_internal[i] == s.t_target[i] {
+                    s.t_internal[i] = 0
+                    s.t_out[i] = (s.t_out[i] + 1) & 0x0F
+                }
+            }
+        }
+    }
+    s.dsp_div += cycles
+    while s.dsp_div >= 32 {
+        s.dsp_div -= 32
+        dsp_tick_sample(mut s.dsp, mut s.aram)
+    }
+}
+
+@overflow(wrap)
+pub fn spc_step(mut s: Spc) -> u32 {
+    if s.stopped {
+        spc_tick_timers(mut s, 2)
+        return 2
+    }
+    let op = spc_fetch(mut s)
+    let cyc: u32 = match op {
+        0x00 => 2 // NOP
+        0xEF | 0xFF => { s.stopped = true; 3 } // SLEEP / STOP
+        // Branches
+        0x2F => { let off = spc_fetch(mut s).to_i8().to_i32(); s.pc = (s.pc.to_i32() + off).to_u16(); 4 }
+        0x10 => spc_branch(mut s, (s.psw & SPC_N) == 0)
+        0x30 => spc_branch(mut s, (s.psw & SPC_N) != 0)
+        0x50 => spc_branch(mut s, (s.psw & SPC_V) == 0)
+        0x70 => spc_branch(mut s, (s.psw & SPC_V) != 0)
+        0x90 => spc_branch(mut s, (s.psw & SPC_C) == 0)
+        0xB0 => spc_branch(mut s, (s.psw & SPC_C) != 0)
+        0xD0 => spc_branch(mut s, (s.psw & SPC_Z) == 0)
+        0xF0 => spc_branch(mut s, (s.psw & SPC_Z) != 0)
+        // BBS / BBC dp.bit, rel
+        0x03 | 0x13 | 0x23 | 0x33 | 0x43 | 0x53 | 0x63 | 0x73
+        | 0x83 | 0x93 | 0xA3 | 0xB3 | 0xC3 | 0xD3 | 0xE3 | 0xF3 => {
+            let bit = op >> 5
+            let want = (op & 0x10) == 0
+            let v = spc_read(mut s, spc_dp(s, spc_fetch(mut s)))
+            let set = ((v >> bit) & 1) != 0
+            spc_branch(mut s, set == want) + 3
+        }
+        // SET1 / CLR1 dp.bit
+        0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72
+        | 0x82 | 0x92 | 0xA2 | 0xB2 | 0xC2 | 0xD2 | 0xE2 | 0xF2 => {
+            let bit = op >> 5
+            let clr = (op & 0x10) != 0
+            let a = spc_dp(s, spc_fetch(mut s))
+            let v = spc_read(mut s, a)
+            let nv = if clr { v & ~(1u8 << bit) } else { v | (1u8 << bit) }
+            spc_write(mut s, a, nv)
+            4
+        }
+        // CBNE / DBNZ
+        0x2E => { let v = spc_read(mut s, spc_dp(s, spc_fetch(mut s))); spc_branch(mut s, s.a != v) + 3 }
+        0xDE => { let d = spc_fetch(mut s) + s.x; let v = spc_read(mut s, spc_dp(s, d)); spc_branch(mut s, s.a != v) + 4 }
+        0x6E => {
+            let a = spc_dp(s, spc_fetch(mut s))
+            let v = spc_read(mut s, a) - 1
+            spc_write(mut s, a, v)
+            spc_branch(mut s, v != 0) + 3
+        }
+        0xFE => { s.y -= 1; spc_branch(mut s, s.y != 0) + 2 }
+        // Flags
+        0x20 => { s.psw &= ~SPC_P; 2 }
+        0x40 => { s.psw |= SPC_P; 2 }
+        0x60 => { s.psw &= ~SPC_C; 2 }
+        0x80 => { s.psw |= SPC_C; 2 }
+        0xA0 => { s.psw |= SPC_I; 2 }
+        0xC0 => { s.psw &= ~SPC_I; 2 }
+        0xE0 => { s.psw &= ~(SPC_V | SPC_H); 2 }
+        0xED => { s.psw ^= SPC_C; 3 }
+        // Bit mem ops: OR1, AND1, EOR1, MOV1, NOT1
+        0x0A | 0x2A | 0x4A | 0x6A | 0x8A | 0xAA | 0xCA | 0xEA => {
+            let w = spc_fetch16(mut s)
+            let a = w & 0x1FFF
+            let b = (w >> 13).to_u8()
+            let mv = (spc_read(mut s, a) >> b) & 1
+            let c: u8 = if (s.psw & SPC_C) != 0 { 1 } else { 0 }
+            match op {
+                0x0A => { if (c | mv) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }; 5 }
+                0x2A => { if (c | (mv ^ 1)) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }; 5 }
+                0x4A => { if (c & mv) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }; 4 }
+                0x6A => { if (c & (mv ^ 1)) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }; 4 }
+                0x8A => { if (c ^ mv) != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }; 5 }
+                0xAA => { if mv != 0 { s.psw |= SPC_C } else { s.psw &= ~SPC_C }; 4 }
+                0xCA => {
+                    let cur = spc_read(mut s, a)
+                    let nv = if c != 0 { cur | (1u8 << b) } else { cur & ~(1u8 << b) }
+                    spc_write(mut s, a, nv)
+                    6
+                }
+                _ => {
+                    let cur = spc_read(mut s, a)
+                    spc_write(mut s, a, cur ^ (1u8 << b))
+                    5
+                }
+            }
+        }
+        // TSET1 / TCLR1
+        0x0E => { let a = spc_fetch16(mut s); let v = spc_read(mut s, a); spc_set_zn(mut s, s.a - v); spc_write(mut s, a, v | s.a); 6 }
+        0x4E => { let a = spc_fetch16(mut s); let v = spc_read(mut s, a); spc_set_zn(mut s, s.a - v); spc_write(mut s, a, v & ~s.a); 6 }
+        // TCALL 0..15
+        0x01 | 0x11 | 0x21 | 0x31 | 0x41 | 0x51 | 0x61 | 0x71
+        | 0x81 | 0x91 | 0xA1 | 0xB1 | 0xC1 | 0xD1 | 0xE1 | 0xF1 => {
+            let n = (op >> 4).to_u16()
+            let vec = 0xFFDE - n * 2
+            spc_push(mut s, (s.pc >> 8).to_u8())
+            spc_push(mut s, (s.pc & 0xFF).to_u8())
+            let lo = spc_read(mut s, vec).to_u16()
+            let hi = spc_read(mut s, vec + 1).to_u16()
+            s.pc = lo | (hi << 8)
+            8
+        }
+        0x0F => { // BRK
+            spc_push(mut s, (s.pc >> 8).to_u8())
+            spc_push(mut s, (s.pc & 0xFF).to_u8())
+            spc_push(mut s, s.psw)
+            s.psw |= SPC_B
+            s.psw &= ~SPC_I
+            let lo = spc_read(mut s, 0xFFDE).to_u16()
+            let hi = spc_read(mut s, 0xFFDF).to_u16()
+            s.pc = lo | (hi << 8)
+            8
+        }
+        0x4F => { // PCALL
+            let u = spc_fetch(mut s).to_u16()
+            spc_push(mut s, (s.pc >> 8).to_u8())
+            spc_push(mut s, (s.pc & 0xFF).to_u8())
+            s.pc = 0xFF00 | u
+            6
+        }
+        0x3F => { // CALL abs
+            let target = spc_fetch16(mut s)
+            spc_push(mut s, (s.pc >> 8).to_u8())
+            spc_push(mut s, (s.pc & 0xFF).to_u8())
+            s.pc = target
+            8
+        }
+        0x6F => { // RET
+            let lo = spc_pop(mut s).to_u16()
+            let hi = spc_pop(mut s).to_u16()
+            s.pc = lo | (hi << 8)
+            5
+        }
+        0x7F => { // RETI
+            s.psw = spc_pop(mut s)
+            let lo = spc_pop(mut s).to_u16()
+            let hi = spc_pop(mut s).to_u16()
+            s.pc = lo | (hi << 8)
+            6
+        }
+        0x5F => { s.pc = spc_fetch16(mut s); 3 } // JMP abs
+        0x1F => { // JMP [abs+X]
+            let ptr = spc_fetch16(mut s) + s.x.to_u16()
+            let lo = spc_read(mut s, ptr).to_u16()
+            let hi = spc_read(mut s, ptr + 1).to_u16()
+            s.pc = lo | (hi << 8)
+            6
+        }
+        // Push / Pop
+        0x0D => { spc_push(mut s, s.psw); 4 }
+        0x2D => { spc_push(mut s, s.a); 4 }
+        0x4D => { spc_push(mut s, s.x); 4 }
+        0x6D => { spc_push(mut s, s.y); 4 }
+        0x8E => { s.psw = spc_pop(mut s); 4 }
+        0xAE => { s.a = spc_pop(mut s); 4 }
+        0xCE => { s.x = spc_pop(mut s); 4 }
+        0xEE => { s.y = spc_pop(mut s); 4 }
+        // ALU groups (OR=0, AND=1, EOR=2, CMP=3, ADC=4, SBC=5)
+        0x08 | 0x28 | 0x48 | 0x68 | 0x88 | 0xA8 => {
+            let g = op >> 5
+            let v = spc_fetch(mut s)
+            s.a = spc_alu(mut s, g, s.a, v)
+            2
+        }
+        0x06 | 0x26 | 0x46 | 0x66 | 0x86 | 0xA6 => {
+            let g = op >> 5
+            let v = spc_read(mut s, spc_dp(s, s.x))
+            s.a = spc_alu(mut s, g, s.a, v)
+            3
+        }
+        0x04 | 0x24 | 0x44 | 0x64 | 0x84 | 0xA4 => {
+            let g = op >> 5
+            let v = spc_read(mut s, spc_dp(s, spc_fetch(mut s)))
+            s.a = spc_alu(mut s, g, s.a, v)
+            3
+        }
+        0x14 | 0x34 | 0x54 | 0x74 | 0x94 | 0xB4 => {
+            let g = op >> 5
+            let d = spc_fetch(mut s) + s.x
+            let v = spc_read(mut s, spc_dp(s, d))
+            s.a = spc_alu(mut s, g, s.a, v)
+            4
+        }
+        0x05 | 0x25 | 0x45 | 0x65 | 0x85 | 0xA5 => {
+            let g = op >> 5
+            let a = spc_fetch16(mut s)
+            let v = spc_read(mut s, a)
+            s.a = spc_alu(mut s, g, s.a, v)
+            4
+        }
+        0x15 | 0x35 | 0x55 | 0x75 | 0x95 | 0xB5 => {
+            let g = op >> 5
+            let a = spc_fetch16(mut s) + s.x.to_u16()
+            let v = spc_read(mut s, a)
+            s.a = spc_alu(mut s, g, s.a, v)
+            5
+        }
+        0x16 | 0x36 | 0x56 | 0x76 | 0x96 | 0xB6 => {
+            let g = op >> 5
+            let a = spc_fetch16(mut s) + s.y.to_u16()
+            let v = spc_read(mut s, a)
+            s.a = spc_alu(mut s, g, s.a, v)
+            5
+        }
+        0x07 | 0x27 | 0x47 | 0x67 | 0x87 | 0xA7 => {
+            let g = op >> 5
+            let d = spc_fetch(mut s) + s.x
+            let a = spc_read16_dp(mut s, d)
+            let v = spc_read(mut s, a)
+            s.a = spc_alu(mut s, g, s.a, v)
+            6
+        }
+        0x17 | 0x37 | 0x57 | 0x77 | 0x97 | 0xB7 => {
+            let g = op >> 5
+            let d = spc_fetch(mut s)
+            let a = spc_read16_dp(mut s, d) + s.y.to_u16()
+            let v = spc_read(mut s, a)
+            s.a = spc_alu(mut s, g, s.a, v)
+            6
+        }
+        0x09 | 0x29 | 0x49 | 0x69 | 0x89 | 0xA9 => {
+            let g = op >> 5
+            let src = spc_read(mut s, spc_dp(s, spc_fetch(mut s)))
+            let dst_addr = spc_dp(s, spc_fetch(mut s))
+            let dst = spc_read(mut s, dst_addr)
+            let r = spc_alu(mut s, g, dst, src)
+            if g != 3 { spc_write(mut s, dst_addr, r) }
+            6
+        }
+        0x18 | 0x38 | 0x58 | 0x78 | 0x98 | 0xB8 => {
+            let g = op >> 5
+            let imm = spc_fetch(mut s)
+            let dst_addr = spc_dp(s, spc_fetch(mut s))
+            let dst = spc_read(mut s, dst_addr)
+            let r = spc_alu(mut s, g, dst, imm)
+            if g != 3 { spc_write(mut s, dst_addr, r) }
+            5
+        }
+        0x19 | 0x39 | 0x59 | 0x79 | 0x99 | 0xB9 => {
+            let g = op >> 5
+            let src = spc_read(mut s, spc_dp(s, s.y))
+            let dst_addr = spc_dp(s, s.x)
+            let dst = spc_read(mut s, dst_addr)
+            let r = spc_alu(mut s, g, dst, src)
+            if g != 3 { spc_write(mut s, dst_addr, r) }
+            5
+        }
+        // CMP X / Y
+        0xC8 => { let v = spc_fetch(mut s); spc_cmp(mut s, s.x, v); 2 }
+        0x3E => { let v = spc_read(mut s, spc_dp(s, spc_fetch(mut s))); spc_cmp(mut s, s.x, v); 3 }
+        0x1E => { let a = spc_fetch16(mut s); let v = spc_read(mut s, a); spc_cmp(mut s, s.x, v); 4 }
+        0xAD => { let v = spc_fetch(mut s); spc_cmp(mut s, s.y, v); 2 }
+        0x7E => { let v = spc_read(mut s, spc_dp(s, spc_fetch(mut s))); spc_cmp(mut s, s.y, v); 3 }
+        0x5E => { let a = spc_fetch16(mut s); let v = spc_read(mut s, a); spc_cmp(mut s, s.y, v); 4 }
+        // Shifts / rotates / INC / DEC
+        0x1C => { s.a = spc_asl(mut s, s.a); 2 }
+        0x0B => { let a = spc_dp(s, spc_fetch(mut s)); let v = spc_asl(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 4 }
+        0x1B => { let a = spc_dp(s, spc_fetch(mut s) + s.x); let v = spc_asl(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x0C => { let a = spc_fetch16(mut s); let v = spc_asl(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x3C => { s.a = spc_rol(mut s, s.a); 2 }
+        0x2B => { let a = spc_dp(s, spc_fetch(mut s)); let v = spc_rol(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 4 }
+        0x3B => { let a = spc_dp(s, spc_fetch(mut s) + s.x); let v = spc_rol(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x2C => { let a = spc_fetch16(mut s); let v = spc_rol(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x5C => { s.a = spc_lsr(mut s, s.a); 2 }
+        0x4B => { let a = spc_dp(s, spc_fetch(mut s)); let v = spc_lsr(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 4 }
+        0x5B => { let a = spc_dp(s, spc_fetch(mut s) + s.x); let v = spc_lsr(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x4C => { let a = spc_fetch16(mut s); let v = spc_lsr(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x7C => { s.a = spc_ror(mut s, s.a); 2 }
+        0x6B => { let a = spc_dp(s, spc_fetch(mut s)); let v = spc_ror(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 4 }
+        0x7B => { let a = spc_dp(s, spc_fetch(mut s) + s.x); let v = spc_ror(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x6C => { let a = spc_fetch16(mut s); let v = spc_ror(mut s, spc_read(mut s, a)); spc_write(mut s, a, v); 5 }
+        0x9C => { s.a -= 1; spc_set_zn(mut s, s.a); 2 }
+        0xBC => { s.a += 1; spc_set_zn(mut s, s.a); 2 }
+        0x1D => { s.x -= 1; spc_set_zn(mut s, s.x); 2 }
+        0x3D => { s.x += 1; spc_set_zn(mut s, s.x); 2 }
+        0xDC => { s.y -= 1; spc_set_zn(mut s, s.y); 2 }
+        0xFC => { s.y += 1; spc_set_zn(mut s, s.y); 2 }
+        0x8B => { let a = spc_dp(s, spc_fetch(mut s)); let v = spc_read(mut s, a) - 1; spc_set_zn(mut s, v); spc_write(mut s, a, v); 4 }
+        0x9B => { let a = spc_dp(s, spc_fetch(mut s) + s.x); let v = spc_read(mut s, a) - 1; spc_set_zn(mut s, v); spc_write(mut s, a, v); 5 }
+        0x8C => { let a = spc_fetch16(mut s); let v = spc_read(mut s, a) - 1; spc_set_zn(mut s, v); spc_write(mut s, a, v); 5 }
+        0xAB => { let a = spc_dp(s, spc_fetch(mut s)); let v = spc_read(mut s, a) + 1; spc_set_zn(mut s, v); spc_write(mut s, a, v); 4 }
+        0xBB => { let a = spc_dp(s, spc_fetch(mut s) + s.x); let v = spc_read(mut s, a) + 1; spc_set_zn(mut s, v); spc_write(mut s, a, v); 5 }
+        0xAC => { let a = spc_fetch16(mut s); let v = spc_read(mut s, a) + 1; spc_set_zn(mut s, v); spc_write(mut s, a, v); 5 }
+        // MOV loads
+        0xE8 => { s.a = spc_fetch(mut s); spc_set_zn(mut s, s.a); 2 }
+        0xE6 => { s.a = spc_read(mut s, spc_dp(s, s.x)); spc_set_zn(mut s, s.a); 3 }
+        0xBF => { s.a = spc_read(mut s, spc_dp(s, s.x)); s.x += 1; spc_set_zn(mut s, s.a); 4 }
+        0xE4 => { s.a = spc_read(mut s, spc_dp(s, spc_fetch(mut s))); spc_set_zn(mut s, s.a); 3 }
+        0xF4 => { s.a = spc_read(mut s, spc_dp(s, spc_fetch(mut s) + s.x)); spc_set_zn(mut s, s.a); 4 }
+        0xE5 => { let a = spc_fetch16(mut s); s.a = spc_read(mut s, a); spc_set_zn(mut s, s.a); 4 }
+        0xF5 => { let a = spc_fetch16(mut s) + s.x.to_u16(); s.a = spc_read(mut s, a); spc_set_zn(mut s, s.a); 5 }
+        0xF6 => { let a = spc_fetch16(mut s) + s.y.to_u16(); s.a = spc_read(mut s, a); spc_set_zn(mut s, s.a); 5 }
+        0xE7 => { let d = spc_fetch(mut s) + s.x; let a = spc_read16_dp(mut s, d); s.a = spc_read(mut s, a); spc_set_zn(mut s, s.a); 6 }
+        0xF7 => { let d = spc_fetch(mut s); let a = spc_read16_dp(mut s, d) + s.y.to_u16(); s.a = spc_read(mut s, a); spc_set_zn(mut s, s.a); 6 }
+        0xCD => { s.x = spc_fetch(mut s); spc_set_zn(mut s, s.x); 2 }
+        0xF8 => { s.x = spc_read(mut s, spc_dp(s, spc_fetch(mut s))); spc_set_zn(mut s, s.x); 3 }
+        0xF9 => { s.x = spc_read(mut s, spc_dp(s, spc_fetch(mut s) + s.y)); spc_set_zn(mut s, s.x); 4 }
+        0xE9 => { let a = spc_fetch16(mut s); s.x = spc_read(mut s, a); spc_set_zn(mut s, s.x); 4 }
+        0x8D => { s.y = spc_fetch(mut s); spc_set_zn(mut s, s.y); 2 }
+        0xEB => { s.y = spc_read(mut s, spc_dp(s, spc_fetch(mut s))); spc_set_zn(mut s, s.y); 3 }
+        0xFB => { s.y = spc_read(mut s, spc_dp(s, spc_fetch(mut s) + s.x)); spc_set_zn(mut s, s.y); 4 }
+        0xEC => { let a = spc_fetch16(mut s); s.y = spc_read(mut s, a); spc_set_zn(mut s, s.y); 4 }
+        // MOV stores
+        0xC6 => { spc_write(mut s, spc_dp(s, s.x), s.a); 4 }
+        0xAF => { spc_write(mut s, spc_dp(s, s.x), s.a); s.x += 1; 4 }
+        0xC4 => { let d = spc_fetch(mut s); spc_write(mut s, spc_dp(s, d), s.a); 4 }
+        0xD4 => { let d = spc_fetch(mut s) + s.x; spc_write(mut s, spc_dp(s, d), s.a); 5 }
+        0xC5 => { let a = spc_fetch16(mut s); spc_write(mut s, a, s.a); 5 }
+        0xD5 => { let a = spc_fetch16(mut s) + s.x.to_u16(); spc_write(mut s, a, s.a); 6 }
+        0xD6 => { let a = spc_fetch16(mut s) + s.y.to_u16(); spc_write(mut s, a, s.a); 6 }
+        0xC7 => { let d = spc_fetch(mut s) + s.x; let a = spc_read16_dp(mut s, d); spc_write(mut s, a, s.a); 7 }
+        0xD7 => { let d = spc_fetch(mut s); let a = spc_read16_dp(mut s, d) + s.y.to_u16(); spc_write(mut s, a, s.a); 7 }
+        0xD8 => { let d = spc_fetch(mut s); spc_write(mut s, spc_dp(s, d), s.x); 4 }
+        0xD9 => { let d = spc_fetch(mut s) + s.y; spc_write(mut s, spc_dp(s, d), s.x); 5 }
+        0xC9 => { let a = spc_fetch16(mut s); spc_write(mut s, a, s.x); 5 }
+        0xCB => { let d = spc_fetch(mut s); spc_write(mut s, spc_dp(s, d), s.y); 4 }
+        0xDB => { let d = spc_fetch(mut s) + s.x; spc_write(mut s, spc_dp(s, d), s.y); 5 }
+        0xCC => { let a = spc_fetch16(mut s); spc_write(mut s, a, s.y); 5 }
+        0x8F => { let imm = spc_fetch(mut s); let d = spc_fetch(mut s); spc_write(mut s, spc_dp(s, d), imm); 5 }
+        0xFA => { let src = spc_fetch(mut s); let dst = spc_fetch(mut s); let v = spc_read(mut s, spc_dp(s, src)); spc_write(mut s, spc_dp(s, dst), v); 5 }
+        // Register transfers
+        0x5D => { s.x = s.a; spc_set_zn(mut s, s.x); 2 }
+        0x7D => { s.a = s.x; spc_set_zn(mut s, s.a); 2 }
+        0x9D => { s.x = s.sp; spc_set_zn(mut s, s.x); 2 }
+        0xBD => { s.sp = s.x; 2 }
+        0xDD => { s.a = s.y; spc_set_zn(mut s, s.a); 2 }
+        0xFD => { s.y = s.a; spc_set_zn(mut s, s.y); 2 }
+        // 16-bit YA ops
+        0xBA => {
+            let w = spc_read16_dp(mut s, spc_fetch(mut s))
+            s.a = (w & 0xFF).to_u8()
+            s.y = (w >> 8).to_u8()
+            s.psw &= ~(SPC_Z | SPC_N)
+            if w == 0 { s.psw |= SPC_Z }
+            if (w & 0x8000) != 0 { s.psw |= SPC_N }
+            5
+        }
+        0xDA => {
+            let d = spc_fetch(mut s)
+            let w = s.a.to_u16() | (s.y.to_u16() << 8)
+            spc_write16_dp(mut s, d, w)
+            5
+        }
+        0x1A => {
+            let d = spc_fetch(mut s)
+            let w = spc_read16_dp(mut s, d) - 1
+            spc_write16_dp(mut s, d, w)
+            s.psw &= ~(SPC_Z | SPC_N)
+            if w == 0 { s.psw |= SPC_Z }
+            if (w & 0x8000) != 0 { s.psw |= SPC_N }
+            6
+        }
+        0x3A => {
+            let d = spc_fetch(mut s)
+            let w = spc_read16_dp(mut s, d) + 1
+            spc_write16_dp(mut s, d, w)
+            s.psw &= ~(SPC_Z | SPC_N)
+            if w == 0 { s.psw |= SPC_Z }
+            if (w & 0x8000) != 0 { s.psw |= SPC_N }
+            6
+        }
+        0x5A => {
+            let ya = s.a.to_u16() | (s.y.to_u16() << 8)
+            let w = spc_read16_dp(mut s, spc_fetch(mut s))
+            let r = ya - w
+            s.psw &= ~(SPC_C | SPC_Z | SPC_N)
+            if ya >= w { s.psw |= SPC_C }
+            if r == 0 { s.psw |= SPC_Z }
+            if (r & 0x8000) != 0 { s.psw |= SPC_N }
+            4
+        }
+        0x7A | 0x9A => {
+            let ya = s.a.to_u16() | (s.y.to_u16() << 8)
+            let raw = spc_read16_dp(mut s, spc_fetch(mut s))
+            let b = if op == 0x9A { raw ^ 0xFFFF } else { raw }
+            let cin: u32 = if op == 0x9A { 1 } else { 0 }
+            let sum = ya.to_u32() + b.to_u32() + cin
+            let r = (sum & 0xFFFF).to_u16()
+            s.psw &= ~(SPC_C | SPC_V | SPC_H | SPC_Z | SPC_N)
+            if sum > 0xFFFF { s.psw |= SPC_C }
+            if ((~(ya ^ b)) & (ya ^ r) & 0x8000) != 0 { s.psw |= SPC_V }
+            if ((ya & 0x0FFF) + (b & 0x0FFF) + cin.to_u16()) > 0x0FFF { s.psw |= SPC_H }
+            if r == 0 { s.psw |= SPC_Z }
+            if (r & 0x8000) != 0 { s.psw |= SPC_N }
+            s.a = (r & 0xFF).to_u8()
+            s.y = (r >> 8).to_u8()
+            5
+        }
+        // MUL / DIV / XCN / DAA / DAS
+        0xCF => {
+            let prod = s.y.to_u16() * s.a.to_u16()
+            s.a = (prod & 0xFF).to_u8()
+            s.y = (prod >> 8).to_u8()
+            spc_set_zn(mut s, s.y)
+            9
+        }
+        0x9E => {
+            let ya = s.a.to_u32() | (s.y.to_u32() << 8)
+            let x = s.x.to_u32()
+            s.psw &= ~(SPC_V | SPC_H)
+            if s.y >= s.x { s.psw |= SPC_V }
+            if (s.y & 0x0F) >= (s.x & 0x0F) { s.psw |= SPC_H }
+            if s.y.to_u32() < x * 2 && x > 0 {
+                s.a = (ya / x).to_u8()
+                s.y = (ya % x).to_u8()
+            } else if x > 0 {
+                s.a = (255 - ((ya - (x << 9)) / (256 - x))).to_u8()
+                s.y = (x + ((ya - (x << 9)) % (256 - x))).to_u8()
+            } else {
+                s.a = 0xFF
+                s.y = s.a
+            }
+            spc_set_zn(mut s, s.a)
+            12
+        }
+        0x9F => { s.a = (s.a >> 4) | (s.a << 4); spc_set_zn(mut s, s.a); 5 }
+        0xDF => {
+            if (s.psw & SPC_C) != 0 || s.a > 0x99 { s.a += 0x60; s.psw |= SPC_C }
+            if (s.psw & SPC_H) != 0 || (s.a & 0x0F) > 0x09 { s.a += 0x06 }
+            spc_set_zn(mut s, s.a)
+            3
+        }
+        0xBE => {
+            if (s.psw & SPC_C) == 0 || s.a > 0x99 { s.a -= 0x60; s.psw &= ~SPC_C }
+            if (s.psw & SPC_H) == 0 || (s.a & 0x0F) > 0x09 { s.a -= 0x06 }
+            spc_set_zn(mut s, s.a)
+            3
+        }
+    }
+    spc_tick_timers(mut s, cyc)
+    cyc
+}
+
+/// Run SPC700 for `spc_cycles` clock ticks (~1.024 MHz).
+pub fn spc_run(mut s: Spc, spc_cycles: i64) {
+    s.cycle_acc += spc_cycles
+    while s.cycle_acc > 0 {
+        let used = spc_step(mut s).to_i64()
+        s.cycle_acc -= used
+    }
+}

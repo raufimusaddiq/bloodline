@@ -1,0 +1,68 @@
+namespace nes
+
+priv fn make_test_rom() -> Vec<u8> {
+    let rom = Vec.filled(16 + 16384, 0u8)
+    rom[0] = 'N'
+    rom[1] = 'E'
+    rom[2] = 'S'
+    rom[3] = 0x1A
+    rom[4] = 1 // 16KB PRG
+    rom[5] = 0 // CHR-RAM
+    rom[6] = 0x02 // battery PRG-RAM
+    // Program at $8000: write palette $3F00 = 0x16, reset v to $0000, turn on pulse 1, store $5A to $6000, loop.
+    let prog: [u8; 29] = [
+        0xA9, 0x3F, 0x8D, 0x06, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x16, 0x8D, 0x07, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x00, 0x8D, 0x06, 0x20,
+        0xA9, 0x01, 0x8D, 0x15,
+    ]
+    let p2: [u8; 24] = [
+        0x40, 0xA9, 0xBF, 0x8D, 0x00, 0x40,
+        0xA9, 0xA0, 0x8D, 0x02, 0x40,
+        0xA9, 0x08, 0x8D, 0x03, 0x40,
+        0xA9, 0x5A, 0x8D, 0x00, 0x60,
+        0x4C, 0x32, 0x80,
+    ]
+    for i in 0..prog.len() { rom[16 + i] = prog[i] }
+    for i in 0..p2.len() { rom[16 + prog.len() + i] = p2[i] }
+    // Reset vector -> $8000
+    rom[16 + 0x3FFC] = 0x00
+    rom[16 + 0x3FFD] = 0x80
+    rom
+}
+
+test "a loaded NES game runs, renders, plays audio, saves, and resets" {
+    let c = Core.new()
+    let rom = make_test_rom()
+    assert c.load(1, rom)
+    assert c.frame_rate() > 60.0 && c.frame_rate() < 60.2
+    c.buttons(0, 0x09)
+    c.buttons(1, 0x06)
+    assert c.m.pad[0] == 0x09 && c.m.pad[1] == 0x06
+    assert c.run_frame() == 0
+    assert c.m.ppu.frame[256 * 10] == PPU_PALETTE[0x16]
+    let audio = Vec.filled(4000, 0.0f32)
+    let got = c.take_audio(mut audio.items.slice_mut(0, 4000))
+    assert got > 700 && got < 760
+    assert c.run_frame() == 0
+    assert c.m.ppu.frame[0] == PPU_PALETTE[0x16]
+    let next = c.take_audio(mut audio.items.slice_mut(0, 4000))
+    assert next > 790 && next < 810
+    assert c.save_size(0) == 8192 && c.save_size(1) == 0
+    assert c.m.cart.changed > 0
+    let save = Vec.filled(8192, 0u8)
+    assert c.save_read(0, mut save.items.slice_mut(0, 8192)) == 8192
+    assert save[0] == 0x5A
+    c.reset()
+    assert c.run_frame() == 0
+}
+
+test "bad NES files are refused with plain errors" {
+    let c = Core.new()
+    assert !c.load(1, [1u8, 2, 3, 4])
+    assert c.error.len() > 0
+    assert c.run_frame() == 2
+    assert !c.load(5, [1u8, 2, 3])
+}

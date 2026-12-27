@@ -1,0 +1,56 @@
+namespace nes
+
+test "APU pulse 1 and pulse 2 sweep negate differ and status tracks length" {
+    let a = Apu.new()
+    apu_write(mut a, 0x4015, 0x03)
+    apu_write(mut a, 0x4000, 0xBF) // constant vol 15, halt
+    apu_write(mut a, 0x4001, 0x88) // sweep enabled, negate, shift 0
+    apu_write(mut a, 0x4002, 0x80)
+    apu_write(mut a, 0x4003, 0x08) // load length
+    apu_write(mut a, 0x4004, 0xBF)
+    apu_write(mut a, 0x4005, 0x88)
+    apu_write(mut a, 0x4006, 0x80)
+    apu_write(mut a, 0x4007, 0x08)
+    assert (apu_read_status(mut a) & 0x03) == 0x03
+    // Pulse 1 one's complement (-delta-1), Pulse 2 two's complement (-delta)
+    assert apu_sweep_target(a, 0) == -1
+    assert apu_sweep_target(a, 1) == 0
+}
+
+test "APU 4-step frame counter raises IRQ and produces ~800 stereo frames per video frame" {
+    let a = Apu.new()
+    apu_write(mut a, 0x4017, 0x00) // 4-step, IRQ enabled
+    apu_write(mut a, 0x4015, 0x01)
+    apu_write(mut a, 0x4000, 0xBF)
+    apu_write(mut a, 0x4002, 0xA0)
+    apu_write(mut a, 0x4003, 0x08)
+    apu_step(mut a, 29780)
+    let buf = Vec.filled(4096, 0.0f32)
+    let got = apu_take(mut a, mut buf.items.slice_mut(0, 4096))
+    let stereo_frames = got / 2
+    assert stereo_frames > 790 && stereo_frames < 810
+    apu_step(mut a, 50)
+    assert apu_irq_pending(a)
+    let nonzero = false
+    for i in 0..got {
+        if buf[i] != 0.0 { nonzero = true }
+    }
+    assert nonzero
+    // Reading $4015 clears frame IRQ
+    let st = apu_read_status(mut a)
+    assert (st & 0x40) != 0
+    assert !apu_irq_pending(a)
+}
+
+test "APU DMC sample fetch and IRQ" {
+    let a = Apu.new()
+    apu_write(mut a, 0x4010, 0x8F) // IRQ on, fastest rate
+    apu_write(mut a, 0x4012, 0x00) // $C000
+    apu_write(mut a, 0x4013, 0x00) // 1 byte
+    apu_write(mut a, 0x4015, 0x10)
+    assert a.d_need_read
+    apu_supply_dmc(mut a, 0xAA)
+    assert !a.d_need_read
+    assert a.d_irq
+    assert (apu_read_status(mut a) & 0x80) != 0
+}

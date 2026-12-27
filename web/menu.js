@@ -3,12 +3,12 @@
 (() => {
 "use strict";
 const base = new URL(".", document.currentScript.src);
-const SCREENS = { home: 1, psx: 2, gba: 3, pause: 4, saves: 5, message: 6, loading: 7 };
+const SCREENS = { home: 1, psx: 2, gba: 3, pause: 4, saves: 5, message: 6, loading: 7, nes: 8, snes: 9 };
 const FLAGS = { bios: 1, sound: 2, fullscreen: 4, still: 8, resume: 16, sticks: 32, analog: 64, disc: 128, picture: 256, twice: 512, four: 1024 };
 const SLOTS = { message: 0, game: 1 };
 const KEYS = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Escape: 6 };
 const ACTIONS = [null, "psx", "gba", "open", "biosLoad", "biosRemove", "saves", "back", "resume", "reset", "sound",
-  "fullscreen", "home", "export", "import", "ok", "analog", "disc", "picture"];
+  "fullscreen", "home", "export", "import", "ok", "analog", "disc", "picture", "nes", "snes"];
 // font(slot, bytes), once at start: slot 0 is the one font the menu uses.
 const FONTS = ["text.sdf"];
 const SOUND_FRAMES = 48000;

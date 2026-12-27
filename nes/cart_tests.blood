@@ -1,0 +1,194 @@
+namespace nes
+
+priv fn make_ines(prg_16k: u8, chr_8k: u8, flags6: u8, flags7: u8) -> Vec<u8> {
+    let out = Vec.filled(16 + prg_16k.to_u64() * 16384 + chr_8k.to_u64() * 8192, 0u8)
+    out[0] = 'N'
+    out[1] = 'E'
+    out[2] = 'S'
+    out[3] = 0x1A
+    out[4] = prg_16k
+    out[5] = chr_8k
+    out[6] = flags6
+    out[7] = flags7
+    out
+}
+
+test "header validation refuses bad, truncated, and unsupported mappers" {
+    let c = Cart.new()
+    assert cart_load(mut c, [1u8, 2, 3]) is .Err(_)
+    let bad_magic = make_ines(1, 0, 0, 0)
+    bad_magic[0] = 'X'
+    assert cart_load(mut c, bad_magic) is .Err(_)
+    // Unsupported mapper 5 (MMC5)
+    let mmc5 = make_ines(1, 0, 0x50, 0)
+    assert cart_load(mut c, mmc5) is .Err(_)
+    // Truncated ROM
+    let short = make_ines(1, 0, 0, 0)
+    assert cart_load(mut c, short.view_of()[0..100]) is .Err(_)
+    // DiskDude dirty bytes in 12..15 should mask flags7 to 0 (mapper 0, not 0x40)
+    let dirty = make_ines(1, 0, 0, 0x40)
+    dirty[12] = 'D'
+    assert cart_load(mut c, dirty) is .Ok(_)
+    assert c.mapper == 0
+}
+
+test "mapper 0 NROM mirrors 16KB PRG and supports CHR-RAM" {
+    let rom = make_ines(1, 0, 0x01, 0) // vertical mirroring, CHR-RAM
+    rom[16] = 0xAB
+    rom[16 + 0x3FFF] = 0xCD
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert c.mirroring == CART_MIRROR_V
+    assert c.chr_is_ram
+    assert cart_cpu_read(c, 0x8000) == 0xAB
+    assert cart_cpu_read(c, 0xC000) == 0xAB
+    assert cart_cpu_read(c, 0xFFFF) == 0xCD
+    cart_chr_write(mut c, 0x0123, 0x55)
+    assert cart_chr_read(c, 0x0123) == 0x55
+}
+
+priv fn m1_shift_write(mut c: Cart, addr: u16, val: u8) {
+    for i in 0..5u8 {
+        cart_cpu_write(mut c, addr, (val >> i) & 1)
+    }
+}
+
+test "mapper 1 MMC1 shift register switches PRG, CHR, and mirroring" {
+    let rom = make_ines(4, 2, 0x10, 0)
+    for b in 0..4u64 { rom[16 + b * 16384] = (b + 1).to_u8() }
+    for b in 0..4u64 { rom[16 + 65536 + b * 4096] = (b + 0x10).to_u8() }
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    // Default mode 3: $8000 switchable, $C000 fixed last bank (4)
+    assert cart_cpu_read(c, 0x8000) == 1
+    assert cart_cpu_read(c, 0xC000) == 4
+    // Switch PRG bank to 2
+    m1_shift_write(mut c, 0xE000, 2)
+    assert cart_cpu_read(c, 0x8000) == 3
+    assert cart_cpu_read(c, 0xC000) == 4
+    // Control: 4KB CHR mode + single-screen high
+    m1_shift_write(mut c, 0x8000, 0x1D)
+    assert c.mirroring == CART_MIRROR_SINGLE1
+    m1_shift_write(mut c, 0xA000, 1)
+    m1_shift_write(mut c, 0xC000, 3)
+    assert cart_chr_read(c, 0x0000) == 0x11
+    assert cart_chr_read(c, 0x1000) == 0x13
+    // Reset via bit 7
+    cart_cpu_write(mut c, 0x8000, 0x80)
+    assert (c.m1_ctrl & 0x0C) == 0x0C
+}
+
+test "mapper 2 UxROM, 3 CNROM, 7 AxROM, 11, 66, and 71" {
+    // UxROM
+    let r2 = make_ines(4, 0, 0x20, 0)
+    for b in 0..4u64 { r2[16 + b * 16384] = (0x20 + b).to_u8() }
+    let c = Cart.new()
+    assert cart_load(mut c, r2) is .Ok(_)
+    cart_cpu_write(mut c, 0x8000, 2)
+    assert cart_cpu_read(c, 0x8000) == 0x22
+    assert cart_cpu_read(c, 0xC000) == 0x23
+    // CNROM
+    let r3 = make_ines(1, 4, 0x30, 0)
+    for b in 0..4u64 { r3[16 + 16384 + b * 8192] = (0x30 + b).to_u8() }
+    assert cart_load(mut c, r3) is .Ok(_)
+    cart_cpu_write(mut c, 0x8000, 3)
+    assert cart_chr_read(c, 0x0000) == 0x33
+    // AxROM
+    let r7 = make_ines(4, 0, 0x70, 0)
+    r7[16] = 0x71
+    r7[16 + 32768] = 0x72
+    assert cart_load(mut c, r7) is .Ok(_)
+    cart_cpu_write(mut c, 0x8000, 0x11)
+    assert cart_cpu_read(c, 0x8000) == 0x72
+    assert c.mirroring == CART_MIRROR_SINGLE1
+    // Color Dreams (11)
+    let r11 = make_ines(4, 2, 0xB0, 0)
+    r11[16 + 32768] = 0xB1
+    r11[16 + 65536 + 8192] = 0xB2
+    assert cart_load(mut c, r11) is .Ok(_)
+    cart_cpu_write(mut c, 0x8000, 0x11)
+    assert cart_cpu_read(c, 0x8000) == 0xB1
+    assert cart_chr_read(c, 0x0000) == 0xB2
+    // GxROM (66)
+    let r66 = make_ines(4, 2, 0x20, 0x40)
+    r66[16 + 32768] = 0x61
+    r66[16 + 65536 + 8192] = 0x62
+    assert cart_load(mut c, r66) is .Ok(_)
+    cart_cpu_write(mut c, 0x8000, 0x11)
+    assert cart_cpu_read(c, 0x8000) == 0x61
+    assert cart_chr_read(c, 0x0000) == 0x62
+    // Camerica (71)
+    let r71 = make_ines(4, 0, 0x70, 0x40)
+    for b in 0..4u64 { r71[16 + b * 16384] = (0x80 + b).to_u8() }
+    assert cart_load(mut c, r71) is .Ok(_)
+    cart_cpu_write(mut c, 0x9000, 0x10)
+    assert c.mirroring == CART_MIRROR_SINGLE1
+    cart_cpu_write(mut c, 0xC000, 1)
+    assert cart_cpu_read(c, 0x8000) == 0x81
+    assert cart_cpu_read(c, 0xC000) == 0x83
+}
+
+test "mapper 4 MMC3 banking and scanline IRQ counter" {
+    let rom = make_ines(4, 2, 0x40, 0)
+    for b in 0..8u64 { rom[16 + b * 8192] = (b + 1).to_u8() }
+    for b in 0..16u64 { rom[16 + 65536 + b * 1024] = (0xA0 + b).to_u8() }
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    // Bank select R6 = 2 -> $8000 maps bank 2 (value 3)
+    cart_cpu_write(mut c, 0x8000, 6)
+    cart_cpu_write(mut c, 0x8001, 2)
+    assert cart_cpu_read(c, 0x8000) == 3
+    assert cart_cpu_read(c, 0xE000) == 8
+    // CHR R2 = 5 -> $1000 maps 1KB bank 5
+    cart_cpu_write(mut c, 0x8000, 2)
+    cart_cpu_write(mut c, 0x8001, 5)
+    assert cart_chr_read(c, 0x1000) == 0xA5
+    // Mirroring
+    cart_cpu_write(mut c, 0xA000, 0)
+    assert c.mirroring == CART_MIRROR_V
+    cart_cpu_write(mut c, 0xA000, 1)
+    assert c.mirroring == CART_MIRROR_H
+    // Scanline IRQ latch = 2, reload, enable
+    cart_cpu_write(mut c, 0xC000, 2)
+    cart_cpu_write(mut c, 0xC001, 0)
+    cart_cpu_write(mut c, 0xE001, 0)
+    cart_scanline_irq(mut c) // reloads to 2
+    assert !cart_irq_pending(c)
+    cart_scanline_irq(mut c) // 1
+    assert !cart_irq_pending(c)
+    cart_scanline_irq(mut c) // 0 -> IRQ
+    assert cart_irq_pending(c)
+    // Disable acknowledges IRQ
+    cart_cpu_write(mut c, 0xE000, 0)
+    assert !cart_irq_pending(c)
+}
+
+test "mapper 9 MMC2 and mapper 10 MMC4 CHR latches" {
+    let rom = make_ines(8, 2, 0x90, 0)
+    for b in 0..4u64 { rom[16 + 131072 + b * 4096] = (0x40 + b).to_u8() }
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    cart_cpu_write(mut c, 0xB000, 1) // FD0
+    cart_cpu_write(mut c, 0xC000, 2) // FE0
+    let _ = cart_chr_read_latch(mut c, 0x0FD8)
+    assert cart_chr_read(c, 0x0000) == 0x41
+    let _ = cart_chr_read_latch(mut c, 0x0FE8)
+    assert cart_chr_read(c, 0x0000) == 0x42
+}
+
+test "battery PRG-RAM persists and bumps dirty counter" {
+    let rom = make_ines(1, 0, 0x02, 0) // battery bit
+    let c = Cart.new()
+    assert cart_load(mut c, rom) is .Ok(_)
+    assert c.save_len == 8192
+    assert c.changed == 0
+    cart_cpu_write(mut c, 0x6010, 0x77)
+    assert cart_cpu_read(c, 0x6010) == 0x77
+    assert c.changed == 1
+    let buf = Vec.filled(8192, 0u8)
+    assert cart_save_read(c, mut buf.items.slice_mut(0, 8192)) == 8192
+    assert buf[0x10] == 0x77
+    buf[0x20] = 0x99
+    assert cart_load_save(mut c, buf)
+    assert cart_cpu_read(c, 0x6020) == 0x99
+}

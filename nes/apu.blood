@@ -1,0 +1,561 @@
+namespace nes
+
+// Ricoh 2A03 APU: Pulse 1/2, Triangle, Noise, DMC, frame counter, non-linear mixer -> 48 kHz stereo f32.
+
+pub const APU_OUT_RATE: f64 = 48000.0
+pub const APU_RING_FRAMES: u64 = 4096
+pub const APU_RING_MASK: u64 = 4095
+
+pub const APU_LEN_TABLE: [u8; 32] = [
+    10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+    12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30,
+]
+
+pub const APU_DUTY_TABLE: [u8; 32] = [
+    0, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 0, 0, 0,
+    1, 0, 0, 1, 1, 1, 1, 1,
+]
+
+pub const APU_TRI_TABLE: [u8; 32] = [
+    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+]
+
+pub const APU_NOISE_NTSC: [u16; 16] = [
+    4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068,
+]
+
+pub const APU_NOISE_PAL: [u16; 16] = [
+    4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778,
+]
+
+pub const APU_DMC_NTSC: [u16; 16] = [
+    428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54,
+]
+
+pub const APU_DMC_PAL: [u16; 16] = [
+    398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 96, 78, 66, 50,
+]
+
+pub struct Apu {
+    pub pal: bool
+    pub frame_mode: u8
+    pub irq_inhibit: bool
+    pub frame_irq: bool
+    pub frame_cycle: u32
+    // Pulse channels 0 and 1
+    pub p_enable: [bool; 2]
+    pub p_duty: [u8; 2]
+    pub p_halt: [bool; 2]
+    pub p_const_vol: [bool; 2]
+    pub p_vol: [u8; 2]
+    pub p_env_start: [bool; 2]
+    pub p_env_div: [u8; 2]
+    pub p_env_decay: [u8; 2]
+    pub p_sweep_en: [bool; 2]
+    pub p_sweep_period: [u8; 2]
+    pub p_sweep_neg: [bool; 2]
+    pub p_sweep_shift: [u8; 2]
+    pub p_sweep_reload: [bool; 2]
+    pub p_sweep_div: [u8; 2]
+    pub p_timer_period: [u16; 2]
+    pub p_timer: [u16; 2]
+    pub p_seq: [u8; 2]
+    pub p_len: [u8; 2]
+    // Triangle
+    pub t_enable: bool
+    pub t_ctrl: bool
+    pub t_reload_val: u8
+    pub t_linear: u8
+    pub t_reload: bool
+    pub t_timer_period: u16
+    pub t_timer: u16
+    pub t_seq: u8
+    pub t_len: u8
+    // Noise
+    pub n_enable: bool
+    pub n_halt: bool
+    pub n_const_vol: bool
+    pub n_vol: u8
+    pub n_env_start: bool
+    pub n_env_div: u8
+    pub n_env_decay: u8
+    pub n_mode: bool
+    pub n_timer_period: u16
+    pub n_timer: u16
+    pub n_lfsr: u16
+    pub n_len: u8
+    // DMC
+    pub d_enable: bool
+    pub d_irq_en: bool
+    pub d_loop: bool
+    pub d_irq: bool
+    pub d_rate: u16
+    pub d_timer: u16
+    pub d_output: u8
+    pub d_sample_addr: u16
+    pub d_sample_len: u16
+    pub d_cur_addr: u16
+    pub d_bytes_rem: u16
+    pub d_shift: u8
+    pub d_bits_rem: u8
+    pub d_silence: bool
+    pub d_sample_buf: u8
+    pub d_buf_empty: bool
+    pub d_need_read: bool
+    // Clocks & output ring buffer (interleaved stereo f32)
+    pub cpu_odd: bool
+    pub sample_acc: f64
+    pub hp_prev_in: f32
+    pub hp_prev_out: f32
+    pub ring: Vec<f32>
+    pub ring_head: u64
+    pub ring_count: u64
+}
+
+pub fn Apu.new() -> Apu {
+    Apu {
+        pal: false
+        frame_mode: 0
+        irq_inhibit: false
+        frame_irq: false
+        frame_cycle: 0
+        p_enable: [false; 2]
+        p_duty: [0; 2]
+        p_halt: [false; 2]
+        p_const_vol: [false; 2]
+        p_vol: [0; 2]
+        p_env_start: [false; 2]
+        p_env_div: [0; 2]
+        p_env_decay: [0; 2]
+        p_sweep_en: [false; 2]
+        p_sweep_period: [0; 2]
+        p_sweep_neg: [false; 2]
+        p_sweep_shift: [0; 2]
+        p_sweep_reload: [false; 2]
+        p_sweep_div: [0; 2]
+        p_timer_period: [0; 2]
+        p_timer: [0; 2]
+        p_seq: [0; 2]
+        p_len: [0; 2]
+        t_enable: false
+        t_ctrl: false
+        t_reload_val: 0
+        t_linear: 0
+        t_reload: false
+        t_timer_period: 0
+        t_timer: 0
+        t_seq: 0
+        t_len: 0
+        n_enable: false
+        n_halt: false
+        n_const_vol: false
+        n_vol: 0
+        n_env_start: false
+        n_env_div: 0
+        n_env_decay: 0
+        n_mode: false
+        n_timer_period: APU_NOISE_NTSC[0]
+        n_timer: 0
+        n_lfsr: 1
+        n_len: 0
+        d_enable: false
+        d_irq_en: false
+        d_loop: false
+        d_irq: false
+        d_rate: APU_DMC_NTSC[0]
+        d_timer: APU_DMC_NTSC[0]
+        d_output: 0
+        d_sample_addr: 0xC000
+        d_sample_len: 1
+        d_cur_addr: 0xC000
+        d_bytes_rem: 0
+        d_shift: 0
+        d_bits_rem: 8
+        d_silence: true
+        d_sample_buf: 0
+        d_buf_empty: true
+        d_need_read: false
+        cpu_odd: false
+        sample_acc: 0.0
+        hp_prev_in: 0.0
+        hp_prev_out: 0.0
+        ring: Vec.filled(APU_RING_FRAMES * 2, 0.0)
+        ring_head: 0
+        ring_count: 0
+    }
+}
+
+pub fn apu_reset(mut a: Apu) {
+    let pal = a.pal
+    a = Apu.new()
+    a.pal = pal
+}
+
+pub fn apu_irq_pending(a: Apu) -> bool {
+    a.frame_irq || a.d_irq
+}
+
+pub fn apu_read_status(mut a: Apu) -> u8 {
+    let v: u8 = 0
+    if a.p_len[0] > 0 { v |= 0x01 }
+    if a.p_len[1] > 0 { v |= 0x02 }
+    if a.t_len > 0 { v |= 0x04 }
+    if a.n_len > 0 { v |= 0x08 }
+    if a.d_bytes_rem > 0 { v |= 0x10 }
+    if a.frame_irq { v |= 0x40 }
+    if a.d_irq { v |= 0x80 }
+    a.frame_irq = false
+    v
+}
+
+priv fn apu_clock_envelopes(mut a: Apu) {
+    for i in 0..2u64 {
+        if a.p_env_start[i] {
+            a.p_env_start[i] = false
+            a.p_env_decay[i] = 15
+            a.p_env_div[i] = a.p_vol[i]
+        } else if a.p_env_div[i] > 0 {
+            a.p_env_div[i] -= 1
+        } else {
+            a.p_env_div[i] = a.p_vol[i]
+            if a.p_env_decay[i] > 0 {
+                a.p_env_decay[i] -= 1
+            } else if a.p_halt[i] {
+                a.p_env_decay[i] = 15
+            }
+        }
+    }
+    // Triangle linear counter
+    if a.t_reload {
+        a.t_linear = a.t_reload_val
+    } else if a.t_linear > 0 {
+        a.t_linear -= 1
+    }
+    if !a.t_ctrl { a.t_reload = false }
+    // Noise envelope
+    if a.n_env_start {
+        a.n_env_start = false
+        a.n_env_decay = 15
+        a.n_env_div = a.n_vol
+    } else if a.n_env_div > 0 {
+        a.n_env_div -= 1
+    } else {
+        a.n_env_div = a.n_vol
+        if a.n_env_decay > 0 {
+            a.n_env_decay -= 1
+        } else if a.n_halt {
+            a.n_env_decay = 15
+        }
+    }
+}
+
+priv fn apu_sweep_target(a: Apu, i: u64) -> i32 {
+    let cur = a.p_timer_period[i].to_i32()
+    let delta = cur >> a.p_sweep_shift[i].to_i32()
+    if a.p_sweep_neg[i] {
+        // Pulse 1 uses one's complement (-delta - 1); Pulse 2 uses two's complement (-delta).
+        cur - delta - (if i == 0 { 1 } else { 0 })
+    } else {
+        cur + delta
+    }
+}
+
+priv fn apu_clock_length_and_sweep(mut a: Apu) {
+    for i in 0..2u64 {
+        if !a.p_halt[i] && a.p_len[i] > 0 { a.p_len[i] -= 1 }
+        let target = apu_sweep_target(a, i)
+        let muting = a.p_timer_period[i] < 8 || target > 0x7FF
+        if a.p_sweep_div[i] == 0 && a.p_sweep_en[i] && a.p_sweep_shift[i] > 0 && !muting {
+            a.p_timer_period[i] = if target < 0 { 0 } else { target.to_u16() }
+        }
+        if a.p_sweep_div[i] == 0 || a.p_sweep_reload[i] {
+            a.p_sweep_div[i] = a.p_sweep_period[i]
+            a.p_sweep_reload[i] = false
+        } else {
+            a.p_sweep_div[i] -= 1
+        }
+    }
+    if !a.t_ctrl && a.t_len > 0 { a.t_len -= 1 }
+    if !a.n_halt && a.n_len > 0 { a.n_len -= 1 }
+}
+
+pub fn apu_write(mut a: Apu, addr: u16, val: u8) {
+    match addr {
+        0x4000 | 0x4004 => {
+            let i: u64 = if addr == 0x4000 { 0 } else { 1 }
+            a.p_duty[i] = val >> 6
+            a.p_halt[i] = (val & 0x20) != 0
+            a.p_const_vol[i] = (val & 0x10) != 0
+            a.p_vol[i] = val & 0x0F
+        }
+        0x4001 | 0x4005 => {
+            let i: u64 = if addr == 0x4001 { 0 } else { 1 }
+            a.p_sweep_en[i] = (val & 0x80) != 0
+            a.p_sweep_period[i] = (val >> 4) & 0x07
+            a.p_sweep_neg[i] = (val & 0x08) != 0
+            a.p_sweep_shift[i] = val & 0x07
+            a.p_sweep_reload[i] = true
+        }
+        0x4002 | 0x4006 => {
+            let i: u64 = if addr == 0x4002 { 0 } else { 1 }
+            a.p_timer_period[i] = (a.p_timer_period[i] & 0x0700) | val.to_u16()
+        }
+        0x4003 | 0x4007 => {
+            let i: u64 = if addr == 0x4003 { 0 } else { 1 }
+            a.p_timer_period[i] = (a.p_timer_period[i] & 0x00FF) | ((val & 0x07).to_u16() << 8)
+            if a.p_enable[i] { a.p_len[i] = APU_LEN_TABLE[(val >> 3).to_u64()] }
+            a.p_seq[i] = 0
+            a.p_env_start[i] = true
+        }
+        0x4008 => {
+            a.t_ctrl = (val & 0x80) != 0
+            a.t_reload_val = val & 0x7F
+        }
+        0x400A => {
+            a.t_timer_period = (a.t_timer_period & 0x0700) | val.to_u16()
+        }
+        0x400B => {
+            a.t_timer_period = (a.t_timer_period & 0x00FF) | ((val & 0x07).to_u16() << 8)
+            if a.t_enable { a.t_len = APU_LEN_TABLE[(val >> 3).to_u64()] }
+            a.t_reload = true
+        }
+        0x400C => {
+            a.n_halt = (val & 0x20) != 0
+            a.n_const_vol = (val & 0x10) != 0
+            a.n_vol = val & 0x0F
+        }
+        0x400E => {
+            a.n_mode = (val & 0x80) != 0
+            let idx = (val & 0x0F).to_u64()
+            a.n_timer_period = if a.pal { APU_NOISE_PAL[idx] } else { APU_NOISE_NTSC[idx] }
+        }
+        0x400F => {
+            if a.n_enable { a.n_len = APU_LEN_TABLE[(val >> 3).to_u64()] }
+            a.n_env_start = true
+        }
+        0x4010 => {
+            a.d_irq_en = (val & 0x80) != 0
+            if !a.d_irq_en { a.d_irq = false }
+            a.d_loop = (val & 0x40) != 0
+            let idx = (val & 0x0F).to_u64()
+            a.d_rate = if a.pal { APU_DMC_PAL[idx] } else { APU_DMC_NTSC[idx] }
+        }
+        0x4011 => { a.d_output = val & 0x7F }
+        0x4012 => { a.d_sample_addr = 0xC000 + val.to_u16() * 64 }
+        0x4013 => { a.d_sample_len = val.to_u16() * 16 + 1 }
+        0x4015 => {
+            a.d_irq = false
+            a.p_enable[0] = (val & 0x01) != 0
+            a.p_enable[1] = (val & 0x02) != 0
+            a.t_enable = (val & 0x04) != 0
+            a.n_enable = (val & 0x08) != 0
+            a.d_enable = (val & 0x10) != 0
+            if !a.p_enable[0] { a.p_len[0] = 0 }
+            if !a.p_enable[1] { a.p_len[1] = 0 }
+            if !a.t_enable { a.t_len = 0 }
+            if !a.n_enable { a.n_len = 0 }
+            if !a.d_enable {
+                a.d_bytes_rem = 0
+                a.d_need_read = false
+            } else if a.d_bytes_rem == 0 {
+                a.d_cur_addr = a.d_sample_addr
+                a.d_bytes_rem = a.d_sample_len
+                if a.d_buf_empty { a.d_need_read = true }
+            }
+        }
+        0x4017 => {
+            a.frame_mode = (val >> 7) & 1
+            a.irq_inhibit = (val & 0x40) != 0
+            if a.irq_inhibit { a.frame_irq = false }
+            a.frame_cycle = 0
+            if a.frame_mode == 1 {
+                apu_clock_envelopes(mut a)
+                apu_clock_length_and_sweep(mut a)
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn apu_supply_dmc(mut a: Apu, byte: u8) {
+    a.d_sample_buf = byte
+    a.d_buf_empty = false
+    a.d_need_read = false
+    a.d_cur_addr = if a.d_cur_addr == 0xFFFF { 0x8000 } else { a.d_cur_addr + 1 }
+    if a.d_bytes_rem > 0 { a.d_bytes_rem -= 1 }
+    if a.d_bytes_rem == 0 {
+        if a.d_loop {
+            a.d_cur_addr = a.d_sample_addr
+            a.d_bytes_rem = a.d_sample_len
+        } else if a.d_irq_en {
+            a.d_irq = true
+        }
+    }
+}
+
+priv fn apu_pulse_sample(a: Apu, i: u64) -> f32 {
+    if !a.p_enable[i] || a.p_len[i] == 0 { return 0.0 }
+    if a.p_timer_period[i] < 8 || apu_sweep_target(a, i) > 0x7FF { return 0.0 }
+    let duty = APU_DUTY_TABLE[(a.p_duty[i].to_u64() * 8) + a.p_seq[i].to_u64()]
+    if duty == 0 { return 0.0 }
+    let vol = if a.p_const_vol[i] { a.p_vol[i] } else { a.p_env_decay[i] }
+    vol.to_f32()
+}
+
+priv fn apu_mix(mut a: Apu) -> f32 {
+    let p1 = apu_pulse_sample(a, 0)
+    let p2 = apu_pulse_sample(a, 1)
+    let p_sum = p1 + p2
+    let pulse_out: f32 = if p_sum > 0.0 {
+        95.88 / (8128.0 / p_sum + 100.0)
+    } else {
+        0.0
+    }
+    let tri: f32 = if a.t_enable && a.t_len > 0 && a.t_linear > 0 && a.t_timer_period >= 2 {
+        APU_TRI_TABLE[a.t_seq.to_u64()].to_f32()
+    } else {
+        0.0
+    }
+    let noise: f32 = if a.n_enable && a.n_len > 0 && (a.n_lfsr & 1) == 0 {
+        (if a.n_const_vol { a.n_vol } else { a.n_env_decay }).to_f32()
+    } else {
+        0.0
+    }
+    let dmc = a.d_output.to_f32()
+    let tnd_sum = tri / 8227.0 + noise / 12241.0 + dmc / 22638.0
+    let tnd_out: f32 = if tnd_sum > 0.0 {
+        159.79 / (1.0 / tnd_sum + 100.0)
+    } else {
+        0.0
+    }
+    let raw = pulse_out + tnd_out
+    // Gentle DC blocker (high-pass ~90 Hz at 48 kHz) so silent channels stay at 0.
+    let hp = raw - a.hp_prev_in + 0.995 * a.hp_prev_out
+    a.hp_prev_in = raw
+    a.hp_prev_out = hp
+    let s = hp * 0.85
+    if s > 1.0 { 1.0 } else if s < -1.0 { -1.0 } else { s }
+}
+
+priv fn apu_push_sample(mut a: Apu, sample: f32) {
+    let idx: u64 = if a.ring_count < APU_RING_FRAMES {
+        let pos = (a.ring_head + a.ring_count) & APU_RING_MASK
+        a.ring_count += 1
+        pos
+    } else {
+        let pos = a.ring_head
+        a.ring_head = (a.ring_head + 1) & APU_RING_MASK
+        pos
+    }
+    a.ring[idx * 2] = sample
+    a.ring[idx * 2 + 1] = sample
+}
+
+priv fn apu_tick_frame_counter(mut a: Apu) {
+    a.frame_cycle += 1
+    let c = a.frame_cycle
+    if a.frame_mode == 0 {
+        if c == 7457 || c == 22371 {
+            apu_clock_envelopes(mut a)
+        } else if c == 14913 {
+            apu_clock_envelopes(mut a)
+            apu_clock_length_and_sweep(mut a)
+        } else if c == 29829 {
+            apu_clock_envelopes(mut a)
+            apu_clock_length_and_sweep(mut a)
+            if !a.irq_inhibit { a.frame_irq = true }
+            a.frame_cycle = 0
+        }
+    } else {
+        if c == 7457 || c == 22371 {
+            apu_clock_envelopes(mut a)
+        } else if c == 14913 || c == 37281 {
+            apu_clock_envelopes(mut a)
+            apu_clock_length_and_sweep(mut a)
+            if c == 37281 { a.frame_cycle = 0 }
+        }
+    }
+}
+
+pub fn apu_step(mut a: Apu, cpu_cycles: u32) {
+    let cpu_hz: f64 = if a.pal { 1662607.0 } else { 1789773.0 }
+    for _ in 0..cpu_cycles {
+        // Triangle ticks every CPU cycle.
+        if a.t_timer == 0 {
+            a.t_timer = a.t_timer_period
+            if a.t_len > 0 && a.t_linear > 0 { a.t_seq = (a.t_seq + 1) & 31 }
+        } else {
+            a.t_timer -= 1
+        }
+        // Pulse, Noise, DMC tick every other CPU cycle (APU cycle).
+        a.cpu_odd = !a.cpu_odd
+        if a.cpu_odd {
+            for i in 0..2u64 {
+                if a.p_timer[i] == 0 {
+                    a.p_timer[i] = a.p_timer_period[i]
+                    a.p_seq[i] = (a.p_seq[i] + 1) & 7
+                } else {
+                    a.p_timer[i] -= 1
+                }
+            }
+        }
+        // Noise timer uses CPU-cycle periods.
+        if a.n_timer == 0 {
+            a.n_timer = a.n_timer_period
+            let tap: u16 = if a.n_mode { 6 } else { 1 }
+            let fb = (a.n_lfsr ^ (a.n_lfsr >> tap)) & 1
+            a.n_lfsr = (a.n_lfsr >> 1) | (fb << 14)
+        } else {
+            a.n_timer -= 1
+        }
+        // DMC timer uses CPU-cycle periods.
+        if a.d_timer == 0 {
+            a.d_timer = a.d_rate
+            if !a.d_silence {
+                if (a.d_shift & 1) != 0 {
+                    if a.d_output <= 125 { a.d_output += 2 }
+                } else {
+                    if a.d_output >= 2 { a.d_output -= 2 }
+                }
+                a.d_shift >>= 1
+            }
+            if a.d_bits_rem > 0 { a.d_bits_rem -= 1 }
+            if a.d_bits_rem == 0 {
+                a.d_bits_rem = 8
+                if a.d_buf_empty {
+                    a.d_silence = true
+                } else {
+                    a.d_silence = false
+                    a.d_shift = a.d_sample_buf
+                    a.d_buf_empty = true
+                    if a.d_bytes_rem > 0 { a.d_need_read = true }
+                }
+            }
+        } else {
+            a.d_timer -= 1
+        }
+        apu_tick_frame_counter(mut a)
+        a.sample_acc += APU_OUT_RATE
+        if a.sample_acc >= cpu_hz {
+            a.sample_acc -= cpu_hz
+            let s = apu_mix(mut a)
+            apu_push_sample(mut a, s)
+        }
+    }
+}
+
+/// Drain up to `out.len() / 2` stereo frames (interleaved f32). Returns count of f32 values written.
+pub fn apu_take(mut a: Apu, mut out: [f32]) -> u64 {
+    let want = std.num.min(out.len() / 2, a.ring_count)
+    for i in 0..want {
+        let idx = (a.ring_head + i) & APU_RING_MASK
+        out[i * 2] = a.ring[idx * 2]
+        out[i * 2 + 1] = a.ring[idx * 2 + 1]
+    }
+    a.ring_head = (a.ring_head + want) & APU_RING_MASK
+    a.ring_count -= want
+    want * 2
+}

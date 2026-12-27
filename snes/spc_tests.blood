@@ -1,0 +1,40 @@
+namespace snes
+
+test "SPC700 IPL boot ROM completes $AA/$BB -> $CC multi-block upload and jump handshake" {
+    let s = Spc.new()
+    // Boot until IPL puts $AA/$BB on ports $F4/$F5
+    spc_run(mut s, 4000)
+    assert spc_cpu_port_read(s, 0) == 0xAA
+    assert spc_cpu_port_read(s, 1) == 0xBB
+
+    // Send block 1 to $0200: 5 bytes of SPC code: MOV $F4, #$55; STOP
+    // 8F 55 F4 FF
+    spc_cpu_port_write(mut s, 2, 0x00)
+    spc_cpu_port_write(mut s, 3, 0x02)
+    spc_cpu_port_write(mut s, 1, 0x01) // non-zero = upload
+    spc_cpu_port_write(mut s, 0, 0xCC) // kick
+    spc_run(mut s, 1000)
+    assert spc_cpu_port_read(s, 0) == 0xCC
+
+    let payload: [u8; 4] = [0x8F, 0x55, 0xF4, 0xFF]
+    for i in 0..4u8 {
+        spc_cpu_port_write(mut s, 1, payload[i.to_u64()])
+        spc_cpu_port_write(mut s, 0, i)
+        spc_run(mut s, 1000)
+        assert spc_cpu_port_read(s, 0) == i
+    }
+
+    // End transfer and jump to $0200: cmd=0, port0 = counter + 2 (6)
+    spc_cpu_port_write(mut s, 2, 0x00)
+    spc_cpu_port_write(mut s, 3, 0x02)
+    spc_cpu_port_write(mut s, 1, 0x00)
+    spc_cpu_port_write(mut s, 0, 0x06)
+    spc_run(mut s, 2000)
+
+    assert s.aram[0x0200] == 0x8F
+    assert s.aram[0x0201] == 0x55
+    assert s.aram[0x0202] == 0xF4
+    assert s.aram[0x0203] == 0xFF
+    assert spc_cpu_port_read(s, 0) == 0x55
+    assert s.stopped
+}

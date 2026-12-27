@@ -8,6 +8,8 @@ pub const PAUSE: u32 = 4
 pub const SAVES: u32 = 5
 pub const MESSAGE: u32 = 6
 pub const LOADING: u32 = 7
+pub const NES: u32 = 8
+pub const SNES: u32 = 9
 
 // Actions.
 pub const A_PS1: u32 = 1
@@ -28,6 +30,8 @@ pub const A_OK: u32 = 15
 pub const A_ANALOG: u32 = 16
 pub const A_DISC: u32 = 17
 pub const A_PICTURE: u32 = 18
+pub const A_NES: u32 = 19
+pub const A_SNES: u32 = 20
 
 // Flag bits.
 pub const F_BIOS: u32 = 1
@@ -93,7 +97,7 @@ pub struct Station {
     pub cx: i32 = 0
     pub base: i32 = 0
     pub u: f32 = 0.0
-    /// 1 is the disc console, 2 the handheld.
+    /// 1 is PSX, 2 GBA, 3 NES, 4 SNES.
     pub kind: u32 = 0
 }
 
@@ -108,6 +112,8 @@ pub struct Box {
 pub struct Plan {
     pub a: Station = Station {}
     pub b: Station = Station {}
+    pub c: Station = Station {}
+    pub d: Station = Station {}
     pub horizon: i32 = 0
     pub title_x: i32 = 0
     pub title_y: i32 = 0

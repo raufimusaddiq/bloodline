@@ -1,0 +1,151 @@
+namespace snes
+
+// Master clock stepping (1364 master cycles/line, 262 NTSC / 312 PAL lines),
+// HDMA init/step, visible rendering, H/V timer IRQs, VBlank NMI, auto-joypad, and SPC700 sync.
+
+pub const MASTER_PER_LINE: u32 = 1364
+
+pub fn sys_reset(mut m: Machine) {
+    for x in mut m.wram { x = 0 }
+    let pal = m.cart.pal
+    ppu_reset(mut m.ppu)
+    m.ppu.pal = pal
+    spc_reset(mut m.spc)
+    dma_reset(mut m.dma)
+    m.wm_addr = 0
+    m.nmitimen = 0
+    m.wrio = 0xFF
+    m.wrmpya = 0xFF
+    m.wrdiv = 0xFFFF
+    m.rdmpy = 0
+    m.rddiv = 0
+    m.htime = 0x1FF
+    m.vtime = 0x1FF
+    m.memsel = 0
+    m.rdnmi = 0
+    m.timeup = 0
+    m.hvbjoy = 0
+    m.pad_shift[0] = 0
+    m.pad_shift[1] = 0
+    m.pad_strobe = false
+    m.joy_latch[0] = 0
+    m.joy_latch[1] = 0
+    m.master_cycles = 0
+    m.line = 0
+    m.line_cyc = 0
+    m.nmi_pending = false
+    m.irq_pending = false
+    m.v_irq_latched = false
+    m.frame_done = false
+    m.open_bus = 0
+    m.spc_master_at = 0
+    cpu_reset(mut m)
+}
+
+@overflow(wrap)
+priv fn sys_check_irq(mut m: Machine, at_start: bool, prev_cyc: u32, cur_cyc: u32) {
+    let mode = (m.nmitimen >> 4) & 3
+    if mode == 0 { return }
+    let v_match = m.line == m.vtime.to_u32()
+    let h_target = m.htime.to_u32() * 4
+    let hit = match mode {
+        1 => prev_cyc <= h_target && cur_cyc > h_target
+        2 => v_match && at_start
+        _ => v_match && prev_cyc <= h_target && cur_cyc > h_target
+    }
+    if hit {
+        m.timeup = 0x80
+        m.irq_pending = true
+    }
+}
+
+priv fn sys_auto_joypad(mut m: Machine) {
+    if (m.nmitimen & 0x01) == 0 { return }
+    // SNES core mask bits: 0:B, 1:Y, 2:Select, 3:Start, 4:Up, 5:Down, 6:Left, 7:Right, 8:A, 9:X, 10:L, 11:R
+    // Auto-joypad $4218/$4219 format:
+    //   High byte ($4219): bit7=B, 6=Y, 5=Select, 4=Start, 3=Up, 2=Down, 1=Left, 0=Right
+    //   Low byte  ($4218): bit7=A, 6=X, 5=L, 4=R, 3..0=0
+    for p in 0..2u64 {
+        let mask = m.pad[p]
+        let reg: u16 = 0
+        for i in 0..12u16 {
+            if (mask & (1u16 << i)) != 0 {
+                reg |= 1u16 << (15 - i)
+            }
+        }
+        m.joy_latch[p] = reg
+    }
+}
+
+priv fn sys_line_start(mut m: Machine, vblank_line: u32) {
+    let line = m.line
+    if line == 0 {
+        m.rdnmi = 0
+        m.hvbjoy &= 0x7F
+        ppu_frame_begin(mut m.ppu)
+        hdma_init(mut m)
+    } else if line >= 1 && line < vblank_line {
+        ppu_render_line(mut m.ppu, line - 1)
+        hdma_step(mut m)
+    } else if line == vblank_line {
+        ppu_render_line(mut m.ppu, vblank_line - 1)
+        ppu_vblank_oam_reload(mut m.ppu)
+        m.rdnmi = 0x80
+        m.hvbjoy |= 0x80
+        if (m.nmitimen & 0x80) != 0 { m.nmi_pending = true }
+        sys_auto_joypad(mut m)
+        m.frame_done = true
+    }
+}
+
+@overflow(wrap)
+pub fn sys_run_frame(mut m: Machine) {
+    let total_lines: u32 = if m.cart.pal { 312 } else { 262 }
+    let vblank_line: u32 = if (m.ppu.setini & 0x04) != 0 { 240 } else { 225 }
+    m.frame_done = false
+    let guard: u32 = 0
+    // Only line 0 on power-on/reset has not run sys_line_start yet; later frames start after VBlank entry.
+    let line_start_pending = m.master_cycles == 0
+    while !m.frame_done && guard < total_lines + 4 {
+        let at_start = line_start_pending
+        if line_start_pending {
+            line_start_pending = false
+            sys_line_start(mut m, vblank_line)
+            if m.frame_done { break }
+        }
+        let prev_cyc = m.line_cyc
+        if m.nmi_pending {
+            m.nmi_pending = false
+            let c = cpu_nmi(mut m) * 6
+            m.master_cycles += c.to_u64()
+            m.line_cyc += c
+        } else if m.irq_pending && (m.cpu.p & FLAG_I) == 0 {
+            let c = cpu_irq(mut m) * 6
+            m.master_cycles += c.to_u64()
+            m.line_cyc += c
+        } else if m.cpu.wai {
+            // Advance to end of scanline quickly when waiting for interrupt.
+            let step = std.num.min(MASTER_PER_LINE - m.line_cyc, 64u32)
+            m.master_cycles += step.to_u64()
+            m.line_cyc += step
+        } else {
+            let c = cpu_step(mut m) * (if m.memsel != 0 { 6u32 } else { 8u32 })
+            m.master_cycles += c.to_u64()
+            m.line_cyc += c
+        }
+        sys_check_irq(mut m, at_start, prev_cyc, m.line_cyc)
+        // H-Blank flag (bit 6 of $4212)
+        if m.line_cyc >= 1096 { m.hvbjoy |= 0x40 } else { m.hvbjoy &= ~0x40 }
+        if m.line_cyc >= MASTER_PER_LINE {
+            m.line_cyc -= MASTER_PER_LINE
+            m.line += 1
+            guard += 1
+            if m.line >= total_lines {
+                m.line = 0
+            }
+            line_start_pending = true
+            bus_sync_spc(mut m)
+        }
+    }
+    bus_sync_spc(mut m)
+}

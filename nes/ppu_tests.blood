@@ -1,0 +1,112 @@
+namespace nes
+
+priv fn ppu_test_cart() -> Cart {
+    let c = Cart.new()
+    c.chr_is_ram = true
+    c.chr = Vec.zeroed_u8(8192)
+    c.mirroring = CART_MIRROR_V
+    c
+}
+
+test "palette mirroring and PPUDATA buffered vs immediate reads" {
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    // Write nametable $2000 = 0x42
+    ppu_reg_write(mut p, mut c, 6, 0x20)
+    ppu_reg_write(mut p, mut c, 6, 0x00)
+    ppu_reg_write(mut p, mut c, 7, 0x42)
+    // Read $2000: first read returns stale buffer (0), second returns 0x42
+    ppu_reg_write(mut p, mut c, 6, 0x20)
+    ppu_reg_write(mut p, mut c, 6, 0x00)
+    assert ppu_reg_read(mut p, mut c, 7) == 0
+    assert ppu_reg_read(mut p, mut c, 7) == 0x42
+    // Palette mirroring: $3F10 mirrors $3F00
+    ppu_reg_write(mut p, mut c, 6, 0x3F)
+    ppu_reg_write(mut p, mut c, 6, 0x10)
+    ppu_reg_write(mut p, mut c, 7, 0x16)
+    ppu_reg_write(mut p, mut c, 6, 0x3F)
+    ppu_reg_write(mut p, mut c, 6, 0x00)
+    assert ppu_reg_read(mut p, mut c, 7) == 0x16
+}
+
+test "Loopy scroll register updates via PPUCTRL, PPUSCROLL, and PPUADDR" {
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    ppu_reg_write(mut p, mut c, 0, 0x03) // nametable 3
+    assert (p.t & 0x0C00) == 0x0C00
+    ppu_reg_write(mut p, mut c, 5, 0x7D) // coarse X = 15, fine X = 5
+    assert (p.t & 0x001F) == 15
+    assert p.fine_x == 5
+    ppu_reg_write(mut p, mut c, 5, 0x5E) // coarse Y = 11, fine Y = 6
+    assert ((p.t >> 5) & 0x1F) == 11
+    assert ((p.t >> 12) & 0x07) == 6
+    // Reset latch via PPUSTATUS read
+    let _ = ppu_reg_read(mut p, mut c, 2)
+    assert !p.w
+}
+
+test "background and sprite rendering with sprite 0 hit and x=255 guard" {
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    // Universal bg color = 0x01, bg palette 0 color 1 = 0x16, sprite palette 0 color 1 = 0x2A
+    p.pal_ram[0] = 0x01
+    p.pal_ram[1] = 0x16
+    p.pal_ram[17] = 0x2A
+    // Tile 1 solid plane 0 (0xFF)
+    for r in 0..8u16 { c.chr[16 + r.to_u64()] = 0xFF }
+    // Put tile 1 at (0,0) in nametable 0
+    p.ciram[0] = 1
+    // Sprite 0 at X=4, Y=0 (renders on scanline 1..8), tile 1
+    p.oam[0] = 0
+    p.oam[1] = 1
+    p.oam[2] = 0
+    p.oam[3] = 4
+    // Enable BG + sprites + left 8 pixels
+    ppu_reg_write(mut p, mut c, 1, 0x1E)
+    ppu_step(mut p, mut c, 341 * 2)
+    assert (p.status & 0x40) != 0
+    assert p.frame[256 + 4] == PPU_PALETTE[0x2A]
+    assert p.frame[256 + 0] == PPU_PALETTE[0x16]
+
+    // Sprite 0 solely at X=255 must NOT set hit
+    let p2 = Ppu.new()
+    p2.pal_ram[0] = 0x01
+    p2.pal_ram[1] = 0x16
+    p2.pal_ram[17] = 0x2A
+    p2.ciram[31] = 1
+    p2.oam[0] = 0
+    p2.oam[1] = 1
+    p2.oam[2] = 0
+    p2.oam[3] = 255
+    ppu_reg_write(mut p2, mut c, 1, 0x1E)
+    ppu_step(mut p2, mut c, 341 * 2)
+    assert (p2.status & 0x40) == 0
+}
+
+test "sprite overflow sets flag when more than 8 sprites sit on one line" {
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    for i in 0..9u64 {
+        p.oam[i * 4] = 10
+        p.oam[i * 4 + 1] = 0
+        p.oam[i * 4 + 2] = 0
+        p.oam[i * 4 + 3] = (i * 8).to_u8()
+    }
+    ppu_reg_write(mut p, mut c, 1, 0x18)
+    ppu_step(mut p, mut c, 341 * 12)
+    assert (p.status & 0x20) != 0
+}
+
+test "VBlank raises NMI edge and sets frame_done at scanline 241" {
+    let p = Ppu.new()
+    let c = ppu_test_cart()
+    ppu_reg_write(mut p, mut c, 0, 0x80)
+    ppu_step(mut p, mut c, 341 * 241 + 2)
+    assert p.frame_done
+    assert (p.status & 0x80) != 0
+    assert ppu_take_nmi(mut p)
+    assert !ppu_take_nmi(mut p)
+    // Reading PPUSTATUS clears VBlank
+    assert (ppu_reg_read(mut p, mut c, 2) & 0x80) != 0
+    assert (p.status & 0x80) == 0
+}

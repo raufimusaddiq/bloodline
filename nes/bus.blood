@@ -1,0 +1,107 @@
+namespace nes
+
+// Shared Machine struct and CPU memory bus.
+
+pub struct Machine {
+    pub cpu: Cpu
+    pub ram: Vec<u8>
+    pub ppu: Ppu
+    pub apu: Apu
+    pub cart: Cart
+    pub pad: [u8; 2]
+    pub pad_shift: [u8; 2]
+    pub pad_strobe: bool
+    pub cycles: u64
+    pub nmi_pending: bool
+    pub dma_stall: u32
+}
+
+pub fn Machine.new() -> Machine {
+    Machine {
+        cpu: Cpu.new()
+        ram: Vec.filled(2048, 0)
+        ppu: Ppu.new()
+        apu: Apu.new()
+        cart: Cart.new()
+        pad: [0; 2]
+        pad_shift: [0; 2]
+        pad_strobe: false
+        cycles: 0
+        nmi_pending: false
+        dma_stall: 0
+    }
+}
+
+pub fn bus_read(mut m: Machine, addr: u16) -> u8 {
+    if addr < 0x2000 {
+        m.ram[(addr & 0x07FF).to_u64()]
+    } else if addr < 0x4000 {
+        ppu_reg_read(mut m.ppu, mut m.cart, addr & 7)
+    } else if addr == 0x4015 {
+        apu_read_status(mut m.apu)
+    } else if addr == 0x4016 {
+        if m.pad_strobe {
+            return (m.pad[0] & 1) | 0x40
+        }
+        let bit = m.pad_shift[0] & 1
+        m.pad_shift[0] = (m.pad_shift[0] >> 1) | 0x80
+        bit | 0x40
+    } else if addr == 0x4017 {
+        if m.pad_strobe {
+            return (m.pad[1] & 1) | 0x40
+        }
+        let bit = m.pad_shift[1] & 1
+        m.pad_shift[1] = (m.pad_shift[1] >> 1) | 0x80
+        bit | 0x40
+    } else if addr >= 0x4020 {
+        cart_cpu_read(m.cart, addr)
+    } else {
+        0
+    }
+}
+
+/// Side-effect-free read for debugging/tests (no latch clearing).
+pub fn bus_peek(m: Machine, addr: u16) -> u8 {
+    if addr < 0x2000 {
+        m.ram[(addr & 0x07FF).to_u64()]
+    } else if addr >= 0x4020 {
+        cart_cpu_read(m.cart, addr)
+    } else {
+        0
+    }
+}
+
+pub fn bus_write(mut m: Machine, addr: u16, val: u8) {
+    if addr < 0x2000 {
+        m.ram[(addr & 0x07FF).to_u64()] = val
+    } else if addr < 0x4000 {
+        ppu_reg_write(mut m.ppu, mut m.cart, addr & 7, val)
+    } else if addr == 0x4014 {
+        let page = val.to_u16() << 8
+        let buf: [u8; 256] = [0; 256]
+        for i in 0..256u16 {
+            buf[i.to_u64()] = bus_read(mut m, page + i)
+        }
+        ppu_oam_dma(mut m.ppu, buf)
+        m.dma_stall += 513 + (if (m.cycles & 1) != 0 { 1u32 } else { 0u32 })
+    } else if addr == 0x4016 {
+        let strobe = (val & 1) != 0
+        if m.pad_strobe && !strobe {
+            m.pad_shift[0] = m.pad[0]
+            m.pad_shift[1] = m.pad[1]
+        }
+        m.pad_strobe = strobe
+        if strobe {
+            m.pad_shift[0] = m.pad[0]
+            m.pad_shift[1] = m.pad[1]
+        }
+    } else if addr <= 0x4017 {
+        apu_write(mut m.apu, addr, val)
+    } else if addr >= 0x4020 {
+        cart_cpu_write(mut m.cart, addr, val)
+    }
+}
+
+pub fn bus_irq_pending(m: Machine) -> bool {
+    apu_irq_pending(m.apu) || cart_irq_pending(m.cart)
+}

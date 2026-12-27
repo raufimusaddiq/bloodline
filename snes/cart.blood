@@ -1,0 +1,209 @@
+namespace snes
+
+// SNES cartridge loader: SMC header stripping, LoROM/HiROM/ExHiROM header scoring, PAL/NTSC, SRAM.
+
+pub const MAP_LOROM: u32 = 0
+pub const MAP_HIROM: u32 = 1
+pub const MAP_EXHIROM: u32 = 2
+
+pub const ROM_MIN: u64 = 32_768
+pub const ROM_MAX: u64 = 16_777_216
+pub const SRAM_MAX: u64 = 131_072
+
+pub struct Cart {
+    pub rom: Vec<u8>
+    pub sram: Vec<u8>
+    pub mapping: u32
+    pub pal: bool
+    pub save_len: u64
+    pub changed: u64
+    pub rom_mask: u64
+}
+
+pub fn Cart.new() -> Cart {
+    Cart {
+        rom: []
+        sram: Vec.zeroed_u8(SRAM_MAX)
+        mapping: MAP_LOROM
+        pal: false
+        save_len: 0
+        changed: 0
+        rom_mask: 0
+    }
+}
+
+priv fn u16_le(data: [u8], off: u64) -> u16 {
+    data[off].to_u16() | (data[off + 1].to_u16() << 8)
+}
+
+priv fn is_ascii_title(data: [u8], off: u64) -> bool {
+    let ok: u64 = 0
+    for i in 0..21u64 {
+        let b = data[off + i]
+        if b >= 0x20 && b <= 0x7E { ok += 1 }
+    }
+    ok >= 16
+}
+
+@overflow(wrap)
+priv fn score_header(data: [u8], base: u64, expected_map: u32) -> i32 {
+    if base + 0x40 > data.len() { return -1000 }
+    let score: i32 = 0
+    let map_byte = data[base + 0x15]
+    let mode = map_byte & 0x0F
+    if expected_map == MAP_LOROM && (mode == 0x00 || mode == 0x02) { score += 4 }
+    if expected_map == MAP_HIROM && (mode == 0x01 || mode == 0x03) { score += 4 }
+    if expected_map == MAP_EXHIROM && mode == 0x05 { score += 6 }
+    // Reset vector at +0x3C..+0x3D must be >= 0x8000 to map into ROM.
+    let reset = u16_le(data, base + 0x3C)
+    if reset >= 0x8000 { score += 6 } else { score -= 8 }
+    let comp = u16_le(data, base + 0x1C)
+    let sum = u16_le(data, base + 0x1E)
+    if ((comp + sum) & 0xFFFF) == 0xFFFF && (comp != 0 || sum != 0) {
+        score += 8
+    }
+    let rom_sz = data[base + 0x17]
+    if rom_sz >= 0x05 && rom_sz <= 0x0D { score += 2 }
+    let ram_sz = data[base + 0x18]
+    if ram_sz <= 0x08 { score += 1 }
+    if is_ascii_title(data, base) { score += 3 }
+    let territory = data[base + 0x19]
+    if territory <= 0x14 { score += 1 }
+    if expected_map == MAP_LOROM && base == 0x7FC0 { score += 1 }
+    if expected_map == MAP_EXHIROM && data.len() <= 0x40_0000 { score -= 10 }
+    score
+}
+
+priv fn next_pow2_mask(n: u64) -> u64 {
+    if n <= 1 { return 0 }
+    let p: u64 = 1
+    while p < n && p < 0x100_0000 { p <<= 1 }
+    p - 1
+}
+
+pub fn cart_load(mut c: Cart, raw: [u8]) -> Result<(), str> {
+    if raw.len() < ROM_MIN {
+        return .Err("This file is too small to be a SNES game.")
+    }
+    if raw.len() > ROM_MAX + 512 {
+        return .Err("A SNES game is at most 16 MB.")
+    }
+    let skip: u64 = if (raw.len() & 1023) == 512 { 512 } else { 0 }
+    let len = raw.len() - skip
+    if len < ROM_MIN || len > ROM_MAX {
+        return .Err("This file is not a valid SNES game.")
+    }
+    let rom = Vec.with_capacity<u8>(len)
+    for i in 0..len { rom.push(raw[skip + i]) }
+
+    let s_lo = score_header(rom, 0x7FC0, MAP_LOROM)
+    let s_hi = score_header(rom, 0xFFC0, MAP_HIROM)
+    let s_ex = score_header(rom, 0x40FFC0, MAP_EXHIROM)
+    let mapping = MAP_LOROM
+    let hdr_base: u64 = 0x7FC0
+    let best = s_lo
+    if s_hi > best {
+        best = s_hi
+        mapping = MAP_HIROM
+        hdr_base = 0xFFC0
+    }
+    if s_ex > best {
+        mapping = MAP_EXHIROM
+        hdr_base = 0x40FFC0
+    }
+
+    let pal = if hdr_base + 0x1A <= len {
+        let territory = rom[hdr_base + 0x19]
+        territory >= 0x02 && territory <= 0x0C
+    } else {
+        false
+    }
+    let save_len: u64 = if hdr_base + 0x19 <= len {
+        let r = rom[hdr_base + 0x18]
+        if r == 0 || r > 0x0D { 0 } else { std.num.min(1024u64 << r.to_u32(), SRAM_MAX) }
+    } else {
+        0
+    }
+
+    c.rom_mask = next_pow2_mask(len)
+    c.rom = move rom
+    c.sram = Vec.zeroed_u8(SRAM_MAX)
+    c.mapping = mapping
+    c.pal = pal
+    c.save_len = save_len
+    c.changed = 0
+    .Ok(())
+}
+
+pub fn cart_load_save(mut c: Cart, data: [u8]) -> bool {
+    let n = data.len()
+    if n < 2048 || n > SRAM_MAX || (n & (n - 1)) != 0 {
+        return false
+    }
+    for i in 0..n { c.sram[i] = data[i] }
+    if c.save_len < n { c.save_len = n }
+    true
+}
+
+pub fn cart_save_read(c: Cart, mut out: [u8]) -> u64 {
+    let n = c.save_len
+    if n == 0 || out.len() < n { return 0 }
+    for i in 0..n { out[i] = c.sram[i] }
+    n
+}
+
+priv fn cart_rom_byte(c: Cart, offset: u64) -> u8 {
+    let len = c.rom.len()
+    if len == 0 { return 0 }
+    let idx = offset & c.rom_mask
+    if idx < len { c.rom[idx] } else { c.rom[idx % len] }
+}
+
+@overflow(wrap)
+pub fn cart_sram_index(c: Cart, bank: u8, addr: u16) -> Option<u64> {
+    if c.save_len == 0 { return .None }
+    let mask = c.save_len - 1
+    let b = bank & 0x7F
+    if c.mapping == MAP_LOROM {
+        if b >= 0x70 && b <= 0x7D && addr < 0x8000 {
+            return .Some((((b - 0x70).to_u64() * 0x8000) + addr.to_u64()) & mask)
+        }
+        if bank >= 0xFE && addr < 0x8000 {
+            return .Some((((bank - 0xFE).to_u64() * 0x8000) + addr.to_u64()) & mask)
+        }
+    } else {
+        if b >= 0x20 && b <= 0x3F && addr >= 0x6000 && addr < 0x8000 {
+            return .Some((((b - 0x20).to_u64() * 0x2000) + (addr - 0x6000).to_u64()) & mask)
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn cart_read(c: Cart, bank: u8, addr: u16) -> u8 {
+    if cart_sram_index(c, bank, addr) is .Some(idx) {
+        return c.sram[idx]
+    }
+    let b = bank & 0x7F
+    if c.mapping == MAP_LOROM {
+        let off = (b.to_u64() << 15) | (addr & 0x7FFF).to_u64()
+        cart_rom_byte(c, off)
+    } else if c.mapping == MAP_HIROM {
+        let off = (b.to_u64() << 16) | addr.to_u64()
+        cart_rom_byte(c, off)
+    } else {
+        // ExHiROM: banks $C0-$FF map first 4 MB; banks $40-$7D and $00-$3F/$80-$BF upper half map second 4 MB.
+        let high_half: u64 = if bank >= 0xC0 { 0 } else { 0x40_0000 }
+        let off = high_half | ((b & 0x3F).to_u64() << 16) | addr.to_u64()
+        cart_rom_byte(c, off)
+    }
+}
+
+pub fn cart_write(mut c: Cart, bank: u8, addr: u16, val: u8) {
+    if cart_sram_index(c, bank, addr) is .Some(idx) {
+        if c.sram[idx] != val {
+            c.sram[idx] = val
+            c.changed += 1
+        }
+    }
+}

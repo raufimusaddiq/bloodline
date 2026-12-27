@@ -1,0 +1,140 @@
+/// The exports of web/INTERFACE.md.
+namespace snes
+
+@export("core_create")
+pub fn core_create() -> u64 {
+    std.hot.box_new(Core.new())
+}
+
+@export("core_load")
+pub fn core_load(handle: u64, kind: u32, data: [u8]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    if c.load(kind, data) { 1 } else { 0 }
+}
+
+// The SNES has no disc drive.
+@export("core_disc_file")
+pub fn core_disc_file(handle: u64, index: u32, size: u32) -> u32 {
+    let _unused: u64 = handle ^ (index.to_u64() << 32) ^ size.to_u64()
+    0
+}
+
+@export("core_disc_wanted")
+pub fn core_disc_wanted(handle: u64) -> i32 {
+    let _unused: u64 = handle
+    -1
+}
+
+@export("core_disc_place")
+pub fn core_disc_place(handle: u64, lba: u32, mut out: [u32]) -> u32 {
+    if out.len() > 0 && handle == 0 && lba == 0 { out[0] = 0 }
+    0
+}
+
+@export("core_disc_supply")
+pub fn core_disc_supply(handle: u64, lba: u32, data: [u8]) -> u32 {
+    let _unused: u64 = handle ^ lba.to_u64() ^ data.len()
+    0
+}
+
+@export("core_buttons")
+pub fn core_buttons(handle: u64, pad: u32, mask: u32) {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    c.buttons(pad, mask)
+}
+
+@export("core_sticks")
+pub fn core_sticks(handle: u64, pad: u32, rx: u32, ry: u32, lx: u32, ly: u32) {
+    let _unused: u64 = handle ^ (pad ^ rx ^ ry ^ lx ^ ly).to_u64()
+}
+
+@export("core_run_frame")
+pub fn core_run_frame(handle: u64) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 2 }
+    defer { std.hot.box_put(handle, move c) }
+    c.run_frame()
+}
+
+@export("core_picture_width")
+pub fn core_picture_width(handle: u64) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 256 }
+    defer { std.hot.box_put(handle, move c) }
+    c.m.ppu.width
+}
+
+@export("core_picture_height")
+pub fn core_picture_height(handle: u64) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 224 }
+    defer { std.hot.box_put(handle, move c) }
+    c.m.ppu.height
+}
+
+@export("core_picture")
+pub fn core_picture(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    let count = c.m.ppu.width.to_u64() * c.m.ppu.height.to_u64()
+    if out.len() < count { return 0 }
+    ppu_frame_copy(c.m.ppu, mut out)
+    count.to_u32()
+}
+
+@export("core_audio_frames")
+pub fn core_audio_frames(handle: u64) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    (c.audio_len / 2).to_u32()
+}
+
+@export("core_audio")
+pub fn core_audio(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    c.take_audio(mut out).to_u32()
+}
+
+@export("core_frame_rate")
+pub fn core_frame_rate(handle: u64) -> f64 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 60.0988 }
+    defer { std.hot.box_put(handle, move c) }
+    c.frame_rate()
+}
+
+@export("core_save_size")
+pub fn core_save_size(handle: u64, card: u32) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    c.save_size(card).to_u32()
+}
+
+@export("core_save_read")
+pub fn core_save_read(handle: u64, card: u32, mut out: [u8]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    c.save_read(card, mut out).to_u32()
+}
+
+@export("core_save_changed")
+pub fn core_save_changed(handle: u64, card: u32) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    if card == 0 { c.m.cart.changed.to_u32() } else { 0 }
+}
+
+@export("core_reset")
+pub fn core_reset(handle: u64) {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
+    defer { std.hot.box_put(handle, move c) }
+    c.reset()
+}
+
+@export("core_last_error")
+pub fn core_last_error(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(c) = std.hot.try_box_take<Core>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move c) }
+    let n = std.num.min(c.error.len(), out.len())
+    for i in 0..n { out[i] = c.error.byte(i) }
+    n.to_u32()
+}
