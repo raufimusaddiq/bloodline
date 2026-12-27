@@ -7,6 +7,25 @@ test "DSP Gaussian weights sum to 2048 at every interpolation phase" {
     }
 }
 
+test "DSP directory read wraps at ARAM boundary for start and loop pointers" {
+    let aram = Vec.filled(65536, 0u8)
+    // DIR = $FF00, SRCN = $40 -> entry wraps to $0000; loop pointer at $0002.
+    aram[0x0000] = 0x00; aram[0x0001] = 0x03 // start = $0300
+    aram[0x0002] = 0x00; aram[0x0003] = 0x04 // loop = $0400
+    aram[0x0300] = 0x03 // BRR end+loop
+    aram[0x0400] = 0x03
+    let d = Dsp.new()
+    dsp_write(mut d, aram, 0x6C, 0x20) // echo write disable (keep directory at $0000 intact)
+    dsp_write(mut d, aram, 0x5D, 0xFF) // DIR = $FF00
+    dsp_write(mut d, aram, 0x04, 0x40) // V0 SRCN = $40
+    dsp_write(mut d, aram, 0x02, 0x00)
+    dsp_write(mut d, aram, 0x03, 0x10) // pitch = 0x1000
+    dsp_write(mut d, aram, 0x4C, 0x01) // KON V0
+    assert d.brr_addr[0] == 0x0300
+    for _ in 0..64 { dsp_tick_sample(mut d, mut aram) }
+    assert d.brr_addr[0] == 0x0400
+}
+
 test "DSP decodes BRR sample, applies ADSR, and resamples 32kHz -> 48kHz" {
     let aram = Vec.filled(65536, 0u8)
     // Sample directory at $0200, entry 0 points to $0300 (loop = $0300)

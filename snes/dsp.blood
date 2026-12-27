@@ -236,15 +236,19 @@ priv fn dsp_step_env(mut d: Dsp, v: u64) {
     d.regs[base + 8] = (lvl >> 4).to_u8()
 }
 
+// Each sample has two 16-bit pointers in the 64 KiB ARAM address space.
+priv fn dsp_dir_ptr(d: Dsp, aram: [u8], v: u64, off: u64) -> u16 {
+    let dir = d.regs[0x5D].to_u64() << 8
+    let entry = dir + d.regs[v * 16 + 4].to_u64() * 4 + off
+    let lo = aram[entry & 0xFFFF].to_u16()
+    let hi = aram[(entry + 1) & 0xFFFF].to_u16()
+    lo | (hi << 8)
+}
+
 pub fn dsp_key_on(mut d: Dsp, aram: [u8], mask: u8) {
-    let dir = d.regs[0x5D].to_u16() << 8
     for v in 0..8u64 {
         if (mask & (1u8 << v.to_u8())) != 0 {
-            let srcn = d.regs[v * 16 + 4].to_u16()
-            let entry = (dir + srcn * 4).to_u64()
-            let lo = aram[entry & 0xFFFF].to_u16()
-            let hi = aram[(entry + 1) & 0xFFFF].to_u16()
-            d.brr_addr[v] = lo | (hi << 8)
+            d.brr_addr[v] = dsp_dir_ptr(d, aram, v, 0)
             d.brr_off[v] = 0
             d.brr_hist1[v] = 0
             d.brr_hist2[v] = 0
@@ -316,7 +320,6 @@ pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
     let pmon = d.regs[0x2D]
     let non = d.regs[0x3D]
     let eon = d.regs[0x4D]
-    let dir = d.regs[0x5D].to_u16() << 8
 
     for v in 0..8u64 {
         let base = v * 16
@@ -359,9 +362,7 @@ pub fn dsp_tick_sample(mut d: Dsp, mut aram: [u8]) {
             if (hdr & 0x01) != 0 {
                 d.regs[0x7C] |= 1u8 << v.to_u8()
                 if (hdr & 0x02) != 0 {
-                    let srcn = d.regs[base + 4].to_u16()
-                    let entry = (dir + srcn * 4 + 2).to_u64()
-                    d.brr_addr[v] = aram[entry & 0xFFFF].to_u16() | (aram[(entry + 1) & 0xFFFF].to_u16() << 8)
+                    d.brr_addr[v] = dsp_dir_ptr(d, aram, v, 2)
                 } else {
                     d.env_mode[v] = 0
                     d.env_level[v] = 0
