@@ -346,25 +346,11 @@ priv fn moving(mut s: State) {
     let p = s.plan
     let calm = s.reduced()
     let time = s.time
-    if p.a.u > 0.0 {
-        let f = flow_of(s, p.a.kind)
-        streams(mut s.screen, p.a, f, time, !calm)
-        touched(mut s, stream_box(p.a))
-    }
-    if p.b.u > 0.0 {
-        let f = flow_of(s, p.b.kind)
-        streams(mut s.screen, p.b, f, time, !calm)
-        touched(mut s, stream_box(p.b))
-    }
-    if p.c.u > 0.0 {
-        let f = flow_of(s, p.c.kind)
-        streams(mut s.screen, p.c, f, time, !calm)
-        touched(mut s, stream_box(p.c))
-    }
-    if p.d.u > 0.0 {
-        let f = flow_of(s, p.d.kind)
-        streams(mut s.screen, p.d, f, time, !calm)
-        touched(mut s, stream_box(p.d))
+    for st in [p.a, p.b, p.c, p.d] {
+        let flow = flow_of(s, st.kind)
+        if !has_streams(st, flow) { continue }
+        streams(mut s.screen, st, flow, time, !calm)
+        touched(mut s, stream_box(st))
     }
     if s.at == LOADING { loading_moving(mut s) }
 }

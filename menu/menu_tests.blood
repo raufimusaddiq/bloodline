@@ -305,6 +305,13 @@ test "dirty areas leave the same picture as a fresh copy" {
     let s = State.new()
     resize(mut s, 390.0, 844.0, 2.0)
     for _ in 0..200 { tick(mut s, 50.0) }
+    assert s.dirty_n == 1
+    check_picture(mut s)
+    set_focus(mut s, 1, false)
+    tick(mut s, 8.0)
+    assert s.dirty_n == 0
+    tick(mut s, 50.0)
+    assert s.dirty_n == 1
     check_picture(mut s)
     // Let a full pour run off the screen. Its last frame must leave no residue.
     show(mut s, GBA)

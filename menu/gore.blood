@@ -73,9 +73,11 @@ priv fn stream(mut c: Canvas, x: f32, top: f32, len: f32, wide: f32, floor: f32,
     }
 }
 
+pub fn has_streams(st: Station, flow: f32) -> bool { st.u > 0.0 && flow > 0.01 }
+
 /// Streams over the front of the slab; `flow` 0 to 1 is how far they have run.
 pub fn streams(mut c: Canvas, st: Station, flow: f32, time: f32, moving: bool) {
-    if flow <= 0.01 || st.u <= 0.0 { return }
+    if !has_streams(st, flow) { return }
     let u = st.u
     let at: [f32; 6] = [-40.0, -30.0, -21.0, 19.0, 27.0, 40.0]
     let reach: [f32; 6] = [15.0, 47.0, 26.0, 33.0, 47.0, 12.0]
