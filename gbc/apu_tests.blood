@@ -259,4 +259,3 @@ test "duty bitmask LUT and cached NR50 gains match exact specs" {
     apu_write(mut a, 0xFF26, 0x00)
     assert a.gain_l == 0.125 && a.gain_r == 0.125
 }
-

@@ -223,4 +223,3 @@ test "lazy APU pending cycles flush before CPU APU reads and DIV resets" {
     assert m.apu_pending == 0
     assert m.apu.fs_timer == 8192
 }
-
