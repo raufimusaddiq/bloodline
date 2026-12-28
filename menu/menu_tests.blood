@@ -275,24 +275,42 @@ test "sound is silent until something happens" {
     assert take_sound(mut s, mut out.items.slice_mut(0, room)) == 0
 }
 
-test "blood stays on the altar and its pool" {
-    let s = State.new()
-    resize(mut s, 1440.0, 900.0, 1.0)
-    // The first tick settles the picture; after that only the streams may change.
-    tick(mut s, 16.0)
-    let kept: Vec<u32> = []
+priv fn check_stream_area(mut s: State, st: Station) {
+    assert s.dirty_n == 1 && st.u > 0.0
     let n = (s.screen.w * s.screen.h).to_u64()
-    for i in 0..n { kept.push(s.screen.px[i]) }
-    let area = stream_box(s.plan.a)
-    for _ in 0..60 {
+    let kept = s.screen.px.view_of()[0..n].to_vec()
+    let area = stream_box(st)
+    let changed = false
+    for _ in 0..24 {
         tick(mut s, 97.0)
         for i in 0..n {
             if s.screen.px[i] == kept[i] { continue }
+            changed = true
             let x = (i % s.screen.w.to_u64()).to_i32()
             let y = (i / s.screen.w.to_u64()).to_i32()
             assert x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
         }
     }
+    assert changed
+}
+
+test "blood stays on the selected altar and follows the fifth altar through rotation" {
+    let s = State.new()
+    resize(mut s, 1440.0, 900.0, 1.0)
+    tick(mut s, 16.0)
+    let first = s.plan.a
+    check_stream_area(mut s, first)
+    resize(mut s, 390.0, 844.0, 1.0)
+    set_focus(mut s, 4, false)
+    for _ in 0..14 { tick(mut s, 97.0) }
+    let last = s.plan.e
+    check_stream_area(mut s, last)
+    check_picture(mut s)
+    resize(mut s, 844.0, 390.0, 1.0)
+    assert s.focus == 4 && s.plan.cols == 5 && chosen(s) == 5
+    let rotated = s.plan.e
+    check_stream_area(mut s, rotated)
+    check_picture(mut s)
 }
 
 priv fn check_picture(mut s: State) {
