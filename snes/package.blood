@@ -1,6 +1,6 @@
 Package {
     name: "snes"
-    version: "0.1.3"
+    version: "0.1.4"
     ffi: Ffi { symbols: ["core_*"] }
     toolchain: "0.0.25"
 }
