@@ -182,3 +182,17 @@ test "OAM DMA restarts after one more transfer from the old source" {
     sys_advance(mut m, 4)
     assert m.ppu.oam[0] == 33
 }
+
+test "JOYP requests an interrupt when a held button becomes visible" {
+    let m = cgb_machine()
+    m.if_reg = 0
+    joyp_set_pad(mut m, 1)
+    mem_write(mut m, 0xFF00, 0xEF) // only directions
+    assert mem_read(m, 0xFF00) == 0xEF && (m.if_reg & 16) == 0
+    mem_write(mut m, 0xFF00, 0xCF) // both rows, A pulls P10 low
+    assert mem_read(m, 0xFF00) == 0xCE && (m.if_reg & 16) != 0
+    m.if_reg = 0
+    mem_write(mut m, 0xFF00, 0x10)
+    joyp_set_pad(mut m, 1)
+    assert (m.if_reg & 16) == 0
+}

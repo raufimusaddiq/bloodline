@@ -21,14 +21,16 @@ priv fn joyp_read(m: Machine) -> u8 {
     res
 }
 
+// Either changing the selected rows or pressing a button can pull a line low.
+priv fn joyp_update(mut m: Machine, pad: u8, rows: u8) {
+    let prev = joyp_read(m)
+    m.pad = pad
+    m.joyp_sel = rows & 0x30
+    if (prev & ~joyp_read(m) & 0x0F) != 0 { m.if_reg |= 0x10 }
+}
+
 pub fn joyp_set_pad(mut m: Machine, mask: u8) {
-    let prev_low = joyp_read(m) & 0x0F
-    m.pad = mask
-    let next_low = joyp_read(m) & 0x0F
-    // Joypad IRQ fires on any 1 -> 0 transition on P10..P13.
-    if (prev_low & (~next_low)) != 0 {
-        m.if_reg |= 0x10
-    }
+    joyp_update(mut m, mask, m.joyp_sel)
 }
 
 priv fn timer_sig(div_cnt: u16, tac: u8) -> bool {
@@ -156,9 +158,9 @@ priv fn io_read(m: Machine, addr: u16) -> u8 {
         } else { 0xFF }
         0xFF56 => if m.cart.cgb { m.rp | 0x3E } else { 0xFF }
         0xFF68 => if m.cart.cgb { m.ppu.bcps | 0x40 } else { 0xFF }
-        0xFF69 => if m.cart.cgb { ppu_read_bcpd(m.ppu) } else { 0xFF }
+        0xFF69 => if m.cart.cgb && m.ppu.mode != 3 { ppu_read_bcpd(m.ppu) } else { 0xFF }
         0xFF6A => if m.cart.cgb { m.ppu.ocps | 0x40 } else { 0xFF }
-        0xFF6B => if m.cart.cgb { ppu_read_ocpd(m.ppu) } else { 0xFF }
+        0xFF6B => if m.cart.cgb && m.ppu.mode != 3 { ppu_read_ocpd(m.ppu) } else { 0xFF }
         0xFF6C => if m.cart.cgb { 0xFE | (m.ppu.opri & 1) } else { 0xFF }
         0xFF70 => if m.cart.cgb { 0xF8 | (m.svbk & 7) } else { 0xFF }
         0xFF72 => if m.cart.cgb { m.ff72 } else { 0xFF }
@@ -180,7 +182,7 @@ priv fn io_write(mut m: Machine, addr: u16, val: u8) {
         return
     }
     match addr {
-        0xFF00 => { m.joyp_sel = val & 0x30 }
+        0xFF00 => joyp_update(mut m, m.pad, val)
         0xFF01 => { m.sb = val }
         0xFF02 => {
             m.sc = val & (if m.cart.cgb { 0x83 } else { 0x81 })
@@ -274,6 +276,8 @@ priv fn io_write(mut m: Machine, addr: u16, val: u8) {
 
 pub fn mem_read(m: Machine, addr: u16) -> u8 {
     if dma_blocked(m, addr) { return 0xFF }
+    if addr >= 0x8000 && addr < 0xA000 && m.ppu.mode == 3 { return 0xFF }
+    if addr >= 0xFE00 && addr < 0xFEA0 && m.ppu.mode >= 2 { return 0xFF }
     bus_read(m, addr)
 }
 
@@ -310,7 +314,11 @@ pub fn mem_write(mut m: Machine, addr: u16, val: u8) {
     if dma_blocked(m, addr) { return }
     match addr >> 12 {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => cart_write_ctrl(mut m.cart, addr, val)
-        8 | 9 => { m.ppu.vram[m.ppu.vram_off + (addr - 0x8000).to_u64()] = val }
+        8 | 9 => {
+            if m.ppu.mode != 3 {
+                m.ppu.vram[m.ppu.vram_off + (addr - 0x8000).to_u64()] = val
+            }
+        }
         10 | 11 => if m.cart.ram_fast {
             let idx = m.cart.ram_off + (addr - 0xA000).to_u64()
             if m.cart.ram[idx] != val {
@@ -331,7 +339,9 @@ pub fn mem_write(mut m: Machine, addr: u16, val: u8) {
             } else if addr < 0xFE00 {
                 m.wram[m.wram_off + (addr - 0xF000).to_u64()] = val
             } else if addr < 0xFEA0 {
-                m.ppu.oam[(addr - 0xFE00).to_u64()] = val
+                if m.ppu.mode != 2 && m.ppu.mode != 3 {
+                    m.ppu.oam[(addr - 0xFE00).to_u64()] = val
+                }
             }
         }
     }

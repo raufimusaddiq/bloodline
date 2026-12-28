@@ -280,9 +280,10 @@ pub fn ppu_read_bcpd(p: Ppu) -> u8 {
     p.bg_cram[(p.bcps & 0x3F).to_u64()]
 }
 
+// Mode 3 blocks the palette data write but still clocks the index.
 pub fn ppu_write_bcpd(mut p: Ppu, val: u8) {
     let idx = (p.bcps & 0x3F).to_u64()
-    if p.bg_cram[idx] != val {
+    if p.mode != 3 && p.bg_cram[idx] != val {
         p.bg_cram[idx] = val
         if p.cgb { refresh_cgb_bg_entry(mut p, idx >> 1) }
     }
@@ -297,7 +298,7 @@ pub fn ppu_read_ocpd(p: Ppu) -> u8 {
 
 pub fn ppu_write_ocpd(mut p: Ppu, val: u8) {
     let idx = (p.ocps & 0x3F).to_u64()
-    if p.obj_cram[idx] != val {
+    if p.mode != 3 && p.obj_cram[idx] != val {
         p.obj_cram[idx] = val
         if p.cgb { refresh_cgb_obj_entry(mut p, idx >> 1) }
     }
