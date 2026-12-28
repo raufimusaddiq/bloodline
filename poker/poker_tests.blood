@@ -80,3 +80,13 @@ test "SFX queues on showdown transition and respects mute flag" {
     assert set_state_json(mut s, sample_showdown_json())
     assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) == 0
 }
+
+test "the pot shows the chip count on every screen size" {
+    let buf: [u8; 32] = [0; 32]
+    let n = format_pot(1000, mut buf)
+    assert std.slice.eq(buf[0..n], b"POT 1000 CHIPS")
+    let one = format_pot(1, mut buf)
+    assert std.slice.eq(buf[0..one], b"POT 1 CHIP")
+    let empty = format_pot(0, mut buf)
+    assert std.slice.eq(buf[0..empty], b"POT 0 CHIPS")
+}

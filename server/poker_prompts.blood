@@ -239,29 +239,29 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
 
     let choices: Vec<JevChoice> = []
     if legal.can_fold {
-        choices.push(JevChoice { key: "fold", desc: "Surrender your hand and forfeit blood (mL) already poured." })
+        choices.push(JevChoice { key: "fold", desc: "Surrender your hand and forfeit any play chips already in the pot." })
     }
     if legal.can_check {
-        choices.push(JevChoice { key: "check", desc: "Pass the action with no additional blood required." })
+        choices.push(JevChoice { key: "check", desc: "Pass the action with no additional play chips required." })
     } else if legal.to_call > 0 {
-        choices.push(JevChoice { key: "call", desc: "Call ${legal.to_call} mL of blood to stay in the hand." })
+        choices.push(JevChoice { key: "call", desc: "Call ${legal.to_call} play chips to stay in the hand." })
     }
     if legal.can_raise {
         let min_r = legal.min_raise_to
         let pot_target = t.current_bet + t.pot + legal.to_call
         let pot_r = if pot_target < min_r { min_r } else if pot_target > legal.max_bet_to { legal.max_bet_to } else { pot_target }
         if t.current_bet == 0 {
-            choices.push(JevChoice { key: "bet_small", desc: "Lead out with a minimum blood wager of ${min_r} mL." })
+            choices.push(JevChoice { key: "bet_small", desc: "Lead out with a minimum play chip bet of ${min_r}." })
             if pot_r > min_r && pot_r < legal.max_bet_to {
-                choices.push(JevChoice { key: "bet_pot", desc: "Fire a strong pool-sized blood wager of ${pot_r} mL." })
+                choices.push(JevChoice { key: "bet_pot", desc: "Fire a strong pot-sized play chip bet of ${pot_r}." })
             }
         } else {
-            choices.push(JevChoice { key: "raise_min", desc: "Apply pressure with a blood raise to ${min_r} mL." })
+            choices.push(JevChoice { key: "raise_min", desc: "Apply pressure with a play chip raise to ${min_r}." })
             if pot_r > min_r && pot_r < legal.max_bet_to {
-                choices.push(JevChoice { key: "raise_pot", desc: "Make a heavy pool-sized blood raise to ${pot_r} mL." })
+                choices.push(JevChoice { key: "raise_pot", desc: "Make a heavy pot-sized play chip raise to ${pot_r}." })
             }
         }
-        choices.push(JevChoice { key: "all_in", desc: "Pour all remaining blood in (${legal.max_bet_to} mL total this street)." })
+        choices.push(JevChoice { key: "all_in", desc: "Shove all remaining play chips in (${legal.max_bet_to} total this street)." })
     }
 
     JevRequest {

@@ -228,7 +228,7 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
     } else if any_all_in && s.table.pot > prev_pot {
         play_sfx(mut s, SFX_ALLIN)
     } else if s.table.pot > prev_pot {
-        play_sfx(mut s, SFX_BLOOD)
+        play_sfx(mut s, SFX_CHIP)
     } else if s.table.rev > 0 && s.table.street >= ST_PREFLOP && s.table.street <= ST_RIVER {
         play_sfx(mut s, SFX_CHECK)
     }

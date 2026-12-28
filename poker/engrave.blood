@@ -1,4 +1,4 @@
-/// Bloodline 4-ink halftone engraving, metal plates, torn crimson strips, blood pools, and wager vials.
+/// Bloodline 4-ink halftone engraving, metal plates, torn crimson strips, crimson puddles, and engraved play chips.
 namespace poker
 
 pub const BAYER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
@@ -197,8 +197,8 @@ priv fn halftone_bit(x: i32, y: i32, cell: i32) -> bool {
     (((x / s) ^ (y / s)) & 1) == 0
 }
 
-/// Ragged-rim dark crimson blood pool with halftoned lit side and wet specular gloss.
-pub fn draw_blood_pool(mut c: Canvas, cx: f32, cy: f32, rx: f32, ry: f32, cell: i32, seed: i32) {
+/// Ragged-rim dark crimson puddle with halftoned lit side and wet specular gloss.
+pub fn draw_puddle(mut c: Canvas, cx: f32, cy: f32, rx: f32, ry: f32, cell: i32, seed: i32) {
     if rx < 1.5 || ry < 1.0 { return }
     let s = std.num.max(cell, 1)
     let y = std.num.max((cy - ry * 1.25).to_i32(), 0)
@@ -247,36 +247,59 @@ pub fn draw_blood_stream(mut c: Canvas, x: f32, top: f32, len: f32, wide: f32, f
     }
 }
 
-/// Miniature engraved glass blood vial used for street blood wagers (replaces poker chips).
-pub fn draw_blood_vial(mut c: Canvas, cx: f32, cy: f32, scale: f32, fullness: f32) {
-    let vw = std.num.max((10.0 * scale).to_i32(), 7)
-    let vh = std.num.max((22.0 * scale).to_i32(), 14)
-    let x0 = cx.to_i32() - vw / 2
-    let y0 = cy.to_i32() - vh / 2
-    let y_bot = y0 + vh
-    // Small wet crimson puddle beneath the vial base.
-    c.oval(cx, y_bot.to_f32() + 1.0 * scale, vw.to_f32() * 0.78, 2.3 * scale, C_RED_BLK, 220)
-    c.oval(cx - 0.5 * scale, y_bot.to_f32() + 0.6 * scale, vw.to_f32() * 0.52, 1.4 * scale, C_RED_DK, 220)
-    // Metallic stopper cap.
-    let cap_h = std.num.max((4.0 * scale).to_i32(), 3)
-    let cap_w = std.num.max(vw - 2, 5)
-    let cap_x = cx.to_i32() - cap_w / 2
-    c.rect(cap_x, y0 - cap_h + 1, cap_w, cap_h, C_INK2)
-    c.rect(cap_x, y0 - cap_h + 1, cap_w, 1, C_INK3)
-    c.rect(cap_x, y0, cap_w, 1, C_EDGE)
-    // Dark glass body with crisp stone rim.
-    c.round_rect(x0, y0, vw, vh, 2, C_DEEP, 248)
-    c.rect_border(x0, y0, vw, vh, 1, C_INK2)
-    c.rect(x0, y0, vw, 1, C_INK3)
-    // Crimson blood fill scaled by wager fullness.
-    let full = std.f32.clamp(fullness, 0.25, 1.0)
-    let inner_h = std.num.max(vh - 4, 4)
-    let fill_h = std.num.clamp((inner_h.to_f32() * full + 0.5).to_i32(), 2, inner_h)
-    let inner_w = std.num.max(vw - 4, 2)
-    let fy = y0 + vh - 2 - fill_h
-    c.rect(x0 + 2, fy, inner_w, fill_h, C_RED_DK)
-    c.rect(x0 + 2, fy, std.num.max(inner_w / 2, 1), fill_h, C_RED)
-    c.rect(x0 + 2, fy, inner_w, 1, C_RED_HI)
-    // Vertical specular glass highlight.
-    c.rect_alpha(x0 + 1, y0 + 2, 1, std.num.max(vh - 4, 2), C_WHITE, 160)
+/// Crimson or ivory clay poker chip with dark rim stripe inlays, engraved highlights, and a milled edge.
+pub fn draw_poker_chip(mut c: Canvas, cx: f32, cy: f32, rx: f32, ivory: bool) {
+    if rx < 1.4 { return }
+    let ry = rx * 0.62
+    let wall = std.f32.max(rx * 0.26, 1.0)
+    // Contact shadow and two-tone milled edge give the chip its slight stacked depth.
+    c.oval(cx + rx * 0.10, cy + wall + ry * 0.30, rx * 1.04, ry * 0.70, C_DEEP, 155)
+    c.oval(cx, cy + wall, rx, ry, C_RED_BLK, 256)
+    c.oval(cx, cy + wall * 0.52, rx, ry, if ivory { C_INK1 } else { C_RED_DK }, 256)
+    // Ivory clay rim carrying eight dark stripe inlays.
+    c.oval(cx, cy, rx, ry, C_BONE, 256)
+    let dxs: [f32; 8] = [1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071]
+    let dys: [f32; 8] = [0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071]
+    let stripe = std.f32.max(rx * 0.17, 1.0)
+    for i in 0..8u64 {
+        c.line(
+            cx + dxs[i] * rx * 0.94,
+            cy + dys[i] * ry * 0.94,
+            cx + dxs[i] * rx * 0.73,
+            cy + dys[i] * ry * 0.73,
+            stripe,
+            C_INK,
+            240,
+        )
+    }
+    // Engraved crimson or ivory face with a concentric medallion.
+    c.oval(cx, cy, rx * 0.72, ry * 0.70, if ivory { C_BONE_SH } else { C_RED_DK }, 256)
+    c.oval(cx, cy - ry * 0.06, rx * 0.66, ry * 0.64, if ivory { C_WHITE } else { C_RED }, 256)
+    if ivory {
+        c.oval(cx, cy - ry * 0.06, rx * 0.44, ry * 0.42, C_RED_DK, 256)
+        c.oval(cx, cy - ry * 0.08, rx * 0.38, ry * 0.36, C_RED, 256)
+        c.oval(cx, cy - ry * 0.08, rx * 0.18, ry * 0.17, C_BONE, 256)
+        c.oval(cx, cy - ry * 0.08, rx * 0.09, ry * 0.09, C_DEEP, 256)
+        c.line(cx - rx * 0.46, cy - ry * 0.30, cx - rx * 0.24, cy - ry * 0.44, std.f32.max(rx * 0.08, 1.0), C_INK, 145)
+    } else {
+        c.oval(cx, cy - ry * 0.08, rx * 0.40, ry * 0.38, C_BONE_SH, 256)
+        c.oval(cx, cy - ry * 0.12, rx * 0.35, ry * 0.33, C_BONE, 256)
+        c.oval(cx, cy - ry * 0.12, rx * 0.18, ry * 0.17, C_RED_DK, 256)
+        c.oval(cx, cy - ry * 0.14, rx * 0.10, ry * 0.09, C_RED_HI, 230)
+        c.line(cx - rx * 0.40, cy - ry * 0.34, cx - rx * 0.16, cy - ry * 0.48, std.f32.max(rx * 0.09, 1.0), C_RED_HI, 185)
+    }
+    // Engraved catch-light along the upper-left rim and a dark cut on the lower-right edge.
+    c.line(cx - rx * 0.84, cy - ry * 0.16, cx - rx * 0.34, cy - ry * 0.78, std.f32.max(rx * 0.10, 1.0), C_WHITE, 210)
+    c.line(cx + rx * 0.40, cy + ry * 0.62, cx + rx * 0.80, cy + ry * 0.20, std.f32.max(rx * 0.08, 1.0), C_DEEP, 120)
+}
+
+/// Slight-depth stack of alternating crimson and ivory chips, centered on (cx, cy).
+pub fn draw_chip_stack(mut c: Canvas, cx: f32, cy: f32, rx: f32, count: i32) {
+    let n = std.num.clamp(count, 1, 5)
+    let step = std.f32.max(rx * 0.36, 1.0)
+    let y0 = cy + ((n - 1).to_f32() * step) * 0.5 - rx * 0.10
+    for i in 0..n {
+        let ivory = i % 2 == 1
+        draw_poker_chip(mut c, cx, y0 - i.to_f32() * step, rx, ivory)
+    }
 }

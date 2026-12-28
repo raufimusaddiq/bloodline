@@ -1,4 +1,4 @@
-/// Responsive Bloodline stone-altar arena renderer with blood pool basin, dripping stone face, and blood wager vials.
+/// Responsive Bloodline stone-altar arena renderer with dripping stone face, engraved pot basin, and crimson/ivory play chips.
 namespace poker
 
 @derive(Copy)
@@ -41,23 +41,13 @@ priv fn append_ascii(mut out: [u8; 32], pos: u64, src: [u8]) -> u64 {
     p
 }
 
-priv fn format_pool_ml(pot: u64, portrait: bool, mut out: [u8; 32]) -> u64 {
-    let p: u64 = if portrait {
-        append_ascii(mut out, 0, b"POOL ")
-    } else {
-        append_ascii(mut out, 0, b"BLOOD POOL ")
-    }
+priv fn format_pot(pot: u64, mut out: [u8; 32]) -> u64 {
+    let p = append_ascii(mut out, 0, b"POT ")
     let nb: [u8; 24] = [0; 24]
     let nlen = format_u64(pot, mut nb)
     p = append_ascii(mut out, p, nb[0..nlen])
-    append_ascii(mut out, p, b" mL")
-}
-
-priv fn format_blood_ml(val: u64, mut out: [u8; 32]) -> u64 {
-    let nb: [u8; 24] = [0; 24]
-    let nlen = format_u64(val, mut nb)
-    let p = append_ascii(mut out, 0, nb[0..nlen])
-    append_ascii(mut out, p, b" mL")
+    if pot == 1 { return append_ascii(mut out, p, b" CHIP") }
+    append_ascii(mut out, p, b" CHIPS")
 }
 
 priv fn paint_hall_arch(mut bg: Canvas, w: i32, h: i32, tb: TableBox, scale: f32) {
@@ -217,8 +207,8 @@ priv fn draw_table_blood(mut c: Canvas, st: TableState, w: i32, h: i32, scale: f
     let rcx = tb.x.to_f32() + tb.w.to_f32() * 0.835
     let prx = tb.w.to_f32() * 0.115 * (0.65 + 0.35 * intensity)
     let pry = std.f32.max(3.2 * scale, 2.5)
-    draw_blood_pool(mut c, lcx, top, prx, pry, cell, tb.x)
-    draw_blood_pool(mut c, rcx, top, prx, pry, cell, tb.x + 97)
+    draw_puddle(mut c, lcx, top, prx, pry, cell, tb.x)
+    draw_puddle(mut c, rcx, top, prx, pry, cell, tb.x + 97)
     // Six animated glossy streams flanking Hero's nameplate (never overlapping cards or nameplate).
     let fracs: [f32; 6] = [0.09, 0.17, 0.24, 0.76, 0.83, 0.91]
     let reaches: [f32; 6] = [0.72, 1.0, 0.56, 0.82, 1.0, 0.62]
@@ -240,9 +230,9 @@ priv fn seat_anchor(rel: u64, w: i32, h: i32, portrait: bool) -> (f32, f32) {
         match rel {
             0 => (wf * 0.50, hf * 0.855)
             1 => (wf * 0.21, hf * 0.665)
-            2 => (wf * 0.21, hf * 0.27)
+            2 => (wf * 0.19, hf * 0.205)
             3 => (wf * 0.50, hf * 0.155)
-            4 => (wf * 0.79, hf * 0.27)
+            4 => (wf * 0.81, hf * 0.205)
             _ => (wf * 0.79, hf * 0.665)
         }
     } else {
@@ -296,32 +286,39 @@ priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale
     let gap = std.num.max(cw / 9, 4)
     let total_w = cw * 5 + gap * 4
     let bx = w / 2 - total_w / 2
+    // Keep the full pot label between the upper seat actions and the board.
     let by = (h.to_f32() * (if portrait { 0.425 } else { 0.44 })).to_i32() - ch / 2
+    if portrait {
+        by = std.num.max(by, (h.to_f32() * 0.205 + 99.0 * scale).to_i32())
+    }
 
-    // Carved stone blood pool basin above the 5 community cards (replaces POT + chips).
-    let pool_h = ((if portrait { 26.0 } else { 32.0 }) * scale).to_i32()
-    let pool_w = ((if portrait { 166.0 } else { 236.0 }) * scale).to_i32()
-    let px0 = w / 2 - pool_w / 2
-    let py0 = by - pool_h - ((if portrait { 12.0 } else { 18.0 }) * scale).to_i32()
+    // Carved stone pot basin above the 5 community cards, carrying a chip stack and count.
+    let pot_h = ((if portrait { 26.0 } else { 32.0 }) * scale).to_i32()
+    let pot_w = ((if portrait { 166.0 } else { 236.0 }) * scale).to_i32()
+    let px0 = w / 2 - pot_w / 2
+    let py0 = by - pot_h - ((if portrait { 12.0 } else { 18.0 }) * scale).to_i32()
     if compact {
-        pool_h = std.num.min((22.0 * scale).to_i32(), h / 9)
-        by = (h + pool_h - ch) / 2 + (2.0 * scale).to_i32()
-        py0 = by - pool_h - (5.0 * scale).to_i32()
+        pot_h = std.num.min((22.0 * scale).to_i32(), h / 9)
+        by = (h + pot_h - ch) / 2 + (2.0 * scale).to_i32()
+        py0 = by - pot_h - (5.0 * scale).to_i32()
     }
-    let cell = std.num.max((scale + 0.5).to_i32(), 1)
-    c.round_rect(px0, py0, pool_w, pool_h, 4, C_DEEP, 240)
-    c.rect_border(px0, py0, pool_w, pool_h, 1, if st.pot > 0 { C_RED_DK } else { C_INK1 })
-    c.line((px0 + 2).to_f32(), (py0 + 1).to_f32(), (px0 + pool_w - 2).to_f32(), (py0 + 1).to_f32(), 1.0, C_INK2, 160)
+    c.round_rect(px0, py0, pot_w, pot_h, 4, C_DEEP, 240)
+    c.rect_border(px0, py0, pot_w, pot_h, 1, if st.pot > 0 { C_RED_DK } else { C_INK1 })
+    c.line((px0 + 2).to_f32(), (py0 + 1).to_f32(), (px0 + pot_w - 2).to_f32(), (py0 + 1).to_f32(), 1.0, C_INK2, 160)
     if st.pot > 0 {
-        let drop_x = px0.to_f32() + (if portrait { 18.0 } else { 24.0 }) * scale
-        let drop_y = (py0 + pool_h / 2).to_f32()
-        draw_blood_pool(mut c, drop_x + 2.0 * scale, drop_y + 4.0 * scale, (if portrait { 12.0 } else { 16.0 }) * scale, 4.0 * scale, cell, 41)
-        draw_blood_drop(mut c, drop_x, drop_y - 1.0 * scale, 5.2 * scale, C_RED)
+        let chip_x = px0.to_f32() + (if portrait { 18.0 } else { 24.0 }) * scale
+        let chip_y = (py0 + pot_h / 2).to_f32()
+        let chip_r = std.f32.clamp(pot_h.to_f32() * 0.24, 2.2, 8.5 * scale)
+        let chip_n: i32 = if st.pot >= 400 { 4 } else if st.pot >= 100 { 3 } else { 2 }
+        draw_chip_stack(mut c, chip_x, chip_y, chip_r, chip_n)
     }
-    let pool_buf: [u8; 32] = [0; 32]
-    let plen = format_pool_ml(st.pot, portrait, mut pool_buf)
-    let tx_shift = if st.pot > 0 { (if portrait { 9.0 } else { 12.0 }) * scale } else { 0.0 }
-    draw_text_center(mut c, f, pool_buf[0..plen], (w / 2).to_f32() + tx_shift, py0 + pool_h * 68 / 100, (if portrait { 11.5 } else { 13.5 }) * scale, if st.pot > 0 { C_WHITE } else { C_GREY }, 0.45)
+    let pot_buf: [u8; 32] = [0; 32]
+    let plen = format_pot(st.pot, mut pot_buf)
+    let tx_shift = if st.pot > 0 { (if portrait { 14.0 } else { 18.0 }) * scale } else { 0.0 }
+    let pot_px = (if portrait { 11.5 } else { 13.5 }) * scale
+    let available = pot_w.to_f32() - 2.0 * tx_shift - 8.0 * scale
+    pot_px *= std.f32.min(1.0, available / std.f32.max(f.width(plen, pot_px), 1.0))
+    draw_text_center(mut c, f, pot_buf[0..plen], (w / 2).to_f32() + tx_shift, py0 + pot_h * 68 / 100, pot_px, if st.pot > 0 { C_WHITE } else { C_GREY }, 0.45)
 
     for i in 0..5u64 {
         let sx = bx + i.to_i32() * (cw + gap)
@@ -424,7 +421,7 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
     let cell = std.num.max((scale + 0.5).to_i32(), 1)
 
     if is_winner {
-        draw_blood_pool(mut c, (bx + box_w / 2).to_f32(), (by + box_h + 2).to_f32(), box_w.to_f32() * 0.52, 5.0 * scale, cell, bx + by)
+        draw_puddle(mut c, (bx + box_w / 2).to_f32(), (by + box_h + 2).to_f32(), box_w.to_f32() * 0.52, 5.0 * scale, cell, bx + by)
     } else if is_turn {
         let pulse_a = 65 + (65.0 * (0.5 + 0.5 * std.f32.sin(time / 170.0))).to_i32()
         c.round_rect(bx - 3, by - 3, box_w + 6, box_h + 6, 4, C_RED, pulse_a)
@@ -451,19 +448,15 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
         draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32(), name_base, text_px, name_col, 0.4)
     }
 
-    // Blood reserve readout in mL (replaces gold chip stack numbers).
-    let blood_base = by + (box_h * 73 / 100)
-    if s.busted {
-        draw_text_center(mut c, f, b"DRAINED", (bx + box_w / 2).to_f32(), blood_base, name_px * 0.9, C_RED, 0.5)
-    } else {
-        let mbuf: [u8; 32] = [0; 32]
-        let mlen = format_blood_ml(s.stack, mut mbuf)
-        let stack_col: u32 = if s.folded { C_DIM } else { C_WHITE }
-        draw_text_center(mut c, f, mbuf[0..mlen], (bx + box_w / 2).to_f32() + 1.0, blood_base + 1, name_px * 0.9, C_DEEP, 0.55)
-        draw_text_center(mut c, f, mbuf[0..mlen], (bx + box_w / 2).to_f32(), blood_base, name_px * 0.9, stack_col, 0.4)
-    }
+    // Engraved chip stack count.
+    let stack_base = by + (box_h * 73 / 100)
+    let sbuf: [u8; 24] = [0; 24]
+    let slen = format_u64(s.stack, mut sbuf)
+    let stack_col: u32 = if s.busted { C_RED } else if s.folded { C_DIM } else { C_WHITE }
+    draw_text_center(mut c, f, sbuf[0..slen], (bx + box_w / 2).to_f32() + 1.0, stack_base + 1, name_px * 0.9, C_DEEP, 0.55)
+    draw_text_center(mut c, f, sbuf[0..slen], (bx + box_w / 2).to_f32(), stack_base, name_px * 0.9, stack_col, 0.4)
 
-    // Draining blood reserve gauge inside the bottom edge of every seat plate.
+    // Chip stack gauge inside the bottom edge of every seat plate.
     let gx = bx + 6
     let gw = std.num.max(box_w - 12, 8)
     let gh = std.num.max((4.0 * scale).to_i32(), 3)
@@ -508,11 +501,12 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
         }
     }
 
-    // Street blood wager vial positioned inward beside nameplate (replaces chips).
+    // Street wager chip stack positioned inward beside nameplate.
     if !compact && s.bet > 0 && st.street >= ST_PREFLOP && st.street <= ST_RIVER {
         let wf = w.to_f32()
         let off = 13.0 * scale
-        let fullness = std.f32.clamp(s.bet.to_f32() / std.f32.max(st.starting_stack.to_f32() * 0.15, 40.0), 0.25, 1.0)
+        let wager = std.f32.clamp(s.bet.to_f32() / std.f32.max(st.starting_stack.to_f32() * 0.15, 40.0), 0.0, 1.0)
+        let chip_n: i32 = 2 + (wager * 2.0).to_i32()
         let vx = if is_hero {
             bx.to_f32() - 14.0 * scale
         } else if ax < wf * 0.45 {
@@ -531,7 +525,12 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
         } else {
             by.to_f32() + box_h.to_f32() * 0.56
         }
-        draw_blood_vial(mut c, vx, vy, scale, fullness)
+        // Side bets sit by their own cards, clear of the pot and the hero’s hand.
+        if portrait && rel != 0 && rel != 3 {
+            vx = ax + (if rel < 3 { 38.0 } else { -38.0 }) * scale
+            vy = cards_y.to_f32() + ch.to_f32() * 0.55
+        }
+        draw_chip_stack(mut c, vx, vy, 5.6 * scale, chip_n)
     }
 }
 

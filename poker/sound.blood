@@ -1,8 +1,8 @@
-/// Synthesised 48 kHz stereo SFX for Bloody Poker cards, blood pours, Bandar pulse, and showdown.
+/// Synthesised 48 kHz stereo SFX for Bloody Poker cards, chips, Bandar pulse, and showdown.
 namespace poker
 
 pub const SFX_DEAL: u64 = 0
-pub const SFX_BLOOD: u64 = 1
+pub const SFX_CHIP: u64 = 1
 pub const SFX_CHECK: u64 = 2
 pub const SFX_FOLD: u64 = 3
 pub const SFX_ALLIN: u64 = 4
@@ -61,9 +61,9 @@ pub fn Sounds.new() -> Sounds {
     let data: Vec<f32> = Vec.filled(144000, 0.0)
     // Crisp card flick.
     add_voice(mut data, SFX_DEAL, Voice { from: 980.0, to: 320.0, level: 0.24, noise: 0.85, fall: 6.5, start: 0, len: 3400 })
-    // Wet crimson blood pour / glass vial drop.
-    add_voice(mut data, SFX_BLOOD, Voice { from: 520.0, to: 180.0, level: 0.28, noise: 0.35, fall: 6.8, start: 0, len: 3200 })
-    add_voice(mut data, SFX_BLOOD, Voice { from: 1420.0, to: 1260.0, level: 0.14, noise: 0.12, fall: 9.0, start: 900, len: 2400 })
+    // Ceramic chip clink.
+    add_voice(mut data, SFX_CHIP, Voice { from: 2100.0, to: 1850.0, level: 0.22, noise: 0.25, fall: 8.0, start: 0, len: 2200 })
+    add_voice(mut data, SFX_CHIP, Voice { from: 2650.0, to: 2300.0, level: 0.16, noise: 0.2, fall: 7.0, start: 1300, len: 2800 })
     // Stone check knock.
     add_voice(mut data, SFX_CHECK, Voice { from: 190.0, to: 110.0, level: 0.35, noise: 0.4, fall: 7.0, start: 0, len: 2400 })
     // Muted fold drop.

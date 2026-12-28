@@ -41,14 +41,14 @@ function buildDom(mount) {
   <div id="pk-stage">
     <canvas id="pk-canvas" role="img" aria-label="Bloody Poker table"></canvas>
     <aside id="pk-ledger" hidden>
-      <h3>Blood Ledger</h3>
+      <h3>Chip Ledger</h3>
       <p id="pk-jev-stats" hidden></p>
       <ul id="pk-ledger-list"></ul>
     </aside>
     <div id="pk-lobby">
       <div class="pk-panel" id="pk-lobby-setup">
         <h2>Bloody Poker</h2>
-        <p class="pk-sub">AI-directed Texas Hold’em. Wager virtual blood in mL. Jev plays the bots and picks the board from shuffled cards. The dealer sees public bets and candidate cards. Your hand stays private.</p>
+        <p class="pk-sub">AI-directed Texas Hold’em. Wager virtual play chips. Jev plays the bots and picks the board from shuffled cards. The dealer sees public bets and candidate cards. Your hand stays private.</p>
         <div class="pk-modes" role="tablist">
           <button type="button" class="pk-mode on" id="pk-mode-cpu" role="tab" aria-selected="true">Vs Jev CPUs</button>
           <button type="button" class="pk-mode" id="pk-mode-online" role="tab" aria-selected="false">Online Room</button>
@@ -84,25 +84,25 @@ function buildDom(mount) {
               <option value="4">4 Jev CPUs</option>
             </select>
           </label>
-          <label class="pk-field">Starting blood
+          <label class="pk-field">Starting chips
             <select id="pk-stack">
-              <option value="500">500 mL</option>
-              <option value="1000" selected>1000 mL</option>
-              <option value="2500">2500 mL</option>
-              <option value="5000">5000 mL</option>
+              <option value="500">500 chips</option>
+              <option value="1000" selected>1000 chips</option>
+              <option value="2500">2500 chips</option>
+              <option value="5000">5000 chips</option>
             </select>
           </label>
-          <label class="pk-field">Blood blinds
+          <label class="pk-field">Chip blinds
             <select id="pk-blinds">
-              <option value="5/10">5 / 10 mL</option>
-              <option value="10/20" selected>10 / 20 mL</option>
-              <option value="25/50">25 / 50 mL</option>
-              <option value="50/100">50 / 100 mL</option>
+              <option value="5/10">5 / 10 chips</option>
+              <option value="10/20" selected>10 / 20 chips</option>
+              <option value="25/50">25 / 50 chips</option>
+              <option value="50/100">50 / 100 chips</option>
             </select>
           </label>
         </div>
         <div class="pk-actions-row">
-          <button type="button" id="pk-create-btn" class="pk-btn primary">Deal Blood</button>
+          <button type="button" id="pk-create-btn" class="pk-btn primary">Deal Hand</button>
         </div>
         <div id="pk-join-box" hidden>
           <hr class="pk-divider">
@@ -139,10 +139,10 @@ function buildDom(mount) {
       <span id="pk-hand-info"></span>
     </div>
     <div class="pk-raise-bar" id="pk-raise-bar" hidden>
-      <input type="range" id="pk-raise-slider" min="20" max="1000" step="10" value="40" aria-label="Blood wager total in mL">
+      <input type="range" id="pk-raise-slider" min="20" max="1000" step="10" value="40" aria-label="Play chip wager total">
       <button type="button" class="pk-preset" data-preset="min">MIN</button>
-      <button type="button" class="pk-preset" data-preset="half">1/2 POOL</button>
-      <button type="button" class="pk-preset" data-preset="pot">POOL</button>
+      <button type="button" class="pk-preset" data-preset="half">1/2 POT</button>
+      <button type="button" class="pk-preset" data-preset="pot">POT</button>
       <button type="button" class="pk-preset" data-preset="all">ALL-IN</button>
     </div>
     <div class="pk-controls" id="pk-controls">
@@ -153,7 +153,7 @@ function buildDom(mount) {
     </div>
     <div class="pk-controls" id="pk-next-bar" hidden>
       <button type="button" id="pk-next" class="pk-btn primary">Next Hand (Enter)</button>
-      <button type="button" id="pk-rebuy" class="pk-btn" hidden>Refill Blood</button>
+      <button type="button" id="pk-rebuy" class="pk-btn" hidden>Top Up Chips</button>
       <button type="button" id="pk-new-table" class="pk-btn danger">Leave Table</button>
     </div>
   </footer>
@@ -232,7 +232,7 @@ function setLobbyMode(mode) {
   el.maxWrap.hidden = mode !== "online";
   el.onlineCpusWrap.hidden = mode !== "online";
   el.joinBox.hidden = mode !== "online";
-  el.createBtn.textContent = mode === "cpu" ? "Deal Blood" : "Open Blood Room";
+  el.createBtn.textContent = mode === "cpu" ? "Deal Hand" : "Create Room";
 }
 
 function showAlert(msg, canRetry = false) {
@@ -532,7 +532,7 @@ function applyPreset(kind) {
 function updateRaiseButton() {
   if (!state) return;
   const verb = state.currentBet === 0 ? "Bet" : "Raise";
-  el.raise.textContent = `${verb} ${raiseVal} mL (R)`;
+  el.raise.textContent = `${verb} ${raiseVal} chips (R)`;
 }
 
 function renderUi() {
@@ -600,12 +600,12 @@ function renderUi() {
     el.nextBar.hidden = true;
     el.status.classList.remove("hot");
     el.status.textContent = "Online waiting room.";
-    el.handInfo.textContent = `${state.smallBlind}/${state.bigBlind} mL`;
+    el.handInfo.textContent = `${state.smallBlind}/${state.bigBlind} chips`;
     return;
   }
 
   el.lobby.hidden = true;
-  el.handInfo.textContent = `Hand #${state.handNo} · ${state.street.toUpperCase()} · ${state.smallBlind}/${state.bigBlind} mL`;
+  el.handInfo.textContent = `Hand #${state.handNo} · ${state.street.toUpperCase()} · ${state.smallBlind}/${state.bigBlind} chips`;
 
   if (state.street === "showdown") {
     el.controls.hidden = true;
@@ -624,7 +624,7 @@ function renderUi() {
   const lg = state.legal || {};
   el.fold.disabled = !isMyTurn || !lg.canFold;
   el.call.disabled = !isMyTurn || (!lg.canCheck && lg.toCall <= 0);
-  el.call.textContent = !isMyTurn ? "Call (C)" : lg.canCheck ? "Check (C)" : `Call ${lg.toCall || 0} mL (C)`;
+  el.call.textContent = !isMyTurn ? "Call (C)" : lg.canCheck ? "Check (C)" : `Call ${lg.toCall || 0} chips (C)`;
   el.raise.disabled = !isMyTurn || !lg.canRaise;
   el.allin.disabled = !isMyTurn || (!lg.canRaise && lg.toCall < state.seats[state.viewerSeat].stack);
   el.raiseBar.hidden = !isMyTurn || !lg.canRaise;
