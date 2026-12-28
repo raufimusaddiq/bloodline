@@ -339,4 +339,3 @@ CSP headers and `Cache-Control: no-store`):
 - `POST /api/poker/rooms/next` — deal next hand (optional `rebuy`)
 - `GET /api/poker/rooms/state?code=<code>&rev=<rev>` — seat-scoped table view (`hole: null` for every other seat until showdown; folded seats stay hidden)
 - `POST /api/poker/rooms/leave` — leave lobby or fold out of active hand
-
