@@ -90,3 +90,88 @@ test "the pot shows the chip count on every screen size" {
     let empty = format_pot(0, mut buf)
     assert std.slice.eq(buf[0..empty], b"POT 0 CHIPS")
 }
+
+priv fn sample_active_json() -> str {
+    "{\"code\":\"BLD777\",\"viewerSeat\":0,\"maxSeats\":6,\"startingStack\":1000,\"handNo\":2,\"rev\":9,\"street\":\"flop\",\"dealer\":1,\"turn\":0,\"pot\":360,\"awaitingJev\":\"none\",\"awaitingActor\":\"\",\"community\":[\"As\",\"Kh\",\"Qd\"],\"best5\":[],\"winners\":[],\"winnerHand\":\"\",\"lastJev\":{\"summary\":\"The Butcher: raise_min\",\"confidence\":84},\"seats\":[{\"idx\":0,\"occupied\":true,\"isCpu\":false,\"name\":\"Hero\",\"stack\":820,\"bet\":120,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"Js\",\"Ts\"],\"lastAction\":\"CALL 120\",\"won\":0,\"handName\":\"\"},{\"idx\":1,\"occupied\":true,\"isCpu\":true,\"name\":\"The Butcher\",\"stack\":760,\"bet\":120,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"RAISE 120\",\"won\":0,\"handName\":\"\"},{\"idx\":2,\"occupied\":true,\"isCpu\":true,\"name\":\"Crimson Widow\",\"stack\":880,\"bet\":60,\"folded\":true,\"allIn\":false,\"busted\":false,\"hasCards\":false,\"revealed\":false,\"hole\":null,\"lastAction\":\"FOLD\",\"won\":0,\"handName\":\"\"},{\"idx\":3,\"occupied\":true,\"isCpu\":true,\"name\":\"Iron Deacon\",\"stack\":940,\"bet\":60,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CALL 60\",\"won\":0,\"handName\":\"\"}]}"
+}
+
+priv fn sample_bandar_json() -> str {
+    "{\"code\":\"BLD777\",\"viewerSeat\":0,\"maxSeats\":6,\"startingStack\":1000,\"handNo\":2,\"rev\":12,\"street\":\"turn\",\"dealer\":1,\"turn\":-1,\"pot\":540,\"awaitingJev\":\"bandar\",\"awaitingActor\":\"Bandar (Dealer)\",\"community\":[\"As\",\"Kh\",\"Qd\",\"9c\"],\"best5\":[],\"winners\":[],\"winnerHand\":\"\",\"lastJev\":{\"summary\":\"Bandar dealt turn: 9c\",\"confidence\":79},\"seats\":[{\"idx\":0,\"occupied\":true,\"isCpu\":false,\"name\":\"Hero\",\"stack\":730,\"bet\":90,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"Js\",\"Ts\"],\"lastAction\":\"CALL 90\",\"won\":0,\"handName\":\"\"},{\"idx\":1,\"occupied\":true,\"isCpu\":true,\"name\":\"The Butcher\",\"stack\":670,\"bet\":90,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"BET 90\",\"won\":0,\"handName\":\"\"},{\"idx\":2,\"occupied\":true,\"isCpu\":true,\"name\":\"Crimson Widow\",\"stack\":880,\"bet\":0,\"folded\":true,\"allIn\":false,\"busted\":false,\"hasCards\":false,\"revealed\":false,\"hole\":null,\"lastAction\":\"FOLD\",\"won\":0,\"handName\":\"\"},{\"idx\":3,\"occupied\":true,\"isCpu\":true,\"name\":\"Iron Deacon\",\"stack\":940,\"bet\":0,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CHECK\",\"won\":0,\"handName\":\"\"}]}"
+}
+
+priv fn assert_anim_matches_full(css_w: f32, css_h: f32, dpr: f32, json: str) {
+    let font = block_font()
+    let s_inc = State.new()
+    assert set_font(mut s_inc, font.view_of())
+    resize(mut s_inc, css_w, css_h, dpr)
+    assert set_state_json(mut s_inc, json)
+    assert s_inc.anim_cached
+    tick(mut s_inc, 16.0)
+    tick(mut s_inc, 37.0)
+    tick(mut s_inc, 111.0)
+
+    let s_full = State.new()
+    assert set_font(mut s_full, font.view_of())
+    resize(mut s_full, css_w, css_h, dpr)
+    assert set_state_json(mut s_full, json)
+    s_full.time = s_inc.time
+    render_table_full(mut s_full)
+
+    assert s_inc.screen.w == s_full.screen.w
+    assert s_inc.screen.h == s_full.screen.h
+    let n = (s_inc.screen.w * s_inc.screen.h).to_u64()
+    for i in 0..n {
+        assert s_inc.screen.px[i] == s_full.screen.px[i]
+    }
+}
+
+test "incremental anim tick matches full redraw pixel-for-pixel" {
+    assert_anim_matches_full(1440.0, 900.0, 1.0, sample_active_json())
+    assert_anim_matches_full(1440.0, 900.0, 1.0, sample_bandar_json())
+    assert_anim_matches_full(1440.0, 900.0, 1.0, sample_showdown_json())
+    assert_anim_matches_full(390.0, 844.0, 2.0, sample_active_json())
+}
+
+priv fn ref_round_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, r: i32, col: u32, alpha: i32) {
+    let rad = std.num.clamp(r, 0, std.num.min(w, h) / 2)
+    let xa = std.num.max(x, 0)
+    let ya = std.num.max(y, 0)
+    let xb = std.num.min(x + w, c.w)
+    let yb = std.num.min(y + h, c.h)
+    let r2 = rad * rad
+    let yy = ya
+    while yy < yb {
+        let dy: i32 = if yy < y + rad { y + rad - yy } else if yy >= y + h - rad { yy - (y + h - rad - 1) } else { 0 }
+        let xx = xa
+        while xx < xb {
+            let dx: i32 = if xx < x + rad { x + rad - xx } else if xx >= x + w - rad { xx - (x + w - rad - 1) } else { 0 }
+            if dx * dx + dy * dy <= r2 {
+                c.blend(xx, yy, col, alpha)
+            }
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+test "round_rect fast corner span matches exact distance check" {
+    let radii: [i32; 5] = [0, 1, 4, 8, 20]
+    let alphas: [i32; 2] = [256, 128]
+    for r in radii {
+        for a in alphas {
+            let fast = Canvas.new()
+            fast.w = 64
+            fast.h = 64
+            let refc = Canvas.new()
+            refc.w = 64
+            refc.h = 64
+            fast.round_rect(7, 9, 48, 42, r, C_RED, a)
+            ref_round_rect(mut refc, 7, 9, 48, 42, r, C_RED, a)
+            let n: u64 = 64 * 64
+            for i in 0..n {
+                assert fast.px[i] == refc.px[i]
+            }
+        }
+    }
+}
+

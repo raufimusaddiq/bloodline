@@ -36,24 +36,35 @@ priv fn step_seed(s: u32) -> u32 { s * 1664525 + 1013904223 }
 priv fn add_voice(mut data: Vec<f32>, clip: u64, v: Voice) {
     let total = SFX_FRAMES[clip]
     let base = SFX_STARTS[clip]
+    let len_f = v.len.to_f32()
+    let inv_len = 1.0 / len_f
+    let step_decay = std.f32.exp(-v.fall * inv_len)
+    let decay: f32 = 1.0
+    let hz_span = v.to - v.from
+    let dry = (1.0 - v.noise) * v.level
+    let wet = 2.0 * v.noise * v.level
     let phase: f32 = 0.0
     let low: f32 = 0.0
     let seed: u32 = 0x51A79E1 + clip.to_u32() * 991 + v.start.to_u32()
+    let k: f32 = 0.0
     for i in 0..v.len {
         let at = v.start + i
         if at >= total { return }
-        let k = i.to_f32() / v.len.to_f32()
-        let hz = v.from + (v.to - v.from) * k
-        phase += hz / 48000.0
+        let hz = v.from + hz_span * k
+        phase += hz * (1.0 / 48000.0)
         if phase >= 1.0 { phase -= 1.0 }
         seed = step_seed(seed)
-        let white = (seed >> 16).to_f32() / 32768.0 - 1.0
+        let white = (seed >> 16).to_f32() * (1.0 / 32768.0) - 1.0
         low += (white - low) * 0.22
-        let env = std.f32.exp(-v.fall * k) * std.f32.min(i.to_f32() / 72.0, 1.0) * std.f32.min((v.len - i).to_f32() / 180.0, 1.0)
+        let fade = std.f32.min(i.to_f32() * (1.0 / 72.0), 1.0) * std.f32.min((v.len - i).to_f32() * (1.0 / 180.0), 1.0)
+        let env = decay * fade
         let tone = std.f32.sin(phase * 6.2831853)
-        let y = (tone * (1.0 - v.noise) + low * 2.0 * v.noise) * env * v.level
-        data[(base + at) * 2] += y
-        data[(base + at) * 2 + 1] += y
+        let y = (tone * dry + low * wet) * env
+        let idx = (base + at) * 2
+        data[idx] += y
+        data[idx + 1] += y
+        decay *= step_decay
+        k += inv_len
     }
 }
 
@@ -77,6 +88,10 @@ pub fn Sounds.new() -> Sounds {
     add_voice(mut data, SFX_WIN, Voice { from: 440.0, to: 440.0, level: 0.2, noise: 0.0, fall: 3.5, start: 3600, len: 18000 })
     // Blind Bandar pulse.
     add_voice(mut data, SFX_BANDAR, Voice { from: 138.0, to: 104.0, level: 0.3, noise: 0.3, fall: 4.2, start: 0, len: 10500 })
+    for i in 0u64..144000 {
+        let v = data[i]
+        if v > 1.0 { data[i] = 1.0 } else if v < -1.0 { data[i] = -1.0 }
+    }
     Sounds { data }
 }
 
@@ -89,12 +104,11 @@ pub fn take_sound(mut s: State, mut out: [f32]) -> u64 {
     let clip = s.sounds.pending
     if clip >= SFX_NONE { return 0 }
     let frames = SFX_FRAMES[clip]
-    if out.len() < frames * 2 { return 0 }
+    let need = frames * 2
+    if out.len() < need { return 0 }
     s.sounds.pending = SFX_NONE
     if (s.flags & F_SOUND) == 0 { return 0 }
     let base = SFX_STARTS[clip] * 2
-    for i in 0..(frames * 2) {
-        out[i] = std.f32.clamp(s.sounds.data[base + i], -1.0, 1.0)
-    }
+    let _ = std.slice.copy_from(mut out[0..need], s.sounds.data.view_of()[base..(base + need)])
     frames
 }

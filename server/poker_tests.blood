@@ -390,3 +390,222 @@ test "strict information isolation holds across online humans, CPUs, and blind B
         })
     }
 }
+
+priv fn ref_straight_high(mask: u16) -> u8 {
+    let hi: i32 = 12
+    while hi >= 4 {
+        let bits: u16 = 0x1Fu16 << (hi - 4).to_u16()
+        if (mask & bits) == bits {
+            return hi.to_u8()
+        }
+        hi -= 1
+    }
+    if (mask & 0x100Fu16) == 0x100Fu16 {
+        return 3
+    }
+    255
+}
+
+priv fn ref_pack_score(cat: u8, r0: u8, r1: u8, r2: u8, r3: u8, r4: u8) -> u32 {
+    (cat.to_u32() << 20)
+        | (r0.to_u32() << 16)
+        | (r1.to_u32() << 12)
+        | (r2.to_u32() << 8)
+        | (r3.to_u32() << 4)
+        | r4.to_u32()
+}
+
+priv fn ref_eval_five(cards: [u8; 5]) -> (u32, u8) {
+    let counts: [u8; 13] = [0; 13]
+    let suit_counts: [u8; 4] = [0; 4]
+    let mask: u16 = 0
+    for i in 0..5u64 {
+        let c = cards[i]
+        let r = c % 13
+        let s = c / 13
+        counts[r.to_u64()] += 1
+        suit_counts[s.to_u64()] += 1
+        mask = mask | (1u16 << r.to_u16())
+    }
+    let flush = suit_counts[0] == 5 || suit_counts[1] == 5 || suit_counts[2] == 5 || suit_counts[3] == 5
+    let st_hi = ref_straight_high(mask)
+    let quads: u8 = 255
+    let trips: u8 = 255
+    let pair1: u8 = 255
+    let pair2: u8 = 255
+    let kickers: [u8; 5] = [0; 5]
+    let kn: u64 = 0
+    let r: i32 = 12
+    while r >= 0 {
+        let cnt = counts[r.to_u64()]
+        if cnt == 4 {
+            quads = r.to_u8()
+        } else if cnt == 3 {
+            trips = r.to_u8()
+        } else if cnt == 2 {
+            if pair1 == 255 { pair1 = r.to_u8() } else { pair2 = r.to_u8() }
+        } else if cnt == 1 {
+            kickers[kn] = r.to_u8()
+            kn += 1
+        }
+        r -= 1
+    }
+    if flush && st_hi != 255 { return (ref_pack_score(8, st_hi, 0, 0, 0, 0), 8) }
+    if quads != 255 { return (ref_pack_score(7, quads, kickers[0], 0, 0, 0), 7) }
+    if trips != 255 && pair1 != 255 { return (ref_pack_score(6, trips, pair1, 0, 0, 0), 6) }
+    if flush { return (ref_pack_score(5, kickers[0], kickers[1], kickers[2], kickers[3], kickers[4]), 5) }
+    if st_hi != 255 { return (ref_pack_score(4, st_hi, 0, 0, 0, 0), 4) }
+    if trips != 255 { return (ref_pack_score(3, trips, kickers[0], kickers[1], 0, 0), 3) }
+    if pair1 != 255 && pair2 != 255 { return (ref_pack_score(2, pair1, pair2, kickers[0], 0, 0), 2) }
+    if pair1 != 255 { return (ref_pack_score(1, pair1, kickers[0], kickers[1], kickers[2], 0), 1) }
+    (ref_pack_score(0, kickers[0], kickers[1], kickers[2], kickers[3], kickers[4]), 0)
+}
+
+priv fn ref_eval_best(cards: [u8]) -> (u32, u8) {
+    let n = cards.len()
+    let best_sc: u32 = 0
+    let best_cat: u8 = 0
+    let first = true
+    for a in 0..(n - 4) {
+        for b in (a + 1)..(n - 3) {
+            for c in (b + 1)..(n - 2) {
+                for d in (c + 1)..(n - 1) {
+                    for e in (d + 1)..n {
+                        let five: [u8; 5] = [cards[a], cards[b], cards[c], cards[d], cards[e]]
+                        let (sc, cat) = ref_eval_five(five)
+                        if first || sc > best_sc {
+                            best_sc = sc
+                            best_cat = cat
+                            first = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (best_sc, best_cat)
+}
+
+priv fn assert_eval_parity(cards: [u8]) {
+    let ev = eval_best(cards)
+    let (rsc, rcat) = ref_eval_best(cards)
+    assert ev.score == rsc
+    assert ev.category == rcat
+    // All 5 best5 cards must be distinct and drawn from the input hand.
+    for i in 0..5u64 {
+        let c = ev.best5[i]
+        let found = false
+        for k in 0..cards.len() {
+            if cards[k] == c { found = true; break }
+        }
+        assert found
+        for j in (i + 1)..5u64 {
+            assert ev.best5[j] != c
+        }
+    }
+    let check5 = eval_best(ev.best5[0..5])
+    assert check5.score == ev.score
+    assert check5.category == ev.category
+    let (rsc5, rcat5) = ref_eval_five(ev.best5)
+    assert rsc5 == ev.score
+    assert rcat5 == ev.category
+}
+
+@overflow(wrap)
+priv fn lcg_next(s: u64) -> u64 {
+    s * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+test "exhaustive straight_high parity across all 8192 rank masks" {
+    for m in 0u16..8192 {
+        let cards: [u8; 13] = [0; 13]
+        let n: u64 = 0
+        for r in 0u16..13 {
+            if (m & (1u16 << r)) != 0 {
+                cards[n] = r.to_u8()
+                n += 1
+            }
+        }
+        if n < 5 { continue }
+        let want = ref_straight_high(m)
+        let ev = eval_best(cards[0..n])
+        if want == 255 {
+            assert ev.category == 5
+        } else {
+            assert ev.category == 8
+            assert ((ev.score >> 16) & 0x0F) == want.to_u32()
+        }
+    }
+}
+
+test "direct eval_best matches brute-force 21-combo reference" {
+    // Explicit edge cases: two trips, 3 pairs, quads + trips, wheel straight flush, 6/7-card flush.
+    let two_trips: [u8; 7] = [11, 24, 37, 10, 23, 36, 0]
+    let three_pairs: [u8; 7] = [12, 25, 11, 24, 10, 23, 0]
+    let quads_trips: [u8; 7] = [12, 25, 38, 51, 11, 24, 37]
+    let wheel_sf: [u8; 7] = [12, 0, 1, 2, 3, 25, 38]
+    let flush7: [u8; 7] = [13, 15, 17, 19, 21, 23, 25]
+    let flush6: [u8; 6] = [26, 28, 31, 34, 36, 38]
+    assert_eval_parity(two_trips[0..7])
+    assert_eval_parity(three_pairs[0..7])
+    assert_eval_parity(quads_trips[0..7])
+    assert_eval_parity(wheel_sf[0..7])
+    assert_eval_parity(flush7[0..7])
+    assert_eval_parity(flush6[0..6])
+
+    // 600 deterministic LCG-shuffled 5-, 6-, and 7-card hands.
+    let deck: [u8; 52] = [0; 52]
+    for i in 0u8..52 { deck[i.to_u64()] = i }
+    let seed: u64 = 0x51A79E1B42F300D7u64
+    for trial in 0u64..600 {
+        for i in 0u64..7 {
+            seed = lcg_next(seed)
+            let j = i + ((seed >> 32) % (52 - i))
+            let tmp = deck[i]
+            deck[i] = deck[j]
+            deck[j] = tmp
+        }
+        let hand_n: u64 = 5 + (trial % 3)
+        assert_eval_parity(deck[0..hand_n])
+    }
+}
+
+test "card lookup tables and zero-alloc JSON helpers match legacy formatting" {
+    let ranks: [u8; 13] = b"23456789TJQKA"
+    let suits: [u8; 4] = b"shdc"
+    for c in 0u8..52 {
+        let r = c % 13
+        let s = c / 13
+        assert card_rank(c) == r
+        assert card_suit(c) == s
+        assert rank_char(r) == ranks[r.to_u64()]
+        assert suit_char(s) == suits[s.to_u64()]
+        let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+        push_card_code(mut b1, c)
+        assert b1.into_str_lossy() == card_code(c)
+
+        let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+        push_card_quoted(mut b2, c)
+        let b2_ref: std.bytes.Bytes = std.bytes.Bytes.new()
+        std.json.push_str(mut b2_ref, card_code(c))
+        let expected = b2_ref.into_str_lossy()
+        assert b2.into_str_lossy() == expected
+
+        let b3: std.bytes.Bytes = std.bytes.Bytes.new()
+        push_card_json(mut b3, c)
+        assert b3.into_str_lossy() == expected
+    }
+    assert rank_char(13) == '?'
+    assert suit_char(4) == '?'
+    assert card_code(CARD_NONE) == "??"
+    let n1: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_card_code(mut n1, CARD_NONE)
+    assert n1.into_str_lossy() == "??"
+    let n2: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_card_quoted(mut n2, CARD_NONE)
+    assert n2.into_str_lossy() == "\"??\""
+    let n3: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_card_json(mut n3, CARD_NONE)
+    assert n3.into_str_lossy() == "null"
+}
+

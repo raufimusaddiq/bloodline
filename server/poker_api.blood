@@ -114,21 +114,26 @@ priv fn wrap_state(state_json: str) -> str {
     out.into_str_lossy()
 }
 
+priv fn json_room_code(root: std.json.DocNode) -> str {
+    json_str(root, "roomCode", "").trim().upper()
+}
+
+priv fn find_authed_seat(store: RoomStore, code: str, token: str) -> Result<(u64, u8), (u16, str, str)> {
+    let .Some(ri) = store_find_mut(store, code) else {
+        return .Err((404, "not_found", "Room not found"))
+    }
+    let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
+        return .Err((401, "unauthorized", "Invalid seat token"))
+    }
+    .Ok((ri, seat))
+}
+
 priv fn wrap_step(state_json: str, info: JevTelemetry) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("{\"state\":")
     out.push_str(state_json)
-    out.push_str(",\"jev\":{\"actor\":")
-    std.json.push_str(mut out, info.actor)
-    out.push_str(",\"role\":")
-    std.json.push_str(mut out, info.role)
-    out.push_str(",\"model\":")
-    std.json.push_str(mut out, info.model)
-    out.push_str(",\"choice\":")
-    std.json.push_str(mut out, info.choice)
-    out.push_str(",\"confidence\":")
-    let pct: u64 = (std.f64.clamp(info.confidence, 0.0, 1.0) * 100.0 + 0.5).to_u64()
-    out.push_u64(pct)
+    out.push_str(",\"jev\":{")
+    push_jev_telemetry_fields(mut out, info)
     out.push_str("}}")
     out.into_str_lossy()
 }
@@ -224,17 +229,15 @@ priv fn handle_start_room(req: http.Request, rooms: view std.sync.Shared<std.syn
         .Err(m) => return api_error(400, "bad_json", m),
     }
     let root = doc.root()
-    let code: str = json_str(root, "roomCode", "").trim().upper()
+    let code = json_room_code(root)
     let token = auth_token(req, .Some(root))
     let fill_cpus = json_bool(root, "fillCpus", false)
     let now = now_ms()
 
     let res: Result<str, (u16, str, str)> = rooms.with_mutex({ mut store =>
-        let .Some(ri) = store_find_mut(store, code) else {
-            return .Err((404, "not_found", "Room not found"))
-        }
-        let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
-            return .Err((401, "unauthorized", "Invalid seat token"))
+        let (ri, seat) = match find_authed_seat(store, code, token) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e),
         }
         store.rooms[ri].last_touched_ms = now
         if seat != store.rooms[ri].host_seat {
@@ -276,18 +279,16 @@ priv fn handle_player_action(req: http.Request, rooms: view std.sync.Shared<std.
         .Err(m) => return api_error(400, "bad_json", m),
     }
     let root = doc.root()
-    let code: str = json_str(root, "roomCode", "").trim().upper()
+    let code = json_room_code(root)
     let token = auth_token(req, .Some(root))
     let action = json_str(root, "action", "")
     let amount = json_u64(root, "amount", 0)
     let now = now_ms()
 
     let res: Result<str, (u16, str, str)> = rooms.with_mutex({ mut store =>
-        let .Some(ri) = store_find_mut(store, code) else {
-            return .Err((404, "not_found", "Room not found"))
-        }
-        let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
-            return .Err((401, "unauthorized", "Invalid seat token"))
+        let (ri, seat) = match find_authed_seat(store, code, token) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e),
         }
         store.rooms[ri].last_touched_ms = now
         if table_apply_action(mut store.rooms[ri], seat, action, amount) is .Err(e) {
@@ -336,17 +337,15 @@ priv fn handle_step_jev(req: http.Request, rooms: view std.sync.Shared<std.sync.
         .Err(m) => return api_error(400, "bad_json", m),
     }
     let root = doc.root()
-    let code: str = json_str(root, "roomCode", "").trim().upper()
+    let code = json_room_code(root)
     let token = auth_token(req, .Some(root))
     let expected = json_u64(root, "expectedRev", 0)
     if expected == 0 { return api_error(400, "missing_rev", "Send the table revision with each decision.") }
     let retry = json_bool(root, "retry", false)
     let claim: Result<JevJob, http.Response> = rooms.with_mutex({ mut store =>
-        let .Some(ri) = store_find_mut(store, code) else {
-            return .Err(api_error(404, "not_found", "Room not found"))
-        }
-        let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
-            return .Err(api_error(401, "unauthorized", "Invalid seat token"))
+        let (ri, seat) = match find_authed_seat(store, code, token) {
+            .Ok(v) => v,
+            .Err((st, ec, msg)) => return .Err(api_error(st, ec, msg)),
         }
         store.rooms[ri].last_touched_ms = now_ms()
         claim_jev(mut store.rooms[ri], seat, expected, retry)
@@ -411,17 +410,15 @@ priv fn handle_next_hand(req: http.Request, rooms: view std.sync.Shared<std.sync
         .Err(m) => return api_error(400, "bad_json", m),
     }
     let root = doc.root()
-    let code: str = json_str(root, "roomCode", "").trim().upper()
+    let code = json_room_code(root)
     let token = auth_token(req, .Some(root))
     let rebuy = json_bool(root, "rebuy", false)
     let now = now_ms()
 
     let res: Result<str, (u16, str, str)> = rooms.with_mutex({ mut store =>
-        let .Some(ri) = store_find_mut(store, code) else {
-            return .Err((404, "not_found", "Room not found"))
-        }
-        let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
-            return .Err((401, "unauthorized", "Invalid seat token"))
+        let (ri, seat) = match find_authed_seat(store, code, token) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e),
         }
         store.rooms[ri].last_touched_ms = now
         if store.rooms[ri].street != ST_SHOWDOWN {

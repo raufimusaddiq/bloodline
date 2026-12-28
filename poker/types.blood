@@ -63,6 +63,17 @@ pub fn FixedText.slice(t: FixedText) -> [u8] {
     t.data[0..t.len.to_u64()]
 }
 
+pub const ANIM_BUF_CAP: u64 = 262_144
+
+@derive(Copy)
+pub struct AnimPatch {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+    pub off: u64 = 0
+}
+
 pub struct SeatView {
     pub occupied: bool = false
     pub is_cpu: bool = false
@@ -104,15 +115,11 @@ pub struct TableState {
     pub winner_hand: FixedText = FixedText {}
     pub last_jev_summary: FixedText = FixedText {}
     pub last_jev_conf: u64 = 0
-    pub seats: Vec<SeatView>
+    pub seats: [SeatView; 6] = [SeatView {}, SeatView {}, SeatView {}, SeatView {}, SeatView {}, SeatView {}]
 }
 
 pub fn TableState.new() -> TableState {
-    let seats: Vec<SeatView> = []
-    for _ in 0..MAX_SEATS {
-        seats.push(SeatView {})
-    }
-    TableState { seats }
+    TableState {}
 }
 
 @overflow(wrap)

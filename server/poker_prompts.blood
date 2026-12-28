@@ -39,18 +39,20 @@ pub fn record_hand_event(mut t: PokerTable, seat_idx: u8, kind: u8, amount: u64,
 }
 
 priv fn hand_event_action(kind: u8) -> str {
-    if kind == HE_SB { return "sb" }
-    if kind == HE_BB { return "bb" }
-    if kind == HE_FOLD { return "fold" }
-    if kind == HE_CHECK { return "check" }
-    if kind == HE_CALL { return "call" }
-    if kind == HE_BET { return "bet" }
-    if kind == HE_RAISE { return "raise" }
-    if kind == HE_ALLIN { return "allin" }
-    if kind == HE_DEAL { return "deal" }
-    if kind == HE_WIN { return "win" }
-    if kind == HE_LEAVE { return "leave" }
-    "unknown"
+    match kind {
+        HE_SB => "sb"
+        HE_BB => "bb"
+        HE_FOLD => "fold"
+        HE_CHECK => "check"
+        HE_CALL => "call"
+        HE_BET => "bet"
+        HE_RAISE => "raise"
+        HE_ALLIN => "allin"
+        HE_DEAL => "deal"
+        HE_WIN => "win"
+        HE_LEAVE => "leave"
+        _ => "unknown"
+    }
 }
 
 /// Emits fixed action tokens and numeric fields only; never includes log or display text.
@@ -80,40 +82,59 @@ priv fn push_hand_history_json(mut out: std.bytes.Bytes, t: PokerTable) {
     out.push_byte(']')
 }
 
-/// Count the players dealt in, including a player who has since folded or left.
-priv fn seat_position(t: PokerTable, seat_idx: u8) -> str {
+/// Computes position labels for all 6 seats in one pass, including seats that folded or left.
+priv fn compute_seat_positions(t: PokerTable) -> [str; 6] {
+    let ranks: [u64; 6] = [0; 6]
     let n: u64 = 0
-    let rank: u64 = 0
     for step in 0..MAX_SEATS {
         let i = (t.dealer.to_u64() + step) % MAX_SEATS
         if t.seats[i].busted || (!t.seats[i].occupied && !t.seats[i].folded) { continue }
-        if i == seat_idx.to_u64() { rank = n }
+        ranks[i] = n
         n += 1
     }
-    if n == 2 { return if rank == 0 { "BTN/SB" } else { "BB" } }
-    match rank {
-        0 => "BTN"
-        1 => "SB"
-        2 => "BB"
-        3 => "UTG"
-        _ => if rank + 1 == n { "CO" } else { "MP" }
-    }
-}
-
-
-priv fn street_contribution_from_actions(t: PokerTable, seat_idx: u8) -> u64 {
-    let total: u64 = 0
-    for k in 0..t.hand_events.len() {
-        let e = t.hand_events[k]
-        if e.seat != seat_idx || e.street != t.street { continue }
-        if e.kind == HE_SB || e.kind == HE_BB || e.kind == HE_CALL || e.kind == HE_BET || e.kind == HE_RAISE || e.kind == HE_ALLIN {
-            total += e.amount
+    let out: [str; 6] = ["MP", "MP", "MP", "MP", "MP", "MP"]
+    for i in 0..MAX_SEATS {
+        let rank = ranks[i]
+        out[i] = if n == 2 {
+            if rank == 0 { "BTN/SB" } else { "BB" }
+        } else {
+            match rank {
+                0 => "BTN"
+                1 => "SB"
+                2 => "BB"
+                3 => "UTG"
+                _ => if rank + 1 == n { "CO" } else { "MP" }
+            }
         }
     }
-    total
+    out
 }
 
 priv fn push_bandar_players_json(mut out: std.bytes.Bytes, t: PokerTable) {
+    let positions = compute_seat_positions(t)
+    let actions: [u64; 6] = [0; 6]
+    let aggressive: [u64; 6] = [0; 6]
+    let street_contrib: [u64; 6] = [0; 6]
+    for k in 0..t.hand_events.len() {
+        let e = t.hand_events[k]
+        let si = e.seat.to_u64()
+        if si >= MAX_SEATS { continue }
+        match e.kind {
+            HE_FOLD | HE_CHECK | HE_CALL => actions[si] += 1
+            HE_BET | HE_RAISE | HE_ALLIN => {
+                actions[si] += 1
+                aggressive[si] += 1
+            }
+            HE_LEAVE => actions[si] += 1
+            _ => ()
+        }
+        if e.street == t.street {
+            match e.kind {
+                HE_SB | HE_BB | HE_CALL | HE_BET | HE_RAISE | HE_ALLIN => street_contrib[si] += e.amount
+                _ => ()
+            }
+        }
+    }
     out.push_byte('[')
     let wrote = false
     for i in 0..t.seats.len() {
@@ -121,36 +142,24 @@ priv fn push_bandar_players_json(mut out: std.bytes.Bytes, t: PokerTable) {
         if !s.occupied || s.busted { continue }
         if wrote { out.push_byte(',') }
         wrote = true
-        let aggressive: u64 = 0
-        let actions: u64 = 0
-        for k in 0..t.hand_events.len() {
-            let e = t.hand_events[k]
-            if e.seat != i.to_u8() { continue }
-            if e.kind == HE_FOLD || e.kind == HE_CHECK || e.kind == HE_CALL || e.kind == HE_BET || e.kind == HE_RAISE || e.kind == HE_ALLIN || e.kind == HE_LEAVE {
-                actions += 1
-            }
-            if e.kind == HE_BET || e.kind == HE_RAISE || e.kind == HE_ALLIN {
-                aggressive += 1
-            }
-        }
         out.push_str("{\"id\":\"seat_")
         out.push_u64(i)
         out.push_str("\",\"position\":")
-        std.json.push_str(mut out, seat_position(t, i.to_u8()))
+        std.json.push_str(mut out, positions[i])
         out.push_str(",\"stack\":")
         out.push_u64(s.stack)
         out.push_str(",\"street_contribution\":")
-        out.push_u64(street_contribution_from_actions(t, i.to_u8()))
+        out.push_u64(street_contrib[i])
         out.push_str(",\"hand_contribution\":")
         out.push_u64(s.total_bet)
         out.push_str(",\"folded\":")
-        out.push_str(if s.folded { "true" } else { "false" })
+        push_bool(mut out, s.folded)
         out.push_str(",\"all_in\":")
-        out.push_str(if s.all_in { "true" } else { "false" })
+        push_bool(mut out, s.all_in)
         out.push_str(",\"aggression\":")
-        out.push_u64(aggressive)
+        out.push_u64(aggressive[i])
         out.push_str(",\"actions\":")
-        out.push_u64(actions)
+        out.push_u64(actions[i])
         out.push_byte('}')
     }
     out.push_byte(']')
@@ -161,6 +170,7 @@ priv fn push_bandar_players_json(mut out: std.bytes.Bytes, t: PokerTable) {
 pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
     let s = t.seats[seat_idx.to_u64()]
     let legal = seat_legal_actions(t, seat_idx)
+    let positions = compute_seat_positions(t)
     let c0 = s.hole[0]
     let c1 = s.hole[1]
     let state: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -180,21 +190,27 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
     state.push_str(",\"hand_no\":")
     state.push_u64(t.hand_no)
     state.push_str(",\"your_hole_cards\":[")
-    std.json.push_str(mut state, card_code(c0))
+    push_card_quoted(mut state, c0)
     state.push_byte(',')
-    std.json.push_str(mut state, card_code(c1))
+    push_card_quoted(mut state, c1)
     state.push_str("],\"your_hand_hint\":")
     if t.community.len() >= 3 {
-        let pool: Vec<u8> = [c0, c1]
-        for cc in t.community { pool.push(cc) }
-        std.json.push_str(mut state, hand_category_name(eval_best(pool.view_of())))
+        let pool: [u8; 7] = [c0, c1, 0, 0, 0, 0, 0]
+        let pn: u64 = 2
+        for cc in t.community {
+            if pn < 7 {
+                pool[pn] = cc
+                pn += 1
+            }
+        }
+        std.json.push_str(mut state, hand_category_name(eval_best(pool[0..pn])))
     } else {
         std.json.push_str(mut state, preflop_hint(c0, c1))
     }
     state.push_str(",\"community_cards\":[")
     for i in 0..t.community.len() {
         if i > 0 { state.push_byte(',') }
-        std.json.push_str(mut state, card_code(t.community[i]))
+        push_card_quoted(mut state, t.community[i])
     }
     state.push_str("],\"pot\":")
     state.push_u64(t.pot)
@@ -205,7 +221,7 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
     state.push_str(",\"your_hand_contribution\":")
     state.push_u64(s.total_bet)
     state.push_str(",\"your_position\":")
-    std.json.push_str(mut state, seat_position(t, seat_idx))
+    std.json.push_str(mut state, positions[seat_idx.to_u64()])
     state.push_str(",\"to_call\":")
     state.push_u64(legal.to_call)
     state.push_str(",\"big_blind\":")
@@ -220,7 +236,7 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
         state.push_str("{\"id\":\"seat_")
         state.push_u64(i)
         state.push_str("\",\"position\":")
-        std.json.push_str(mut state, seat_position(t, i.to_u8()))
+        std.json.push_str(mut state, positions[i])
         state.push_str(",\"stack\":")
         state.push_u64(t.seats[i].stack)
         state.push_str(",\"street_contribution\":")
@@ -228,9 +244,9 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
         state.push_str(",\"hand_contribution\":")
         state.push_u64(t.seats[i].total_bet)
         state.push_str(",\"folded\":")
-        state.push_str(if t.seats[i].folded { "true" } else { "false" })
+        push_bool(mut state, t.seats[i].folded)
         state.push_str(",\"all_in\":")
-        state.push_str(if t.seats[i].all_in { "true" } else { "false" })
+        push_bool(mut state, t.seats[i].all_in)
         state.push_byte('}')
     }
     state.push_str("],\"hand_history\":")
@@ -284,7 +300,7 @@ pub fn build_bandar_jev_request(t: PokerTable, pb: PendingBandar) -> JevRequest 
     state.push_str(",\"public_board_so_far\":[")
     for i in 0..t.community.len() {
         if i > 0 { state.push_byte(',') }
-        std.json.push_str(mut state, card_code(t.community[i]))
+        push_card_quoted(mut state, t.community[i])
     }
     state.push_str("],\"pot\":")
     state.push_u64(t.pot)
@@ -312,12 +328,16 @@ pub fn build_bandar_jev_request(t: PokerTable, pb: PendingBandar) -> JevRequest 
         let desc: std.bytes.Bytes = std.bytes.Bytes.new()
         for k in 0..sp.cards.len() {
             if k > 0 { desc.push_str(", ") }
-            desc.push_str(card_code(sp.cards[k]))
+            push_card_code(mut desc, sp.cards[k])
             desc.push_str(" (")
             desc.push_str(card_label(sp.cards[k]))
             desc.push_byte(')')
         }
-        let key: str = if pb.target_street == ST_FLOP { "spread_${i}" } else { "card_${i}" }
+        let key: str = if pb.target_street == ST_FLOP {
+            if i < 6 { BANDAR_SPREAD_KEYS[i] } else { "spread_${i}" }
+        } else {
+            if i < 8 { BANDAR_CARD_KEYS[i] } else { "card_${i}" }
+        }
         choices.push(JevChoice { key, desc: desc.into_str_lossy() })
     }
 

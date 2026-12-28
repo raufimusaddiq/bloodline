@@ -7,6 +7,18 @@ pub struct State {
     pub font: Font
     pub sounds: Sounds
     pub table: TableState
+    pub anim_buf: Vec<u32>
+    pub anim_patches: [AnimPatch; 12] = [AnimPatch {}; 12]
+    pub anim_patch_n: u64 = 0
+    pub anim_cached: bool = false
+    pub anim_streams: bool = false
+    pub anim_bandar: bool = false
+    pub anim_board: bool = false
+    pub anim_turn_seat: u64 = 6
+    pub anim_turn_rel: u64 = 0
+    pub anim_win_seats: [u64; 6] = [6; 6]
+    pub anim_win_rels: [u64; 6] = [0; 6]
+    pub anim_win_n: u64 = 0
     pub css_w: f32 = 390.0
     pub css_h: f32 = 640.0
     pub dpr: f32 = 1.0
@@ -23,6 +35,7 @@ pub fn State.new() -> State {
         font: Font.new(),
         sounds: Sounds.new(),
         table: TableState.new(),
+        anim_buf: Vec.filled(ANIM_BUF_CAP, 0),
     }
     paint_arena(mut s.bg, s.screen.w, s.screen.h, 1.0)
     s
@@ -45,15 +58,13 @@ pub fn resize(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
     s.screen.w = w
     s.screen.h = h
     paint_arena(mut s.bg, w, h, k)
-    s.dirty = true
-    render_table(mut s)
+    render_table_full(mut s)
 }
 
 pub fn set_font(mut s: State, bytes: [u8]) -> bool {
     let ok = s.font.load(bytes)
     if ok {
-        s.dirty = true
-        render_table(mut s)
+        render_table_full(mut s)
     }
     ok
 }
@@ -233,8 +244,7 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
         play_sfx(mut s, SFX_CHECK)
     }
 
-    s.dirty = true
-    render_table(mut s)
+    render_table_full(mut s)
     true
 }
 
@@ -246,8 +256,13 @@ pub fn tick(mut s: State, ms: f32) {
         if s.time > 3_600_000.0 { s.time -= 3_600_000.0 }
     }
     let animating = !calm && (s.table.awaiting_bandar || s.table.street == ST_SHOWDOWN || (s.table.street >= ST_PREFLOP && s.table.street <= ST_RIVER))
-    if s.dirty || animating {
-        s.dirty = false
-        render_table(mut s)
+    if s.dirty {
+        render_table_full(mut s)
+    } else if animating {
+        if s.anim_cached {
+            render_anim_tick(mut s)
+        } else {
+            render_table_full(mut s)
+        }
     }
 }

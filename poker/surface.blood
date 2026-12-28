@@ -68,7 +68,7 @@ pub fn exp_read_pixels(handle: u64, mut out: [u32]) -> u32 {
     defer { std.hot.box_put(handle, move s) }
     let n = (s.screen.w * s.screen.h).to_u64()
     if out.len() < n { return 0 }
-    for i in 0..n { out[i] = s.screen.px[i] }
+    let _ = std.slice.copy_from(mut out[0..n], s.screen.px.view_of()[0..n])
     n.to_u32()
 }
 

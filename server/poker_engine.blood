@@ -623,11 +623,15 @@ pub fn table_settle_showdown(mut t: PokerTable) {
     for i in 0..t.seats.len() {
         if t.seats[i].occupied && !t.seats[i].busted && !t.seats[i].folded {
             t.seats[i].revealed = true
-            let pool: Vec<u8> = [t.seats[i].hole[0], t.seats[i].hole[1]]
+            let pool: [u8; 7] = [t.seats[i].hole[0], t.seats[i].hole[1], 0, 0, 0, 0, 0]
+            let pn: u64 = 2
             for c in t.community {
-                pool.push(c)
+                if pn < 7 {
+                    pool[pn] = c
+                    pn += 1
+                }
             }
-            let ev = eval_best(pool.view_of())
+            let ev = eval_best(pool[0..pn])
             evals[i] = ev
             t.seats[i].hand_name = hand_category_name(ev)
             if top_seat == NO_SEAT || ev.score > top_overall {
@@ -640,17 +644,21 @@ pub fn table_settle_showdown(mut t: PokerTable) {
     // Refund unmatched excess before forming main and side pots.
     settle_uncalled(mut t)
     // Collect distinct positive contribution levels to form main and side pots.
-    let levels: Vec<u64> = []
+    let levels: [u64; 6] = [0; 6]
+    let levels_n: u64 = 0
     for i in 0..t.seats.len() {
         let tb = t.seats[i].total_bet
         if tb == 0 { continue }
-        let seen = for lv in levels {
-            if lv == tb { break true }
+        let seen = for li in 0..levels_n {
+            if levels[li] == tb { break true }
         } else { false }
-        if !seen { levels.push(tb) }
+        if !seen && levels_n < 6 {
+            levels[levels_n] = tb
+            levels_n += 1
+        }
     }
     // Simple insertion sort ascending.
-    for i in 1..levels.len() {
+    for i in 1..levels_n {
         let key = levels[i]
         let j = i
         while j > 0 && levels[j - 1] > key {
@@ -662,7 +670,8 @@ pub fn table_settle_showdown(mut t: PokerTable) {
 
     let prev: u64 = 0
     let awarded: u64 = 0
-    for lv in levels {
+    for li in 0..levels_n {
+        let lv = levels[li]
         let slice = lv - prev
         prev = lv
         let pot_part: u64 = 0
@@ -686,15 +695,16 @@ pub fn table_settle_showdown(mut t: PokerTable) {
             }
         }
         if !eligible_found { continue }
-        let tied: Vec<u8> = []
+        let tied: [u8; 6] = [0; 6]
+        let n: u64 = 0
         for step in 1u64..=6 {
             let i = (t.dealer.to_u64() + step) % 6
             let s = t.seats[i]
             if s.occupied && !s.busted && !s.folded && s.total_bet >= lv && evals[i].score == best_score {
-                tied.push(i.to_u8())
+                tied[n] = i.to_u8()
+                n += 1
             }
         }
-        let n = tied.len()
         let share = pot_part / n
         let rem = pot_part % n
         for k in 0..n {
@@ -921,14 +931,41 @@ pub fn apply_cpu_jev_choice(mut t: PokerTable, seat_idx: u8, dec: JevDecision) -
     .Ok(())
 }
 
+pub const BANDAR_SPREAD_KEYS: [str; 6] = ["spread_0", "spread_1", "spread_2", "spread_3", "spread_4", "spread_5"]
+pub const BANDAR_CARD_KEYS: [str; 8] = ["card_0", "card_1", "card_2", "card_3", "card_4", "card_5", "card_6", "card_7"]
+
+pub fn push_bool(mut out: std.bytes.Bytes, v: bool) {
+    out.push_str(if v { "true" } else { "false" })
+}
+
+/// Writes `"actor":...,"confidence":<pct>` fields without outer braces for JSON telemetry objects.
+pub fn push_jev_telemetry_fields(mut out: std.bytes.Bytes, info: JevTelemetry) {
+    out.push_str("\"actor\":")
+    std.json.push_str(mut out, info.actor)
+    out.push_str(",\"role\":")
+    std.json.push_str(mut out, info.role)
+    out.push_str(",\"model\":")
+    std.json.push_str(mut out, info.model)
+    out.push_str(",\"choice\":")
+    std.json.push_str(mut out, info.choice)
+    out.push_str(",\"confidence\":")
+    let pct: u64 = (std.f64.clamp(info.confidence, 0.0, 1.0) * 100.0 + 0.5).to_u64()
+    out.push_u64(pct)
+}
+
 pub fn apply_bandar_jev_choice(mut t: PokerTable, dec: JevDecision) -> Result<(), str> needs { std.sys.Random } {
     let .Some(pb) = t.pending_bandar else {
         return .Err("No pending Bandar draw")
     }
-    let prefix: str = if pb.target_street == ST_FLOP { "spread_" } else { "card_" }
+    let is_flop = pb.target_street == ST_FLOP
     let chosen_idx: u64 = pb.spreads.len()
     for i in 0..pb.spreads.len() {
-        if dec.choice == "${prefix}${i}" {
+        let key: str = if is_flop {
+            if i < 6 { BANDAR_SPREAD_KEYS[i] } else { "spread_${i}" }
+        } else {
+            if i < 8 { BANDAR_CARD_KEYS[i] } else { "card_${i}" }
+        }
+        if dec.choice == key {
             chosen_idx = i
             break
         }
@@ -944,7 +981,7 @@ pub fn apply_bandar_jev_choice(mut t: PokerTable, dec: JevDecision) -> Result<()
             for k in 0..sp.cards.len() {
                 if k > 0 { dealt_desc.push_byte(' ') }
                 t.community.push(sp.cards[k])
-                dealt_desc.push_str(card_code(sp.cards[k]))
+                push_card_code(mut dealt_desc, sp.cards[k])
             }
         } else {
             for c in sp.cards {
@@ -984,14 +1021,6 @@ pub fn apply_bandar_jev_choice(mut t: PokerTable, dec: JevDecision) -> Result<()
     .Ok(())
 }
 
-priv fn push_card_json(mut out: std.bytes.Bytes, card: u8) {
-    if card >= 52 {
-        out.push_str("null")
-    } else {
-        std.json.push_str(mut out, card_code(card))
-    }
-}
-
 /// Strictly seat-scoped JSON snapshot.
 /// Never emits another seat's hole cards before showdown (or folded seats' hole cards at all).
 pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
@@ -1017,13 +1046,13 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
     out.push_str(",\"rev\":")
     out.push_u64(t.rev)
     out.push_str(",\"requireApproval\":")
-    out.push_str(if t.mode == "online" && t.lobby.require_approval { "true" } else { "false" })
+    push_bool(mut out, t.mode == "online" && t.lobby.require_approval)
     out.push_str(",\"humansOnly\":")
-    out.push_str(if t.mode == "online" && t.lobby.humans_only { "true" } else { "false" })
+    push_bool(mut out, t.mode == "online" && t.lobby.humans_only)
     out.push_str(",\"locked\":")
-    out.push_str(if t.mode == "online" && t.lobby.locked { "true" } else { "false" })
+    push_bool(mut out, t.mode == "online" && t.lobby.locked)
     out.push_str(",\"passwordProtected\":")
-    out.push_str(if t.mode == "online" && t.lobby.password.digest.len() > 0 { "true" } else { "false" })
+    push_bool(mut out, t.mode == "online" && t.lobby.password.digest.len() > 0)
     out.push_str(",\"requests\":[")
     if viewer_seat == t.host_seat {
         for i in 0..t.lobby.pending.len() {
@@ -1050,9 +1079,9 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
     out.push_str(",\"totalMs\":")
     out.push_u64(t.jev.total_ms)
     out.push_str(",\"inFlight\":")
-    out.push_str(if t.jev.in_flight == t.rev { "true" } else { "false" })
+    push_bool(mut out, t.jev.in_flight == t.rev)
     out.push_str(",\"retryRequired\":")
-    out.push_str(if t.jev.retry_rev == t.rev { "true" } else { "false" })
+    push_bool(mut out, t.jev.retry_rev == t.rev)
     out.push_byte('}')
     out.push_str(",\"turn\":")
     if t.turn == NO_SEAT { out.push_str("-1") } else { out.push_u64(t.turn.to_u64()) }
@@ -1100,20 +1129,20 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
 
     let legal = seat_legal_actions(t, viewer_seat)
     out.push_str(",\"legal\":{\"canFold\":")
-    out.push_str(if legal.can_fold { "true" } else { "false" })
+    push_bool(mut out, legal.can_fold)
     out.push_str(",\"canCheck\":")
-    out.push_str(if legal.can_check { "true" } else { "false" })
+    push_bool(mut out, legal.can_check)
     out.push_str(",\"toCall\":")
     out.push_u64(legal.to_call)
     out.push_str(",\"canRaise\":")
-    out.push_str(if legal.can_raise { "true" } else { "false" })
+    push_bool(mut out, legal.can_raise)
     out.push_str(",\"minRaiseTo\":")
     out.push_u64(legal.min_raise_to)
     out.push_str(",\"maxBetTo\":")
     out.push_u64(legal.max_bet_to)
     let all_in_call = legal.to_call > 0 && legal.to_call == t.seats[viewer_seat.to_u64()].stack
     out.push_str(",\"canAllIn\":")
-    out.push_str(if legal.can_raise || all_in_call { "true" } else { "false" })
+    push_bool(mut out, legal.can_raise || all_in_call)
     if legal.can_raise {
         out.push_str(",\"halfPotTo\":")
         out.push_u64(pot_raise_to(t, legal, true))
@@ -1128,12 +1157,12 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
         out.push_str("{\"idx\":")
         out.push_u64(s.idx.to_u64())
         out.push_str(",\"occupied\":")
-        out.push_str(if s.occupied { "true" } else { "false" })
+        push_bool(mut out, s.occupied)
         out.push_str(",\"isCpu\":")
-        out.push_str(if s.is_cpu { "true" } else { "false" })
+        push_bool(mut out, s.is_cpu)
         let seat_ready = s.occupied && (s.is_cpu || i.to_u8() == t.host_seat || s.ready)
         out.push_str(",\"ready\":")
-        out.push_str(if seat_ready { "true" } else { "false" })
+        push_bool(mut out, seat_ready)
         out.push_str(",\"name\":")
         std.json.push_str(mut out, s.name)
         out.push_str(",\"stack\":")
@@ -1141,15 +1170,15 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
         out.push_str(",\"bet\":")
         out.push_u64(s.bet)
         out.push_str(",\"folded\":")
-        out.push_str(if s.folded { "true" } else { "false" })
+        push_bool(mut out, s.folded)
         out.push_str(",\"allIn\":")
-        out.push_str(if s.all_in { "true" } else { "false" })
+        push_bool(mut out, s.all_in)
         out.push_str(",\"busted\":")
-        out.push_str(if s.busted { "true" } else { "false" })
+        push_bool(mut out, s.busted)
         out.push_str(",\"hasCards\":")
-        out.push_str(if s.occupied && !s.busted && !s.folded && s.hole[0] < 52 { "true" } else { "false" })
+        push_bool(mut out, s.occupied && !s.busted && !s.folded && s.hole[0] < 52)
         out.push_str(",\"revealed\":")
-        out.push_str(if show_hole { "true" } else { "false" })
+        push_bool(mut out, show_hole)
         out.push_str(",\"hole\":")
         if show_hole && s.hole[0] < 52 && s.hole[1] < 52 {
             out.push_byte('[')
@@ -1174,32 +1203,23 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
         if i > log_start { out.push_byte(',') }
         std.json.push_str(mut out, t.log[i])
     }
-    out.push_str("],\"lastJev\":{\"actor\":")
-    std.json.push_str(mut out, t.last_jev.actor)
-    out.push_str(",\"role\":")
-    std.json.push_str(mut out, t.last_jev.role)
-    out.push_str(",\"model\":")
-    std.json.push_str(mut out, t.last_jev.model)
-    out.push_str(",\"choice\":")
-    std.json.push_str(mut out, t.last_jev.choice)
-    out.push_str(",\"confidence\":")
-    let conf_pct: u64 = (std.f64.clamp(t.last_jev.confidence, 0.0, 1.0) * 100.0 + 0.5).to_u64()
-    out.push_u64(conf_pct)
+    out.push_str("],\"lastJev\":{")
+    push_jev_telemetry_fields(mut out, t.last_jev)
     out.push_str(",\"summary\":")
     std.json.push_str(mut out, t.last_jev.summary)
     let can_start = viewer_seat == t.host_seat && lobby_can_start(t, false)
     let can_next = t.street == ST_SHOWDOWN && (t.mode == "cpu" || viewer_seat == t.host_seat)
     let can_rebuy = t.street == ST_SHOWDOWN && viewer_seat < 6 && t.seats[viewer_seat.to_u64()].stack == 0
     out.push_str("},\"canStart\":")
-    out.push_str(if can_start { "true" } else { "false" })
+    push_bool(mut out, can_start)
     if t.street == ST_LOBBY && viewer_seat == t.host_seat && !t.lobby.humans_only && table_occupied_count(t) < t.max_seats.to_u64() {
         out.push_str(",\"canFillCpus\":")
-        out.push_str(if lobby_can_start(t, true) { "true" } else { "false" })
+        push_bool(mut out, lobby_can_start(t, true))
     }
     out.push_str(",\"canNext\":")
-    out.push_str(if can_next { "true" } else { "false" })
+    push_bool(mut out, can_next)
     out.push_str(",\"canRebuy\":")
-    out.push_str(if can_rebuy { "true" } else { "false" })
+    push_bool(mut out, can_rebuy)
     out.push_byte('}')
     out.into_str_lossy()
 }

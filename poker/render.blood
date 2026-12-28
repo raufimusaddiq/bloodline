@@ -120,22 +120,52 @@ priv fn paint_arena(mut bg: Canvas, w: i32, h: i32, scale: f32) {
     let cx = w / 2
     let cy = h * 42 / 100
     let ring = std.num.max(std.num.max(w, h) / 7, 48).to_f32()
+    let inv_ring = 1.0 / ring
+    let stride = w.to_u64()
     let y: i32 = 0
     while y < h {
         let dy = (y - cy).to_f32()
+        let dy2 = dy * dy
+        let y_cell = y / cell
+        let row = y.to_u64() * stride
         let x: i32 = 0
-        while x < w {
-            let dx = (x - cx).to_f32()
-            let turns = std.f32.sqrt(dx * dx + dy * dy) / ring
-            let frac = turns - std.f32.floor(turns)
-            let n = hash2(x / cell, y / cell)
-            let v: i32 = 12
-            if frac < 0.36 { v += 1 }
-            if frac < 0.05 { v += 2 }
-            if n < 40 { v += 4 } else if n > 990 { v -= 4 }
-            let g = v.to_u32()
-            bg.rect(x, y, cell, cell, 0xFF000000 | (g << 16) | (g << 8) | g)
-            x += cell
+        if cell == 1 {
+            while x < w {
+                let dx = (x - cx).to_f32()
+                let turns = std.f32.sqrt(dx * dx + dy2) * inv_ring
+                let frac = turns - std.f32.floor(turns)
+                let n = hash2(x, y)
+                let v: i32 = 12
+                if frac < 0.36 { v += 1 }
+                if frac < 0.05 { v += 2 }
+                if n < 40 { v += 4 } else if n > 990 { v -= 4 }
+                let g = v.to_u32()
+                bg.px[row + x.to_u64()] = 0xFF000000 | (g << 16) | (g << 8) | g
+                x += 1
+            }
+        } else {
+            let has_next = y + 1 < h
+            let row2 = row + stride
+            while x < w {
+                let dx = (x - cx).to_f32()
+                let turns = std.f32.sqrt(dx * dx + dy2) * inv_ring
+                let frac = turns - std.f32.floor(turns)
+                let n = hash2(x / cell, y_cell)
+                let v: i32 = 12
+                if frac < 0.36 { v += 1 }
+                if frac < 0.05 { v += 2 }
+                if n < 40 { v += 4 } else if n > 990 { v -= 4 }
+                let g = v.to_u32()
+                let col = 0xFF000000 | (g << 16) | (g << 8) | g
+                let xu = x.to_u64()
+                bg.px[row + xu] = col
+                if x + 1 < w { bg.px[row + xu + 1] = col }
+                if has_next {
+                    bg.px[row2 + xu] = col
+                    if x + 1 < w { bg.px[row2 + xu + 1] = col }
+                }
+                x += cell
+            }
         }
         y += cell
     }
@@ -189,19 +219,24 @@ priv fn paint_arena(mut bg: Canvas, w: i32, h: i32, scale: f32) {
     }
 }
 
-priv fn draw_table_blood(mut c: Canvas, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
-    if st.pot == 0 && st.street != ST_SHOWDOWN { return }
-    let tb = table_bounds(w, h, scale)
-    let intensity: f32 = if st.street == ST_SHOWDOWN {
+priv fn has_table_blood(st: TableState) -> bool {
+    st.pot != 0 || st.street == ST_SHOWDOWN
+}
+
+priv fn blood_intensity(st: TableState) -> f32 {
+    if st.street == ST_SHOWDOWN {
         0.88
     } else {
         std.f32.clamp(st.pot.to_f32() / std.f32.max(st.starting_stack.to_f32() * 0.6, 120.0), 0.28, 1.0)
     }
+}
+
+priv fn draw_table_puddles(mut c: Canvas, st: TableState, w: i32, h: i32, scale: f32) {
+    if !has_table_blood(st) { return }
+    let tb = table_bounds(w, h, scale)
+    let intensity = blood_intensity(st)
     let cell = std.num.max((scale + 0.5).to_i32(), 1)
     let top = (tb.y + tb.h - 3).to_f32()
-    let plinth_h = std.num.max((6.0 * scale).to_i32(), 4)
-    let floor = (tb.y + tb.h + tb.apron + plinth_h - 1).to_f32()
-    let ap_h = floor - top
     // Slim ragged crimson puddles along left/right front lips, clear of Hero's center cards.
     let lcx = tb.x.to_f32() + tb.w.to_f32() * 0.165
     let rcx = tb.x.to_f32() + tb.w.to_f32() * 0.835
@@ -209,18 +244,46 @@ priv fn draw_table_blood(mut c: Canvas, st: TableState, w: i32, h: i32, scale: f
     let pry = std.f32.max(3.2 * scale, 2.5)
     draw_puddle(mut c, lcx, top, prx, pry, cell, tb.x)
     draw_puddle(mut c, rcx, top, prx, pry, cell, tb.x + 97)
+}
+
+priv const STREAM_FRACS: [f32; 6] = [0.09, 0.17, 0.24, 0.76, 0.83, 0.91]
+priv const STREAM_REACHES: [f32; 6] = [0.72, 1.0, 0.56, 0.82, 1.0, 0.62]
+priv const STREAM_WIDTHS: [f32; 6] = [2.2, 3.2, 1.9, 2.3, 3.4, 2.0]
+
+priv fn stream_box(tb: TableBox, scale: f32, right: bool) -> (i32, i32, i32, i32) {
+    let f0: f32 = if right { STREAM_FRACS[3] } else { STREAM_FRACS[0] }
+    let f1: f32 = if right { STREAM_FRACS[5] } else { STREAM_FRACS[2] }
+    let pad_x = (8.0 * scale).to_i32() + 3
+    let pad_y = (4.0 * scale).to_i32() + 3
+    let plinth_h = std.num.max((6.0 * scale).to_i32(), 4)
+    let top = tb.y + tb.h - 3
+    let floor = tb.y + tb.h + tb.apron + plinth_h - 1
+    let x0 = tb.x + (tb.w.to_f32() * f0).to_i32() - pad_x
+    let x1 = tb.x + (tb.w.to_f32() * f1).to_i32() + pad_x + 1
+    (x0, top - pad_y, x1 - x0, (floor + pad_y) - (top - pad_y) + 1)
+}
+
+priv fn draw_table_streams(mut c: Canvas, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
+    if !has_table_blood(st) { return }
+    let tb = table_bounds(w, h, scale)
+    let intensity = blood_intensity(st)
+    let top = (tb.y + tb.h - 3).to_f32()
+    let plinth_h = std.num.max((6.0 * scale).to_i32(), 4)
+    let floor = (tb.y + tb.h + tb.apron + plinth_h - 1).to_f32()
+    let ap_h = floor - top
     // Six animated glossy streams flanking Hero's nameplate (never overlapping cards or nameplate).
-    let fracs: [f32; 6] = [0.09, 0.17, 0.24, 0.76, 0.83, 0.91]
-    let reaches: [f32; 6] = [0.72, 1.0, 0.56, 0.82, 1.0, 0.62]
-    let widths: [f32; 6] = [2.2, 3.2, 1.9, 2.3, 3.4, 2.0]
     for i in 0..6u64 {
         let k = i.to_u32().to_f32()
-        let sx = tb.x.to_f32() + tb.w.to_f32() * fracs[i]
-        let len = ap_h * reaches[i] * intensity
+        let sx = tb.x.to_f32() + tb.w.to_f32() * STREAM_FRACS[i]
+        let len = ap_h * STREAM_REACHES[i] * intensity
         let turn = time / (2000.0 + k * 270.0) + k * 0.37
         let run = turn - std.f32.floor(turn)
-        draw_blood_stream(mut c, sx, top, len, widths[i] * scale, floor, run)
+        draw_blood_stream(mut c, sx, top, len, STREAM_WIDTHS[i] * scale, floor, run)
     }
+}
+
+priv fn rects_overlap(ax: i32, ay: i32, aw: i32, ah: i32, bx: i32, by: i32, bw: i32, bh: i32) -> bool {
+    ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
 }
 
 priv fn seat_anchor(rel: u64, w: i32, h: i32, portrait: bool) -> (f32, f32) {
@@ -251,33 +314,66 @@ priv fn short_table(w: i32, h: i32, scale: f32) -> bool {
     h.to_f32() < 555.0 * scale || w.to_f32() < 360.0 * scale
 }
 
-priv fn draw_bandar_plaque(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
+@derive(Copy)
+priv struct PlaqueGeom {
+    bx: i32
+    by: i32
+    w: i32
+    h: i32
+    px: f32
+}
+
+priv fn plaque_geom(w: i32, h: i32, scale: f32) -> PlaqueGeom {
     let portrait = h > w
     let px = (if portrait { 11.0 } else { 13.0 }) * scale
     let plaque_w = ((if portrait { 172.0 } else { 226.0 }) * scale).to_i32()
     let plaque_h = ((if portrait { 26.0 } else { 30.0 }) * scale).to_i32()
     let bx = w / 2 - plaque_w / 2
     let by = ((if portrait { 10.0 } else { 14.0 }) * scale).to_i32()
+    PlaqueGeom { bx, by, w: plaque_w, h: plaque_h, px }
+}
+
+priv fn draw_bandar_plaque_pulse(mut c: Canvas, f: Font, w: i32, pg: PlaqueGeom, scale: f32, time: f32) {
+    let glow_a = 80 + (60.0 * (0.5 + 0.5 * std.f32.sin(time / 150.0))).to_i32()
+    c.round_rect(pg.bx - 3, pg.by - 2, pg.w + 6, pg.h + 4, 4, C_RED, glow_a)
+    draw_strip(mut c, pg.bx + 8, pg.by + 5, pg.w - 16, pg.h - 10, std.num.max(scale.to_i32(), 1))
+    draw_text_center(mut c, f, b"BANDAR DRAWING...", (w / 2).to_f32(), pg.by + pg.h * 68 / 100, pg.px, C_BG, 0.75)
+}
+
+priv fn draw_bandar_plaque_static(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale: f32) {
+    let portrait = h > w
+    let pg = plaque_geom(w, h, scale)
     let dot = std.num.max((scale + 0.5).to_i32(), 1)
-    let pulse = st.awaiting_bandar
     // Hanging wires matching Bloodline's metal signs in menu/sign.blood.
-    draw_wires(mut c, bx, by, plaque_w, scale)
-    draw_plate(mut c, bx, by, plaque_w, plaque_h, dot, true)
-    if pulse {
-        let glow_a = 80 + (60.0 * (0.5 + 0.5 * std.f32.sin(time / 150.0))).to_i32()
-        c.round_rect(bx - 3, by - 2, plaque_w + 6, plaque_h + 4, 4, C_RED, glow_a)
-        draw_strip(mut c, bx + 8, by + 5, plaque_w - 16, plaque_h - 10, std.num.max(scale.to_i32(), 1))
-        draw_text_center(mut c, f, b"BANDAR DRAWING...", (w / 2).to_f32(), by + plaque_h * 68 / 100, px, C_BG, 0.75)
-    } else {
-        draw_text_center(mut c, f, b"BANDAR - JEV BLIND", (w / 2).to_f32() + 1.0, by + plaque_h * 68 / 100 + 1, px, C_DEEP, 0.7)
-        draw_text_center(mut c, f, b"BANDAR - JEV BLIND", (w / 2).to_f32(), by + plaque_h * 68 / 100, px, C_WHITE, 0.5)
+    draw_wires(mut c, pg.bx, pg.by, pg.w, scale)
+    draw_plate(mut c, pg.bx, pg.by, pg.w, pg.h, dot, true)
+    if !st.awaiting_bandar {
+        draw_text_center(mut c, f, b"BANDAR - JEV BLIND", (w / 2).to_f32() + 1.0, pg.by + pg.h * 68 / 100 + 1, pg.px, C_DEEP, 0.7)
+        draw_text_center(mut c, f, b"BANDAR - JEV BLIND", (w / 2).to_f32(), pg.by + pg.h * 68 / 100, pg.px, C_WHITE, 0.5)
     }
     if !portrait && st.street >= ST_PREFLOP && st.street <= ST_RIVER {
-        draw_card_back(mut c, bx - (34.0 * scale).to_i32(), by - (2.0 * scale).to_i32(), (24.0 * scale).to_i32(), (34.0 * scale).to_i32(), pulse)
+        draw_card_back(mut c, pg.bx - (34.0 * scale).to_i32(), pg.by - (2.0 * scale).to_i32(), (24.0 * scale).to_i32(), (34.0 * scale).to_i32(), st.awaiting_bandar)
     }
 }
 
-priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale: f32, time: f32) {
+@derive(Copy)
+priv struct BoardGeom {
+    bx: i32
+    by: i32
+    cw: i32
+    ch: i32
+    gap: i32
+    total_w: i32
+    pot_h: i32
+    pot_w: i32
+    px0: i32
+    py0: i32
+    sub_y: i32
+    compact: bool
+    portrait: bool
+}
+
+priv fn board_geom(w: i32, h: i32, scale: f32) -> BoardGeom {
     let portrait = h > w
     let cw = ((if portrait { std.f32.clamp(w.to_f32() / scale * 0.145, 42.0, 62.0) } else { std.f32.clamp(w.to_f32() / scale * 0.068, 56.0, 86.0) }) * scale).to_i32()
     let compact = short_table(w, h, scale)
@@ -286,13 +382,10 @@ priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale
     let gap = std.num.max(cw / 9, 4)
     let total_w = cw * 5 + gap * 4
     let bx = w / 2 - total_w / 2
-    // Keep the full pot label between the upper seat actions and the board.
     let by = (h.to_f32() * (if portrait { 0.425 } else { 0.44 })).to_i32() - ch / 2
     if portrait {
         by = std.num.max(by, (h.to_f32() * 0.205 + 99.0 * scale).to_i32())
     }
-
-    // Carved stone pot basin above the 5 community cards, carrying a chip stack and count.
     let pot_h = ((if portrait { 26.0 } else { 32.0 }) * scale).to_i32()
     let pot_w = ((if portrait { 166.0 } else { 236.0 }) * scale).to_i32()
     let px0 = w / 2 - pot_w / 2
@@ -302,88 +395,131 @@ priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale
         by = (h + pot_h - ch) / 2 + (2.0 * scale).to_i32()
         py0 = by - pot_h - (5.0 * scale).to_i32()
     }
-    c.round_rect(px0, py0, pot_w, pot_h, 4, C_DEEP, 240)
-    c.rect_border(px0, py0, pot_w, pot_h, 1, if st.pot > 0 { C_RED_DK } else { C_INK1 })
-    c.line((px0 + 2).to_f32(), (py0 + 1).to_f32(), (px0 + pot_w - 2).to_f32(), (py0 + 1).to_f32(), 1.0, C_INK2, 160)
+    let sub_y = by + ch + ((if portrait { 26.0 } else { 25.0 }) * scale).to_i32()
+    BoardGeom { bx, by, cw, ch, gap, total_w, pot_h, pot_w, px0, py0, sub_y, compact, portrait }
+}
+
+priv fn draw_winner_banner(mut c: Canvas, f: Font, st: TableState, bg: BoardGeom, w: i32, scale: f32) {
+    if st.street == ST_SHOWDOWN && st.winner_hand.len > 0 {
+        let bw = ((if bg.portrait { 216.0 } else { 276.0 }) * scale).to_i32()
+        let bh = ((if bg.portrait { 26.0 } else { 28.0 }) * scale).to_i32()
+        let by0 = bg.sub_y - (18.0 * scale).to_i32()
+        draw_strip(mut c, w / 2 - bw / 2, by0, bw, bh, std.num.max(scale.to_i32(), 1))
+        draw_text_center(mut c, f, st.winner_hand.slice(), (w / 2).to_f32(), bg.sub_y, (if bg.portrait { 13.5 } else { 16.0 }) * scale, C_BG, 0.8)
+    }
+}
+
+priv fn draw_board_drips_and_banner(mut c: Canvas, f: Font, st: TableState, bg: BoardGeom, w: i32, scale: f32, time: f32) {
+    if st.street == ST_SHOWDOWN {
+        for i in 0..5u64 {
+            if i < st.community_len {
+                let card = st.community[i]
+                if is_best5(st, card) {
+                    let sx = bg.bx + i.to_i32() * (bg.cw + bg.gap)
+                    draw_card_drips(mut c, sx, bg.by, bg.cw, bg.ch, time)
+                }
+            }
+        }
+    }
+    if !bg.compact {
+        draw_winner_banner(mut c, f, st, bg, w, scale)
+    }
+}
+
+priv fn draw_board(mut c: Canvas, f: Font, st: TableState, w: i32, h: i32, scale: f32, time: f32, draw_drips: bool) {
+    let bg = board_geom(w, h, scale)
+
+    // Carved stone pot basin above the 5 community cards, carrying a chip stack and count.
+    c.round_rect(bg.px0, bg.py0, bg.pot_w, bg.pot_h, 4, C_DEEP, 240)
+    c.rect_border(bg.px0, bg.py0, bg.pot_w, bg.pot_h, 1, if st.pot > 0 { C_RED_DK } else { C_INK1 })
+    c.line((bg.px0 + 2).to_f32(), (bg.py0 + 1).to_f32(), (bg.px0 + bg.pot_w - 2).to_f32(), (bg.py0 + 1).to_f32(), 1.0, C_INK2, 160)
     if st.pot > 0 {
-        let chip_x = px0.to_f32() + (if portrait { 18.0 } else { 24.0 }) * scale
-        let chip_y = (py0 + pot_h / 2).to_f32()
-        let chip_r = std.f32.clamp(pot_h.to_f32() * 0.24, 2.2, 8.5 * scale)
+        let chip_x = bg.px0.to_f32() + (if bg.portrait { 18.0 } else { 24.0 }) * scale
+        let chip_y = (bg.py0 + bg.pot_h / 2).to_f32()
+        let chip_r = std.f32.clamp(bg.pot_h.to_f32() * 0.24, 2.2, 8.5 * scale)
         let chip_n: i32 = if st.pot >= 400 { 4 } else if st.pot >= 100 { 3 } else { 2 }
         draw_chip_stack(mut c, chip_x, chip_y, chip_r, chip_n)
     }
     let pot_buf: [u8; 32] = [0; 32]
     let plen = format_pot(st.pot, mut pot_buf)
-    let tx_shift = if st.pot > 0 { (if portrait { 14.0 } else { 18.0 }) * scale } else { 0.0 }
-    let pot_px = (if portrait { 11.5 } else { 13.5 }) * scale
-    let available = pot_w.to_f32() - 2.0 * tx_shift - 8.0 * scale
+    let tx_shift = if st.pot > 0 { (if bg.portrait { 14.0 } else { 18.0 }) * scale } else { 0.0 }
+    let pot_px = (if bg.portrait { 11.5 } else { 13.5 }) * scale
+    let available = bg.pot_w.to_f32() - 2.0 * tx_shift - 8.0 * scale
     pot_px *= std.f32.min(1.0, available / std.f32.max(f.width(plen, pot_px), 1.0))
-    draw_text_center(mut c, f, pot_buf[0..plen], (w / 2).to_f32() + tx_shift, py0 + pot_h * 68 / 100, pot_px, if st.pot > 0 { C_WHITE } else { C_GREY }, 0.45)
+    draw_text_center(mut c, f, pot_buf[0..plen], (w / 2).to_f32() + tx_shift, bg.py0 + bg.pot_h * 68 / 100, pot_px, if st.pot > 0 { C_WHITE } else { C_GREY }, 0.45)
 
     for i in 0..5u64 {
-        let sx = bx + i.to_i32() * (cw + gap)
+        let sx = bg.bx + i.to_i32() * (bg.cw + bg.gap)
         if i < st.community_len {
             let card = st.community[i]
-            draw_card_face(mut c, f, card, sx, by, cw, ch, is_best5(st, card), time)
+            if draw_drips {
+                draw_card_face(mut c, f, card, sx, bg.by, bg.cw, bg.ch, is_best5(st, card), time)
+            } else {
+                draw_card_face_static(mut c, f, card, sx, bg.by, bg.cw, bg.ch, is_best5(st, card))
+            }
         } else {
-            draw_card_slot(mut c, sx, by, cw, ch)
+            draw_card_slot(mut c, sx, bg.by, bg.cw, bg.ch)
         }
     }
 
     // The dock already reports the winner and the current actor.
-    if compact { return }
+    if bg.compact { return }
     // Winner hand on a torn crimson strip, or last Jev telemetry on a clean underlined bar.
-    let sub_y = by + ch + ((if portrait { 26.0 } else { 25.0 }) * scale).to_i32()
     if st.street == ST_SHOWDOWN && st.winner_hand.len > 0 {
-        let bw = ((if portrait { 216.0 } else { 276.0 }) * scale).to_i32()
-        let bh = ((if portrait { 26.0 } else { 28.0 }) * scale).to_i32()
-        let by0 = sub_y - (18.0 * scale).to_i32()
-        draw_strip(mut c, w / 2 - bw / 2, by0, bw, bh, std.num.max(scale.to_i32(), 1))
-        draw_text_center(mut c, f, st.winner_hand.slice(), (w / 2).to_f32(), sub_y, (if portrait { 13.5 } else { 16.0 }) * scale, C_BG, 0.8)
+        if draw_drips { draw_winner_banner(mut c, f, st, bg, w, scale) }
     } else if st.last_jev_summary.len > 0 {
-        let text_px = (if portrait { 10.0 } else { 12.0 }) * scale
+        let text_px = (if bg.portrait { 10.0 } else { 12.0 }) * scale
         let est_w = (st.last_jev_summary.len.to_f32() * text_px * 0.72 + 24.0 * scale).to_i32()
         let min_bw = std.num.min((120.0 * scale).to_i32(), w - 12)
         let max_bw = std.num.max(w - 16, min_bw)
         let bw = std.num.clamp(est_w, min_bw, max_bw)
         let bh = (22.0 * scale).to_i32()
         let bx0 = w / 2 - bw / 2
-        let py = sub_y - (15.0 * scale).to_i32()
+        let py = bg.sub_y - (15.0 * scale).to_i32()
         c.rect_alpha(bx0, py, bw, bh, C_BG, 232)
         c.rect(bx0, py + bh - 1, bw, 1, C_LINE)
-        draw_text_center(mut c, f, st.last_jev_summary.slice(), (w / 2).to_f32(), sub_y, text_px, C_SILVER, 0.25)
+        draw_text_center(mut c, f, st.last_jev_summary.slice(), (w / 2).to_f32(), bg.sub_y, text_px, C_SILVER, 0.25)
     } else if !st.loaded {
-        let title_px = (if portrait { 15.0 } else { 19.0 }) * scale
+        let title_px = (if bg.portrait { 15.0 } else { 19.0 }) * scale
         let tw = (12.0 * title_px * 0.7).to_i32()
-        draw_text_center(mut c, f, b"BLOODY POKER", (w / 2).to_f32(), sub_y, title_px, C_WHITE, 0.5)
-        c.rect(w / 2 - tw / 2, sub_y + (5.0 * scale).to_i32(), tw, std.num.max(scale.to_i32(), 1), C_RED)
+        draw_text_center(mut c, f, b"BLOODY POKER", (w / 2).to_f32(), bg.sub_y, title_px, C_WHITE, 0.5)
+        c.rect(w / 2 - tw / 2, bg.sub_y + (5.0 * scale).to_i32(), tw, std.num.max(scale.to_i32(), 1), C_RED)
     }
 }
 
-priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u64, w: i32, h: i32, scale: f32, time: f32) {
-    let s = st.seats[seat_idx]
-    if !s.occupied { return }
+@derive(Copy)
+priv struct SeatGeom {
+    ax: f32
+    ay: f32
+    cw: i32
+    ch: i32
+    overlap: i32
+    cards_x: i32
+    cards_y: i32
+    bx: i32
+    by: i32
+    box_w: i32
+    box_h: i32
+    compact: bool
+    portrait: bool
+    is_hero: bool
+}
+
+priv fn seat_geom(s: SeatView, rel: u64, w: i32, h: i32, scale: f32) -> SeatGeom {
     let portrait = h > w
     let is_hero = rel == 0
-    let is_turn = st.turn >= 0 && st.turn.to_u64() == seat_idx && st.street >= ST_PREFLOP && st.street <= ST_RIVER && !st.awaiting_bandar
-    let is_winner = st.winners[seat_idx] != 0
     let (ax, ay) = seat_anchor(rel, w, h, portrait)
-
     let cw = ((if is_hero { if portrait { 46.0 } else { 64.0 } } else { if portrait { 30.0 } else { 42.0 } }) * scale).to_i32()
     let ch = cw * 14 / 10
     let overlap = if is_hero { cw + (8.0 * scale).to_i32() } else { cw * 68 / 100 }
     let cards_w = cw + overlap
     let cards_x = ax.to_i32() - cards_w / 2
     let cards_y = ay.to_i32() - ch - (if is_hero { (18.0 * scale).to_i32() } else { (10.0 * scale).to_i32() })
-
-    // Engraved halftone metal/stone seat plate.
     let box_w = ((if is_hero { if portrait { 164.0 } else { 196.0 } } else { if portrait { 112.0 } else { 154.0 } }) * scale).to_i32()
     let box_h = ((if portrait { 44.0 } else { 52.0 }) * scale).to_i32()
     let bx = std.num.clamp(ax.to_i32() - box_w / 2, 4, std.num.max(w - box_w - 4, 4))
     let by = std.num.clamp(ay.to_i32() - box_h / 2 + (if is_hero { (10.0 * scale).to_i32() } else { (14.0 * scale).to_i32() }), 4, std.num.max(h - box_h - 4, 4))
     let compact = short_table(w, h, scale)
-    // In a short viewport the five community cards have their own middle band.
-    // Fit three seats on either side, with cards alongside each plate on wide phones.
     if compact {
         let column: i32 = match rel { 1 | 2 => 0, 4 | 5 => 2, _ => 1 }
         let slot = w / 3
@@ -406,61 +542,86 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
         cards_x = if wide { bx - reserved } else { center - pair / 2 }
         cards_y = if wide { top + (row - ch) / 2 } else { by - padding - ch }
     }
+    SeatGeom { ax, ay, cw, ch, overlap, cards_x, cards_y, bx, by, box_w, box_h, compact, portrait, is_hero }
+}
 
-    if s.has_cards || (s.revealed && s.hole0 < 52 && s.hole1 < 52) {
-        if s.revealed && s.hole0 < 52 && s.hole1 < 52 {
-            draw_card_face(mut c, f, s.hole0, cards_x, cards_y, cw, ch, is_winner && is_best5(st, s.hole0), time)
-            draw_card_face(mut c, f, s.hole1, cards_x + overlap, cards_y, cw, ch, is_winner && is_best5(st, s.hole1), time)
-        } else {
-            draw_card_back(mut c, cards_x, cards_y, cw, ch, is_turn)
-            draw_card_back(mut c, cards_x + overlap, cards_y, cw, ch, is_turn)
+priv fn seat_plate_patch_box(sg: SeatGeom, scale: f32, is_winner: bool, is_dealer: bool, has_status: bool, h: i32) -> (i32, i32, i32, i32) {
+    let kk = std.num.max(scale.to_i32(), 1)
+    let pad_x = std.num.max(4, 3 * kk - 4)
+    let dealer_pad = (11.0 * scale).to_i32() + 4
+    let x0 = sg.bx - pad_x
+    let y0 = sg.by - (if is_dealer { dealer_pad } else { 5 })
+    let x1 = sg.bx + sg.box_w + (if is_dealer { dealer_pad } else { pad_x })
+    let y1 = sg.by + sg.box_h + (if is_winner { (10.0 * scale).to_i32() + 4 } else { 5 })
+    if !sg.compact && has_status {
+        let ph = ((if sg.portrait { 17.0 } else { 19.0 }) * scale).to_i32()
+        if sg.by + sg.box_h + 2 + ph < h {
+            y1 = std.num.max(y1, sg.by + sg.box_h + 2 + ph + (if is_winner { 3 * kk } else { 1 }))
+        }
+        if is_winner {
+            let lx = sg.bx - 3 * kk
+            let rx = sg.bx + sg.box_w + 3 * kk
+            x0 = std.num.min(x0, lx)
+            x1 = std.num.max(x1, rx)
         }
     }
+    if is_winner {
+        let prx = (sg.box_w.to_f32() * 0.52 * 1.25).to_i32() + 4
+        x0 = std.num.min(x0, sg.bx + sg.box_w / 2 - prx)
+        x1 = std.num.max(x1, sg.bx + sg.box_w / 2 + prx)
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
 
+priv fn draw_seat_plate(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, sg: SeatGeom, h: i32, scale: f32, time: f32) {
+    let s = st.seats[seat_idx]
+    let is_turn = st.turn >= 0 && st.turn.to_u64() == seat_idx && st.street >= ST_PREFLOP && st.street <= ST_RIVER && !st.awaiting_bandar
+    let is_winner = st.winners[seat_idx] != 0
+    let is_dealer = st.dealer.to_u64() == seat_idx && st.street != ST_LOBBY
     let dot = std.num.max((scale + 0.5).to_i32(), 1)
-    let cell = std.num.max((scale + 0.5).to_i32(), 1)
+    let cell = dot
 
     if is_winner {
-        draw_puddle(mut c, (bx + box_w / 2).to_f32(), (by + box_h + 2).to_f32(), box_w.to_f32() * 0.52, 5.0 * scale, cell, bx + by)
+        draw_puddle(mut c, (sg.bx + sg.box_w / 2).to_f32(), (sg.by + sg.box_h + 2).to_f32(), sg.box_w.to_f32() * 0.52, 5.0 * scale, cell, sg.bx + sg.by)
     } else if is_turn {
         let pulse_a = 65 + (65.0 * (0.5 + 0.5 * std.f32.sin(time / 170.0))).to_i32()
-        c.round_rect(bx - 3, by - 3, box_w + 6, box_h + 6, 4, C_RED, pulse_a)
+        c.round_rect(sg.bx - 3, sg.by - 3, sg.box_w + 6, sg.box_h + 6, 4, C_RED, pulse_a)
     }
-    draw_plate(mut c, bx, by, box_w, box_h, dot, !s.folded)
+    draw_plate(mut c, sg.bx, sg.by, sg.box_w, sg.box_h, dot, !s.folded)
     if is_winner {
-        c.rect_border(bx, by, box_w, box_h, 2, C_RED)
+        c.rect_border(sg.bx, sg.by, sg.box_w, sg.box_h, 2, C_RED)
     }
 
-    let name_px = (if portrait { 11.0 } else { 13.0 }) * scale
-    if compact {
-        name_px = std.f32.min(name_px, box_h.to_f32() * 0.32)
+    let name_px = (if sg.portrait { 11.0 } else { 13.0 }) * scale
+    if sg.compact {
+        name_px = std.f32.min(name_px, sg.box_h.to_f32() * 0.32)
     }
     let name_width = std.f32.max(f.width(s.name.len.to_u64(), name_px), 1.0)
-    let text_px = name_px * std.f32.min(1.0, (box_w - 10).to_f32() / name_width)
-    let name_base = by + (box_h * 38 / 100)
+    let text_px = name_px * std.f32.min(1.0, (sg.box_w - 10).to_f32() / name_width)
+    let name_base = sg.by + (sg.box_h * 38 / 100)
     if is_turn {
         // Active actor wears Bloodline's torn crimson strip with dark bold text.
-        draw_strip(mut c, bx + 4, by + 3, box_w - 8, (box_h * 41 / 100), std.num.max(scale.to_i32(), 1))
-        draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32(), name_base, text_px, C_BG, 0.55)
+        draw_strip(mut c, sg.bx + 4, sg.by + 3, sg.box_w - 8, (sg.box_h * 41 / 100), std.num.max(scale.to_i32(), 1))
+        draw_text_center(mut c, f, s.name.slice(), (sg.bx + sg.box_w / 2).to_f32(), name_base, text_px, C_BG, 0.55)
     } else {
         let name_col: u32 = if s.folded { C_GREY } else { C_WHITE }
-        draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32() + 1.0, name_base + 1, text_px, C_DEEP, 0.6)
-        draw_text_center(mut c, f, s.name.slice(), (bx + box_w / 2).to_f32(), name_base, text_px, name_col, 0.4)
+        draw_text_center(mut c, f, s.name.slice(), (sg.bx + sg.box_w / 2).to_f32() + 1.0, name_base + 1, text_px, C_DEEP, 0.6)
+        draw_text_center(mut c, f, s.name.slice(), (sg.bx + sg.box_w / 2).to_f32(), name_base, text_px, name_col, 0.4)
     }
 
     // Engraved chip stack count.
-    let stack_base = by + (box_h * 73 / 100)
+    let stack_base = sg.by + (sg.box_h * 73 / 100)
     let sbuf: [u8; 24] = [0; 24]
     let slen = format_u64(s.stack, mut sbuf)
     let stack_col: u32 = if s.busted { C_RED } else if s.folded { C_DIM } else { C_WHITE }
-    draw_text_center(mut c, f, sbuf[0..slen], (bx + box_w / 2).to_f32() + 1.0, stack_base + 1, name_px * 0.9, C_DEEP, 0.55)
-    draw_text_center(mut c, f, sbuf[0..slen], (bx + box_w / 2).to_f32(), stack_base, name_px * 0.9, stack_col, 0.4)
+    draw_text_center(mut c, f, sbuf[0..slen], (sg.bx + sg.box_w / 2).to_f32() + 1.0, stack_base + 1, name_px * 0.9, C_DEEP, 0.55)
+    draw_text_center(mut c, f, sbuf[0..slen], (sg.bx + sg.box_w / 2).to_f32(), stack_base, name_px * 0.9, stack_col, 0.4)
 
     // Chip stack gauge inside the bottom edge of every seat plate.
-    let gx = bx + 6
-    let gw = std.num.max(box_w - 12, 8)
+    let gx = sg.bx + 6
+    let gw = std.num.max(sg.box_w - 12, 8)
     let gh = std.num.max((4.0 * scale).to_i32(), 3)
-    let gy = by + box_h - gh - 4
+    let gy = sg.by + sg.box_h - gh - 4
     c.rect(gx, gy, gw, gh, C_DEEP)
     if s.stack > 0 {
         let ratio = std.f32.clamp(s.stack.to_f32() / std.f32.max(st.starting_stack.to_f32(), 1.0), 0.04, 1.0)
@@ -471,11 +632,10 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
     }
 
     // Engraved stone dealer seal.
-    let is_dealer = st.dealer.to_u64() == seat_idx && st.street != ST_LOBBY
     if is_dealer {
         let dr = 9.5 * scale
-        let dx = (bx + box_w - 2).to_f32()
-        let dy = (by + 2).to_f32()
+        let dx = (sg.bx + sg.box_w - 2).to_f32()
+        let dy = (sg.by + 2).to_f32()
         c.oval(dx, dy, dr, dr, C_INK3, 256)
         c.oval(dx, dy, dr * 0.84, dr * 0.84, C_DEEP, 256)
         c.oval(dx, dy, dr * 0.68, dr * 0.68, C_RED_DK, 256)
@@ -484,11 +644,11 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
     }
 
     // Status line below plate (torn crimson strip for winner, underlined black bar otherwise).
-    if !compact && s.last_action.len > 0 {
-        let pw = std.num.min(box_w, ((if portrait { 104.0 } else { 126.0 }) * scale).to_i32())
-        let ph = ((if portrait { 17.0 } else { 19.0 }) * scale).to_i32()
-        let px0 = bx + box_w / 2 - pw / 2
-        let py0 = by + box_h + 2
+    if !sg.compact && s.last_action.len > 0 {
+        let pw = std.num.min(sg.box_w, ((if sg.portrait { 104.0 } else { 126.0 }) * scale).to_i32())
+        let ph = ((if sg.portrait { 17.0 } else { 19.0 }) * scale).to_i32()
+        let px0 = sg.bx + sg.box_w / 2 - pw / 2
+        let py0 = sg.by + sg.box_h + 2
         if py0 + ph < h {
             if is_winner {
                 draw_strip(mut c, px0, py0, pw, ph, std.num.max(scale.to_i32(), 1))
@@ -500,38 +660,117 @@ priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u6
             }
         }
     }
+}
 
-    // Street wager chip stack positioned inward beside nameplate.
-    if !compact && s.bet > 0 && st.street >= ST_PREFLOP && st.street <= ST_RIVER {
-        let wf = w.to_f32()
-        let off = 13.0 * scale
-        let wager = std.f32.clamp(s.bet.to_f32() / std.f32.max(st.starting_stack.to_f32() * 0.15, 40.0), 0.0, 1.0)
-        let chip_n: i32 = 2 + (wager * 2.0).to_i32()
-        let vx = if is_hero {
-            bx.to_f32() - 14.0 * scale
-        } else if ax < wf * 0.45 {
-            (bx + box_w).to_f32() + off
-        } else if ax > wf * 0.55 {
-            bx.to_f32() - off
-        } else if is_dealer {
-            bx.to_f32() - off
-        } else {
-            (bx + box_w).to_f32() + off
+priv fn draw_seat_drips(mut c: Canvas, st: TableState, seat_idx: u64, sg: SeatGeom, time: f32) {
+    let s = st.seats[seat_idx]
+    let is_winner = st.winners[seat_idx] != 0
+    if is_winner && s.revealed && s.hole0 < 52 && s.hole1 < 52 {
+        if is_best5(st, s.hole0) {
+            draw_card_drips(mut c, sg.cards_x, sg.cards_y, sg.cw, sg.ch, time)
         }
-        let vy = if is_hero {
-            by.to_f32() + box_h.to_f32() * 0.52
-        } else if is_dealer && ax < wf * 0.45 {
-            by.to_f32() + box_h.to_f32() * 0.70
-        } else {
-            by.to_f32() + box_h.to_f32() * 0.56
+        if is_best5(st, s.hole1) {
+            draw_card_drips(mut c, sg.cards_x + sg.overlap, sg.cards_y, sg.cw, sg.ch, time)
         }
-        // Side bets sit by their own cards, clear of the pot and the hero’s hand.
-        if portrait && rel != 0 && rel != 3 {
-            vx = ax + (if rel < 3 { 38.0 } else { -38.0 }) * scale
-            vy = cards_y.to_f32() + ch.to_f32() * 0.55
-        }
+    }
+}
+
+priv fn seat_chips_pos(st: TableState, seat_idx: u64, rel: u64, sg: SeatGeom, w: i32, scale: f32) -> (f32, f32, i32) {
+    let s = st.seats[seat_idx]
+    if sg.compact || s.bet == 0 || st.street < ST_PREFLOP || st.street > ST_RIVER {
+        return (0.0, 0.0, 0)
+    }
+    let is_dealer = st.dealer.to_u64() == seat_idx && st.street != ST_LOBBY
+    let wf = w.to_f32()
+    let off = 13.0 * scale
+    let wager = std.f32.clamp(s.bet.to_f32() / std.f32.max(st.starting_stack.to_f32() * 0.15, 40.0), 0.0, 1.0)
+    let chip_n: i32 = 2 + (wager * 2.0).to_i32()
+    let vx = if sg.is_hero {
+        sg.bx.to_f32() - 14.0 * scale
+    } else if sg.ax < wf * 0.45 {
+        (sg.bx + sg.box_w).to_f32() + off
+    } else if sg.ax > wf * 0.55 {
+        sg.bx.to_f32() - off
+    } else if is_dealer {
+        sg.bx.to_f32() - off
+    } else {
+        (sg.bx + sg.box_w).to_f32() + off
+    }
+    let vy = if sg.is_hero {
+        sg.by.to_f32() + sg.box_h.to_f32() * 0.52
+    } else if is_dealer && sg.ax < wf * 0.45 {
+        sg.by.to_f32() + sg.box_h.to_f32() * 0.70
+    } else {
+        sg.by.to_f32() + sg.box_h.to_f32() * 0.56
+    }
+    // Side bets sit by their own cards, clear of the pot and the hero’s hand.
+    if sg.portrait && rel != 0 && rel != 3 {
+        vx = sg.ax + (if rel < 3 { 38.0 } else { -38.0 }) * scale
+        vy = sg.cards_y.to_f32() + sg.ch.to_f32() * 0.55
+    }
+    (vx, vy, chip_n)
+}
+
+priv fn seat_chips_bounds(st: TableState, seat_idx: u64, rel: u64, sg: SeatGeom, w: i32, scale: f32) -> (i32, i32, i32, i32) {
+    let (vx, vy, chip_n) = seat_chips_pos(st, seat_idx, rel, sg, w, scale)
+    if chip_n <= 0 { return (0, 0, 0, 0) }
+    let rx = 5.6 * scale
+    if rx < 1.4 { return (0, 0, 0, 0) }
+    let ry = rx * 0.62
+    let wall = std.f32.max(rx * 0.26, 1.0)
+    let step = std.f32.max(rx * 0.36, 1.0)
+    let n = std.num.clamp(chip_n, 1, 5)
+    let y0 = vy + ((n - 1).to_f32() * step) * 0.5 - rx * 0.10
+    let y_top = y0 - (n - 1).to_f32() * step
+    let x0 = std.f32.floor(vx - rx - 2.0).to_i32()
+    let x1 = std.f32.ceil(vx + rx * 1.14 + 2.0).to_i32()
+    let ty = std.f32.floor(y_top - ry - 2.0).to_i32()
+    let by = std.f32.ceil(y0 + wall + ry + 2.0).to_i32()
+    (x0, ty, x1 - x0, by - ty)
+}
+
+priv fn draw_seat_chips(mut c: Canvas, st: TableState, seat_idx: u64, rel: u64, sg: SeatGeom, w: i32, scale: f32) {
+    let (vx, vy, chip_n) = seat_chips_pos(st, seat_idx, rel, sg, w, scale)
+    if chip_n > 0 {
         draw_chip_stack(mut c, vx, vy, 5.6 * scale, chip_n)
     }
+}
+
+priv fn draw_seat(mut c: Canvas, f: Font, st: TableState, seat_idx: u64, rel: u64, w: i32, h: i32, scale: f32, time: f32) {
+    let s = st.seats[seat_idx]
+    if !s.occupied { return }
+    let sg = seat_geom(s, rel, w, h, scale)
+    let is_turn = st.turn >= 0 && st.turn.to_u64() == seat_idx && st.street >= ST_PREFLOP && st.street <= ST_RIVER && !st.awaiting_bandar
+    let is_winner = st.winners[seat_idx] != 0
+
+    if s.has_cards || (s.revealed && s.hole0 < 52 && s.hole1 < 52) {
+        if s.revealed && s.hole0 < 52 && s.hole1 < 52 {
+            draw_card_face(mut c, f, s.hole0, sg.cards_x, sg.cards_y, sg.cw, sg.ch, is_winner && is_best5(st, s.hole0), time)
+            draw_card_face(mut c, f, s.hole1, sg.cards_x + sg.overlap, sg.cards_y, sg.cw, sg.ch, is_winner && is_best5(st, s.hole1), time)
+        } else {
+            draw_card_back(mut c, sg.cards_x, sg.cards_y, sg.cw, sg.ch, is_turn)
+            draw_card_back(mut c, sg.cards_x + sg.overlap, sg.cards_y, sg.cw, sg.ch, is_turn)
+        }
+    }
+    draw_seat_plate(mut c, f, st, seat_idx, sg, h, scale, time)
+    draw_seat_chips(mut c, st, seat_idx, rel, sg, w, scale)
+}
+
+priv fn save_patch(mut s: State, mut used: u64, x: i32, y: i32, w: i32, h: i32) -> bool {
+    if s.anim_patch_n >= 12 { return false }
+    let wrote = s.screen.save_rect(x, y, w, h, mut s.anim_buf.items.slice_mut(0, ANIM_BUF_CAP), used)
+    if wrote == 0 && (x < s.screen.w && x + w > 0 && y < s.screen.h && y + h > 0 && w > 0 && h > 0) {
+        return false
+    }
+    s.anim_patches[s.anim_patch_n] = AnimPatch { x, y, w, h, off: used }
+    s.anim_patch_n += 1
+    used += wrote
+    true
+}
+
+priv fn restore_patch(mut s: State, idx: u64) {
+    let p = s.anim_patches[idx]
+    s.screen.restore_rect(p.x, p.y, p.w, p.h, s.anim_buf.view_of(), p.off)
 }
 
 priv fn opp_rel_slot(occ: u64, opp_ord: u64) -> u64 {
@@ -544,33 +783,258 @@ priv fn opp_rel_slot(occ: u64, opp_ord: u64) -> u64 {
     }
 }
 
-pub fn render_table(mut s: State) {
+priv fn streams_disjoint_from_seats(st: TableState, w: i32, h: i32, scale: f32) -> bool {
+    let tb = table_bounds(w, h, scale)
+    let (lx, ly, lw, lh) = stream_box(tb, scale, false)
+    let (rx, ry, rw, rh) = stream_box(tb, scale, true)
+    let hero = st.viewer_seat.to_u64()
+    let occ: u64 = 0
+    for i in 0..MAX_SEATS {
+        if st.seats[i].occupied { occ += 1 }
+    }
+    let ord: u64 = 0
+    for step in 0u64..MAX_SEATS {
+        let idx = (hero + step) % MAX_SEATS
+        let sv = st.seats[idx]
+        if !sv.occupied { continue }
+        let rel: u64 = if step == 0 { 0 } else { let r = opp_rel_slot(occ, ord); ord += 1; r }
+        let sg = seat_geom(sv, rel, w, h, scale)
+        // Check each seat's actual cards, plate/status/dealer, and chips boxes separately.
+        if sv.has_cards || (sv.revealed && sv.hole0 < 52 && sv.hole1 < 52) {
+            let is_winner = st.winners[idx] != 0
+            let extra_h = if st.street == ST_SHOWDOWN && is_winner && sv.revealed && sv.hole0 < 52 && sv.hole1 < 52 && (is_best5(st, sv.hole0) || is_best5(st, sv.hole1)) {
+                ((14.0 * std.f32.max(sg.cw.to_f32() / 56.0, 0.6)) + 8.0).to_i32()
+            } else {
+                4
+            }
+            let cx0 = sg.cards_x - 4
+            let cy0 = sg.cards_y - 4
+            let cw0 = sg.cw + sg.overlap + 8
+            let ch0 = sg.ch + 4 + extra_h
+            if rects_overlap(lx, ly, lw, lh, cx0, cy0, cw0, ch0) { return false }
+            if rects_overlap(rx, ry, rw, rh, cx0, cy0, cw0, ch0) { return false }
+        }
+        let is_dealer = st.dealer.to_u64() == idx && st.street != ST_LOBBY
+        let (px0, py0, pw0, ph0) = seat_plate_patch_box(sg, scale, st.winners[idx] != 0, is_dealer, sv.last_action.len > 0, h)
+        if rects_overlap(lx, ly, lw, lh, px0, py0, pw0, ph0) { return false }
+        if rects_overlap(rx, ry, rw, rh, px0, py0, pw0, ph0) { return false }
+        let (chx, chy, chw, chh) = seat_chips_bounds(st, idx, rel, sg, w, scale)
+        if chw > 0 {
+            if rects_overlap(lx, ly, lw, lh, chx, chy, chw, chh) { return false }
+            if rects_overlap(rx, ry, rw, rh, chx, chy, chw, chh) { return false }
+        }
+    }
+    true
+}
+
+priv fn seat_drip_plate_box(st: TableState, seat_idx: u64, sg: SeatGeom, h: i32, scale: f32) -> (i32, i32, i32, i32) {
+    let s = st.seats[seat_idx]
+    let is_winner = st.winners[seat_idx] != 0
+    let is_dealer = st.dealer.to_u64() == seat_idx && st.street != ST_LOBBY
+    let (x0, y0, pw, ph) = seat_plate_patch_box(sg, scale, is_winner, is_dealer, s.last_action.len > 0, h)
+    let x1 = x0 + pw
+    let y1 = y0 + ph
+    let drip_h = ((14.0 * std.f32.max(sg.cw.to_f32() / 56.0, 0.6)) + 8.0).to_i32()
+    if is_winner && s.revealed && s.hole0 < 52 && s.hole1 < 52 {
+        if is_best5(st, s.hole0) {
+            x0 = std.num.min(x0, sg.cards_x - 4)
+            x1 = std.num.max(x1, sg.cards_x + sg.cw + 4)
+            y0 = std.num.min(y0, sg.cards_y + sg.ch - 4)
+            y1 = std.num.max(y1, sg.cards_y + sg.ch + drip_h)
+        }
+        if is_best5(st, s.hole1) {
+            let c2x = sg.cards_x + sg.overlap
+            x0 = std.num.min(x0, c2x - 4)
+            x1 = std.num.max(x1, c2x + sg.cw + 4)
+            y0 = std.num.min(y0, sg.cards_y + sg.ch - 4)
+            y1 = std.num.max(y1, sg.cards_y + sg.ch + drip_h)
+        }
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Full redraw that caches tiny pre-overlay pixel patches for zero-overhead animation ticks.
+pub fn render_table_full(mut s: State) {
+    s.dirty = false
+    s.anim_cached = false
+    s.anim_patch_n = 0
+    s.anim_streams = false
+    s.anim_bandar = false
+    s.anim_board = false
+    s.anim_turn_seat = 6
+    s.anim_win_n = 0
+
     s.screen.copy_from(s.bg)
     let w = s.screen.w
     let h = s.screen.h
     if w < 64 || h < 64 { return }
     let scale = s.scale
     let time = s.time
-    draw_table_blood(mut s.screen, s.table, w, h, scale, time)
-    if !short_table(w, h, scale) { draw_bandar_plaque(mut s.screen, s.font, s.table, w, h, scale, time) }
-    draw_board(mut s.screen, s.font, s.table, w, h, scale, time)
+    let compact = short_table(w, h, scale)
+    let cache_ok = !compact && s.table.loaded && (s.table.awaiting_bandar || s.table.street == ST_SHOWDOWN || (s.table.street >= ST_PREFLOP && s.table.street <= ST_RIVER))
+    if cache_ok && has_table_blood(s.table) && !streams_disjoint_from_seats(s.table, w, h, scale) {
+        cache_ok = false
+    }
+    let used: u64 = 0
+
+    draw_table_puddles(mut s.screen, s.table, w, h, scale)
+    if cache_ok && has_table_blood(s.table) {
+        let tb = table_bounds(w, h, scale)
+        let (lx, ly, lw, lh) = stream_box(tb, scale, false)
+        let (rx, ry, rw, rh) = stream_box(tb, scale, true)
+        if save_patch(mut s, mut used, lx, ly, lw, lh) && save_patch(mut s, mut used, rx, ry, rw, rh) {
+            s.anim_streams = true
+        } else {
+            cache_ok = false
+        }
+    }
+    draw_table_streams(mut s.screen, s.table, w, h, scale, time)
+
+    if !compact {
+        draw_bandar_plaque_static(mut s.screen, s.font, s.table, w, h, scale)
+        if s.table.awaiting_bandar {
+            let pg = plaque_geom(w, h, scale)
+            if cache_ok {
+                if save_patch(mut s, mut used, pg.bx - 6, pg.by - 5, pg.w + 12, pg.h + 10) {
+                    s.anim_bandar = true
+                } else {
+                    cache_ok = false
+                }
+            }
+            draw_bandar_plaque_pulse(mut s.screen, s.font, w, pg, scale, time)
+        }
+    }
+
+    if cache_ok && s.table.street == ST_SHOWDOWN {
+        let bg = board_geom(w, h, scale)
+        draw_board(mut s.screen, s.font, s.table, w, h, scale, time, false)
+        let drip_h = ((14.0 * std.f32.max(bg.cw.to_f32() / 56.0, 0.6)) + 8.0).to_i32()
+        let bw = ((if bg.portrait { 216.0 } else { 276.0 }) * scale).to_i32()
+        let bh = ((if bg.portrait { 26.0 } else { 28.0 }) * scale).to_i32()
+        let by0 = bg.sub_y - (18.0 * scale).to_i32()
+        let kpad = 3 * std.num.max(scale.to_i32(), 1)
+        let px0 = std.num.min(bg.bx - 6, w / 2 - bw / 2 - kpad)
+        let px1 = std.num.max(bg.bx + bg.total_w + 6, w / 2 + bw / 2 + kpad)
+        let py0 = bg.by + bg.ch - 3
+        let py1 = std.num.max(bg.by + bg.ch + drip_h, by0 + bh + kpad)
+        if save_patch(mut s, mut used, px0, py0, px1 - px0, py1 - py0) {
+            s.anim_board = true
+        } else {
+            cache_ok = false
+        }
+        draw_board_drips_and_banner(mut s.screen, s.font, s.table, bg, w, scale, time)
+    } else {
+        draw_board(mut s.screen, s.font, s.table, w, h, scale, time, true)
+    }
+
     if s.table.loaded {
         let hero = s.table.viewer_seat.to_u64()
         let occ: u64 = 0
         for i in 0..MAX_SEATS {
             if s.table.seats[i].occupied { occ += 1 }
         }
-        if hero < MAX_SEATS {
-            draw_seat(mut s.screen, s.font, s.table, hero, 0, w, h, scale, time)
-        }
         let opp_ord: u64 = 0
-        for step in 1u64..MAX_SEATS {
+        for step in 0u64..MAX_SEATS {
             let idx = (hero + step) % MAX_SEATS
-            if s.table.seats[idx].occupied {
-                let rel = opp_rel_slot(occ, opp_ord)
-                draw_seat(mut s.screen, s.font, s.table, idx, rel, w, h, scale, time)
+            let sv = s.table.seats[idx]
+            if !sv.occupied { continue }
+            let rel: u64 = if step == 0 {
+                0
+            } else {
+                let r = opp_rel_slot(occ, opp_ord)
                 opp_ord += 1
+                r
+            }
+            let is_turn = s.table.turn >= 0 && s.table.turn.to_u64() == idx && s.table.street >= ST_PREFLOP && s.table.street <= ST_RIVER && !s.table.awaiting_bandar
+            let is_winner = s.table.winners[idx] != 0
+            let has_win_drips = s.table.street == ST_SHOWDOWN && is_winner && sv.revealed && sv.hole0 < 52 && sv.hole1 < 52 && (is_best5(s.table, sv.hole0) || is_best5(s.table, sv.hole1))
+            if cache_ok && (is_turn || has_win_drips) {
+                let sg = seat_geom(sv, rel, w, h, scale)
+                if sv.has_cards || (sv.revealed && sv.hole0 < 52 && sv.hole1 < 52) {
+                    if sv.revealed && sv.hole0 < 52 && sv.hole1 < 52 {
+                        if has_win_drips {
+                            draw_card_face_static(mut s.screen, s.font, sv.hole0, sg.cards_x, sg.cards_y, sg.cw, sg.ch, is_winner && is_best5(s.table, sv.hole0))
+                            draw_card_face_static(mut s.screen, s.font, sv.hole1, sg.cards_x + sg.overlap, sg.cards_y, sg.cw, sg.ch, is_winner && is_best5(s.table, sv.hole1))
+                        } else {
+                            draw_card_face(mut s.screen, s.font, sv.hole0, sg.cards_x, sg.cards_y, sg.cw, sg.ch, is_winner && is_best5(s.table, sv.hole0), time)
+                            draw_card_face(mut s.screen, s.font, sv.hole1, sg.cards_x + sg.overlap, sg.cards_y, sg.cw, sg.ch, is_winner && is_best5(s.table, sv.hole1), time)
+                        }
+                    } else {
+                        draw_card_back(mut s.screen, sg.cards_x, sg.cards_y, sg.cw, sg.ch, is_turn)
+                        draw_card_back(mut s.screen, sg.cards_x + sg.overlap, sg.cards_y, sg.cw, sg.ch, is_turn)
+                    }
+                }
+                let (px, py, pw, ph) = if has_win_drips {
+                    seat_drip_plate_box(s.table, idx, sg, h, scale)
+                } else {
+                    seat_plate_patch_box(sg, scale, is_winner, s.table.dealer.to_u64() == idx && s.table.street != ST_LOBBY, sv.last_action.len > 0, h)
+                }
+                let (chx, chy, chw, chh) = seat_chips_bounds(s.table, idx, rel, sg, w, scale)
+                let chips_box_ok = chw == 0 || !rects_overlap(px, py, pw, ph, chx, chy, chw, chh)
+                if chips_box_ok && save_patch(mut s, mut used, px, py, pw, ph) {
+                    if has_win_drips && s.anim_win_n < 6 {
+                        s.anim_win_seats[s.anim_win_n] = idx
+                        s.anim_win_rels[s.anim_win_n] = rel
+                        s.anim_win_n += 1
+                    } else if is_turn {
+                        s.anim_turn_seat = idx
+                        s.anim_turn_rel = rel
+                    }
+                } else {
+                    cache_ok = false
+                }
+                if has_win_drips { draw_seat_drips(mut s.screen, s.table, idx, sg, time) }
+                draw_seat_plate(mut s.screen, s.font, s.table, idx, sg, h, scale, time)
+                draw_seat_chips(mut s.screen, s.table, idx, rel, sg, w, scale)
+            } else {
+                draw_seat(mut s.screen, s.font, s.table, idx, rel, w, h, scale, time)
             }
         }
     }
+    s.anim_cached = cache_ok
+}
+
+/// Fast incremental animation tick: restores only saved pre-overlay patches and redraws live elements.
+pub fn render_anim_tick(mut s: State) {
+    let w = s.screen.w
+    let h = s.screen.h
+    let scale = s.scale
+    let time = s.time
+    let p_idx: u64 = 0
+
+    if s.anim_streams {
+        restore_patch(mut s, p_idx)
+        restore_patch(mut s, p_idx + 1)
+        p_idx += 2
+        draw_table_streams(mut s.screen, s.table, w, h, scale, time)
+    }
+    if s.anim_bandar {
+        restore_patch(mut s, p_idx)
+        p_idx += 1
+        draw_bandar_plaque_pulse(mut s.screen, s.font, w, plaque_geom(w, h, scale), scale, time)
+    }
+    if s.anim_board {
+        restore_patch(mut s, p_idx)
+        p_idx += 1
+        draw_board_drips_and_banner(mut s.screen, s.font, s.table, board_geom(w, h, scale), w, scale, time)
+    }
+    if s.anim_win_n > 0 {
+        for i in 0..s.anim_win_n {
+            restore_patch(mut s, p_idx)
+            p_idx += 1
+            let idx = s.anim_win_seats[i]
+            let rel = s.anim_win_rels[i]
+            let sg = seat_geom(s.table.seats[idx], rel, w, h, scale)
+            draw_seat_drips(mut s.screen, s.table, idx, sg, time)
+            draw_seat_plate(mut s.screen, s.font, s.table, idx, sg, h, scale, time)
+        }
+    } else if s.anim_turn_seat < MAX_SEATS {
+        restore_patch(mut s, p_idx)
+        let sg = seat_geom(s.table.seats[s.anim_turn_seat], s.anim_turn_rel, w, h, scale)
+        draw_seat_plate(mut s.screen, s.font, s.table, s.anim_turn_seat, sg, h, scale, time)
+    }
+}
+
+pub fn render_table(mut s: State) {
+    render_table_full(mut s)
 }
