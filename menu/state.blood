@@ -46,6 +46,7 @@ pub struct State {
     pub flow2: f32 = 0.0
     pub flow3: f32 = 0.0
     pub flow4: f32 = 0.0
+    pub flow5: f32 = 0.0
     pub step: i32 = 0
 }
 
@@ -109,7 +110,7 @@ pub fn set_font(mut s: State, slot: u32, bytes: [u8]) -> bool {
 }
 
 pub fn show(mut s: State, screen: u32) {
-    if screen < HOME || screen > SNES { return }
+    if screen < HOME || screen > GBC { return }
     if screen == s.at {
         if screen == LOADING {
             s.since = 0.0
@@ -124,6 +125,7 @@ pub fn show(mut s: State, screen: u32) {
     if screen == GBA { s.console = 2 }
     if screen == NES { s.console = 3 }
     if screen == SNES { s.console = 4 }
+    if screen == GBC { s.console = 5 }
     let from = s.at
     s.at = screen
     s.since = 0.0
@@ -137,7 +139,7 @@ pub fn show(mut s: State, screen: u32) {
     let console = s.console
     s.focus = 0
     plan_layout(mut s)
-    if screen == HOME && console >= 1 && console <= 4 { s.focus = (console - 1).to_u64() }
+    if screen == HOME && console >= 1 && console <= 5 { s.focus = (console - 1).to_u64() }
     // Returning from saves or a message lands on the control that opened it.
     if from == SAVES {
         for i in 0..s.plan.n { if s.items[i].action == A_SAVES { s.focus = i } }
@@ -150,6 +152,7 @@ pub fn show(mut s: State, screen: u32) {
         s.flow2 = if c == 2 { 1.0 } else { 0.0 }
         s.flow3 = if c == 3 { 1.0 } else { 0.0 }
         s.flow4 = if c == 4 { 1.0 } else { 0.0 }
+        s.flow5 = if c == 5 { 1.0 } else { 0.0 }
     }
     repaint(mut s)
     if screen == MESSAGE { s.play(S_ALERT) }
@@ -210,6 +213,7 @@ pub fn activate(mut s: State, i: u64) {
     else if a == A_GBA { show(mut s, GBA) }
     else if a == A_NES { show(mut s, NES) }
     else if a == A_SNES { show(mut s, SNES) }
+    else if a == A_GBC { show(mut s, GBC) }
     else if a == A_SAVES { show(mut s, SAVES) }
     else if a == A_BACK {
         let to = if s.at == SAVES { s.saves_from } else { HOME }
@@ -218,7 +222,7 @@ pub fn activate(mut s: State, i: u64) {
         let to = s.message_from
         show(mut s, to)
     } else if a == A_QUIT {
-        let to = match s.console { 2 => GBA, 3 => NES, 4 => SNES, _ => PS1 }
+        let to = match s.console { 2 => GBA, 3 => NES, 4 => SNES, 5 => GBC, _ => PS1 }
         show(mut s, to)
     }
 }
@@ -245,9 +249,27 @@ pub fn key(mut s: State, code: u32) {
     if s.at == HOME {
         let vertical = code == K_UP || code == K_DOWN
         if vertical && cols == n { return }
-        let row = s.focus / cols * cols
-        let offset = if back { cols - 1 } else { 1 }
-        let next = if vertical { (s.focus + cols) % n } else { row + (s.focus + offset) % cols }
+        let next = if vertical {
+            if code == K_DOWN {
+                if s.focus + cols < n { s.focus + cols }
+                else if (s.focus / cols) < ((n - 1) / cols) { n - 1 }
+                else { s.focus % cols }
+            } else {
+                if s.focus >= cols { s.focus - cols }
+                else {
+                    let last_row = ((n - 1) / cols) * cols
+                    std.num.min(last_row + (s.focus % cols), n - 1)
+                }
+            }
+        } else {
+            let row = (s.focus / cols) * cols
+            let row_len = std.num.min(cols, n - row)
+            if row_len <= 1 {
+                (s.focus + (if back { n - 1 } else { 1 })) % n
+            } else {
+                row + (s.focus - row + (if back { row_len - 1 } else { 1 })) % row_len
+            }
+        }
         set_focus(mut s, next, true)
         return
     }

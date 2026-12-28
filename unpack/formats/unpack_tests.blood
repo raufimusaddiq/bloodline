@@ -390,3 +390,15 @@ test "NES and SNES archives extract the matching game" {
     assert why(["demo.nes"], [image(16)], CONSOLE_NES) == "demo.nes is not a .nes file."
     assert why(["demo.sfc"], [image(16)], CONSOLE_SNES) == "demo.sfc is not a SNES file."
 }
+
+test "GBC archives extract .gbc and .gb games" {
+    let payload = image(128)
+    let gbc_found = run(["g.zip"], [stored_zip("demo.gbc", payload.view_of())], CONSOLE_GBC)?
+    assert gbc_found.len() == 1 && holds_pattern(gbc_found[0], 128)
+
+    let gb_found = run(["g.zip"], [stored_zip("demo.gb", payload.view_of())], CONSOLE_GBC)?
+    assert gb_found.len() == 1 && holds_pattern(gb_found[0], 128)
+
+    assert why(["g.zip"], [stored_zip("readme.txt", image(16).view_of())], CONSOLE_GBC) == "There is no GBC game in this archive."
+    assert why(["demo.gbc"], [image(16)], CONSOLE_GBC) == "demo.gbc is not a .gbc or .gb file."
+}

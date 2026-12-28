@@ -1,0 +1,715 @@
+namespace gbc
+
+// Sharp SM83 CPU: all 256 base opcodes and all 256 CB-prefixed opcodes.
+// Exact M/T-cycle timings, DAA, EI 1-instruction delay, HALT bug, and CGB KEY1 double-speed.
+
+pub const FLAG_Z: u8 = 0x80
+pub const FLAG_N: u8 = 0x40
+pub const FLAG_H: u8 = 0x20
+pub const FLAG_C: u8 = 0x10
+
+@derive(Copy)
+pub struct Cpu {
+    pub a: u8
+    pub f: u8
+    pub b: u8
+    pub c: u8
+    pub d: u8
+    pub e: u8
+    pub h: u8
+    pub l: u8
+    pub sp: u16
+    pub pc: u16
+    pub ime: bool
+    pub ime_delay: u8
+    pub halted: bool
+    pub halt_bug: bool
+    pub stopped: bool
+}
+
+pub fn Cpu.new() -> Cpu {
+    Cpu {
+        a: 0x01
+        f: 0xB0
+        b: 0x00
+        c: 0x13
+        d: 0x00
+        e: 0xD8
+        h: 0x01
+        l: 0x4D
+        sp: 0xFFFE
+        pc: 0x0100
+        ime: false
+        ime_delay: 0
+        halted: false
+        halt_bug: false
+        stopped: false
+    }
+}
+
+pub fn cpu_reset(mut cpu: Cpu, cgb: bool) {
+    if cgb {
+        // Authentic CGB post-boot register state
+        cpu.a = 0x11
+        cpu.f = 0x80
+        cpu.b = 0x00
+        cpu.c = 0x00
+        cpu.d = 0xFF
+        cpu.e = 0x56
+        cpu.h = 0x00
+        cpu.l = 0x0D
+    } else {
+        // Authentic DMG post-boot register state
+        cpu.a = 0x01
+        cpu.f = 0xB0
+        cpu.b = 0x00
+        cpu.c = 0x13
+        cpu.d = 0x00
+        cpu.e = 0xD8
+        cpu.h = 0x01
+        cpu.l = 0x4D
+    }
+    cpu.sp = 0xFFFE
+    cpu.pc = 0x0100
+    cpu.ime = false
+    cpu.ime_delay = 0
+    cpu.halted = false
+    cpu.halt_bug = false
+    cpu.stopped = false
+}
+
+priv fn bc(c: Cpu) -> u16 { (c.b.to_u16() << 8) | c.c.to_u16() }
+priv fn de(c: Cpu) -> u16 { (c.d.to_u16() << 8) | c.e.to_u16() }
+priv fn hl(c: Cpu) -> u16 { (c.h.to_u16() << 8) | c.l.to_u16() }
+priv fn set_bc(mut c: Cpu, v: u16) { c.b = (v >> 8).to_u8(); c.c = (v & 0xFF).to_u8() }
+priv fn set_de(mut c: Cpu, v: u16) { c.d = (v >> 8).to_u8(); c.e = (v & 0xFF).to_u8() }
+priv fn set_hl(mut c: Cpu, v: u16) { c.h = (v >> 8).to_u8(); c.l = (v & 0xFF).to_u8() }
+
+/// A bus access takes place on its own M-cycle. Idle cycles are charged
+/// separately so a read/modify/write can straddle a timer or PPU edge.
+priv fn clock_bus(mut m: Machine, extra: u32) {
+    let t = m.fetch_cycles + extra
+    m.fetch_cycles = 0
+    m.bus_cycles += t
+    sys_cpu_time(mut m, t)
+}
+
+// Fetches from ordinary program memory can share one clock advance.
+// Never defer across DMA, a peripheral access, or a change of CPU speed.
+priv fn cpu_fetch(mut m: Machine, pc: u16) -> u8 {
+    if (m.dma_left | m.dma_start.to_u32()) == 0 && !m.hdma_active {
+        if pc < 0x4000 {
+            m.fetch_cycles += 4
+            return m.cart.rom[m.cart.rom0_off + pc.to_u64()]
+        }
+        if pc < 0x8000 {
+            m.fetch_cycles += 4
+            return m.cart.rom[m.cart.rom1_off + (pc - 0x4000).to_u64()]
+        }
+        if pc >= 0xC000 && pc < 0xD000 {
+            m.fetch_cycles += 4
+            return m.wram[(pc - 0xC000).to_u64()]
+        }
+        if pc >= 0xD000 && pc < 0xE000 {
+            m.fetch_cycles += 4
+            return m.wram[m.wram_off + (pc - 0xD000).to_u64()]
+        }
+        if pc >= 0xFF80 && pc < 0xFFFF {
+            m.fetch_cycles += 4
+            return m.hram[(pc - 0xFF80).to_u64()]
+        }
+        if pc >= 0xE000 && pc < 0xFE00 {
+            m.fetch_cycles += 4
+            return if pc < 0xF000 {
+                m.wram[(pc - 0xE000).to_u64()]
+            } else {
+                m.wram[m.wram_off + (pc - 0xF000).to_u64()]
+            }
+        }
+    }
+    clock_bus(mut m, 4)
+    if pc >= 0xFF10 && pc <= 0xFF3F { sys_sync_apu(mut m) }
+    fetch8_at(m, pc)
+}
+
+priv fn cpu_read(mut m: Machine, addr: u16) -> u8 {
+    clock_bus(mut m, 4)
+    if addr >= 0xFF10 && addr <= 0xFF3F { sys_sync_apu(mut m) }
+    mem_read(m, addr)
+}
+
+priv fn cpu_write(mut m: Machine, addr: u16, v: u8) {
+    // TAC selects the divider input for the write cycle. A falling edge
+    // on the selector increments TIMA at the end of that same cycle.
+    if addr == 0xFF07 {
+        if m.fetch_cycles != 0 { clock_bus(mut m, 0) }
+        let edge = timer_control(mut m, v)
+        clock_bus(mut m, 4)
+        if edge { timer_inc_tima(mut m) }
+    } else {
+        clock_bus(mut m, 4)
+        mem_write(mut m, addr, v)
+    }
+}
+
+@overflow(wrap)
+priv fn fetch8(mut m: Machine) -> u8 {
+    let pc = m.cpu.pc
+    let b = cpu_fetch(mut m, pc)
+    m.cpu.pc = pc + 1
+    b
+}
+
+@overflow(wrap)
+priv fn fetch16(mut m: Machine) -> u16 {
+    let lo = fetch8(mut m).to_u16()
+    let hi = fetch8(mut m).to_u16()
+    lo | (hi << 8)
+}
+
+@overflow(wrap)
+priv fn push16(mut m: Machine, v: u16) {
+    clock_bus(mut m, 4)
+    let sp = m.cpu.sp - 1
+    cpu_write(mut m, sp, (v >> 8).to_u8())
+    sp -= 1
+    cpu_write(mut m, sp, (v & 0xFF).to_u8())
+    m.cpu.sp = sp
+}
+
+@overflow(wrap)
+priv fn pop16(mut m: Machine) -> u16 {
+    let sp = m.cpu.sp
+    let lo = cpu_read(mut m, sp).to_u16()
+    let hi = cpu_read(mut m, sp + 1).to_u16()
+    m.cpu.sp = sp + 2
+    lo | (hi << 8)
+}
+
+priv fn get_r8(mut m: Machine, idx: u8) -> u8 {
+    match idx & 7 {
+        0 => m.cpu.b
+        1 => m.cpu.c
+        2 => m.cpu.d
+        3 => m.cpu.e
+        4 => m.cpu.h
+        5 => m.cpu.l
+        6 => cpu_read(mut m, hl(m.cpu))
+        _ => m.cpu.a
+    }
+}
+
+priv fn set_r8(mut m: Machine, idx: u8, v: u8) {
+    match idx & 7 {
+        0 => { m.cpu.b = v }
+        1 => { m.cpu.c = v }
+        2 => { m.cpu.d = v }
+        3 => { m.cpu.e = v }
+        4 => { m.cpu.h = v }
+        5 => { m.cpu.l = v }
+        6 => { cpu_write(mut m, hl(m.cpu), v) }
+        _ => { m.cpu.a = v }
+    }
+}
+
+priv fn cond(c: Cpu, code: u8) -> bool {
+    match code & 3 {
+        0 => (c.f & FLAG_Z) == 0
+        1 => (c.f & FLAG_Z) != 0
+        2 => (c.f & FLAG_C) == 0
+        _ => (c.f & FLAG_C) != 0
+    }
+}
+
+@overflow(wrap)
+priv fn alu_add(mut c: Cpu, val: u8, carry_in: u8) {
+    let a = c.a.to_u16()
+    let v = val.to_u16()
+    let ci = carry_in.to_u16()
+    let sum = a + v + ci
+    let res = (sum & 0xFF).to_u8()
+    let f: u8 = 0
+    if res == 0 { f |= FLAG_Z }
+    if ((a & 0x0F) + (v & 0x0F) + ci) > 0x0F { f |= FLAG_H }
+    if sum > 0xFF { f |= FLAG_C }
+    c.a = res
+    c.f = f
+}
+
+@overflow(wrap)
+priv fn alu_sub(mut c: Cpu, val: u8, carry_in: u8, keep_a: bool) {
+    let a = c.a.to_u16()
+    let v = val.to_u16()
+    let ci = carry_in.to_u16()
+    let diff = a - v - ci
+    let res = (diff & 0xFF).to_u8()
+    let f: u8 = FLAG_N
+    if res == 0 { f |= FLAG_Z }
+    if (a & 0x0F) < ((v & 0x0F) + ci) { f |= FLAG_H }
+    if a < (v + ci) { f |= FLAG_C }
+    if !keep_a { c.a = res }
+    c.f = f
+}
+
+priv fn alu_op(mut c: Cpu, op: u8, val: u8) {
+    match op & 7 {
+        0 => alu_add(mut c, val, 0)
+        1 => alu_add(mut c, val, if (c.f & FLAG_C) != 0 { 1 } else { 0 })
+        2 => alu_sub(mut c, val, 0, false)
+        3 => alu_sub(mut c, val, if (c.f & FLAG_C) != 0 { 1 } else { 0 }, false)
+        4 => {
+            c.a &= val
+            c.f = (if c.a == 0 { FLAG_Z } else { 0 }) | FLAG_H
+        }
+        5 => {
+            c.a ^= val
+            c.f = if c.a == 0 { FLAG_Z } else { 0 }
+        }
+        6 => {
+            c.a |= val
+            c.f = if c.a == 0 { FLAG_Z } else { 0 }
+        }
+        _ => alu_sub(mut c, val, 0, true)
+    }
+}
+
+@overflow(wrap)
+priv fn inc8(mut c: Cpu, v: u8) -> u8 {
+    let r = v + 1
+    let f = c.f & FLAG_C
+    if r == 0 { f |= FLAG_Z }
+    if (v & 0x0F) == 0x0F { f |= FLAG_H }
+    c.f = f
+    r
+}
+
+@overflow(wrap)
+priv fn dec8(mut c: Cpu, v: u8) -> u8 {
+    let r = v - 1
+    let f = (c.f & FLAG_C) | FLAG_N
+    if r == 0 { f |= FLAG_Z }
+    if (v & 0x0F) == 0 { f |= FLAG_H }
+    c.f = f
+    r
+}
+
+@overflow(wrap)
+priv fn add_hl(mut c: Cpu, val: u16) {
+    let hlv = hl(c)
+    let sum = hlv.to_u32() + val.to_u32()
+    let f = c.f & FLAG_Z
+    if ((hlv & 0x0FFF) + (val & 0x0FFF)) > 0x0FFF { f |= FLAG_H }
+    if sum > 0xFFFF { f |= FLAG_C }
+    c.f = f
+    set_hl(mut c, (sum & 0xFFFF).to_u16())
+}
+
+@overflow(wrap)
+priv fn add_sp_e8(mut c: Cpu, e8: u8) -> u16 {
+    let sp = c.sp
+    let off: i16 = if (e8 & 0x80) != 0 { e8.to_i16() - 256 } else { e8.to_i16() }
+    let lo = sp & 0x00FF
+    let eu = e8.to_u16()
+    let f: u8 = 0
+    if ((lo & 0x0F) + (eu & 0x0F)) > 0x0F { f |= FLAG_H }
+    if (lo + eu) > 0xFF { f |= FLAG_C }
+    c.f = f
+    ((sp.to_i32() + off.to_i32()) & 0xFFFF).to_u16()
+}
+
+@overflow(wrap)
+priv fn daa(mut c: Cpu) {
+    let a = c.a
+    let f = c.f
+    let adj: u8 = 0
+    let set_c = (f & FLAG_C) != 0
+    if (f & FLAG_N) == 0 {
+        if (f & FLAG_H) != 0 || (a & 0x0F) > 9 { adj |= 0x06 }
+        if set_c || a > 0x99 { adj |= 0x60; set_c = true }
+        a = a + adj
+    } else {
+        if (f & FLAG_H) != 0 { adj |= 0x06 }
+        if set_c { adj |= 0x60 }
+        a = a - adj
+    }
+    let nf: u8 = (f & FLAG_N) | (if set_c { FLAG_C } else { 0 }) | (if a == 0 { FLAG_Z } else { 0 })
+    c.a = a
+    c.f = nf
+}
+
+@overflow(wrap)
+priv fn exec_cb(mut m: Machine, op: u8) -> u32 {
+    let reg = op & 7
+    let v = get_r8(mut m, reg)
+    let grp = op >> 6
+    let sub = (op >> 3) & 7
+    let is_hl = reg == 6
+
+    if grp == 0 {
+        let r: u8 = 0
+        let carry: bool = false
+        match sub {
+            0 => {
+                // RLC
+                carry = (v & 0x80) != 0
+                r = (v << 1) | (if carry { 1 } else { 0 })
+            }
+            1 => {
+                // RRC
+                carry = (v & 1) != 0
+                r = (v >> 1) | (if carry { 0x80 } else { 0 })
+            }
+            2 => {
+                // RL
+                let old_c: u8 = if (m.cpu.f & FLAG_C) != 0 { 1 } else { 0 }
+                carry = (v & 0x80) != 0
+                r = (v << 1) | old_c
+            }
+            3 => {
+                // RR
+                let old_c: u8 = if (m.cpu.f & FLAG_C) != 0 { 0x80 } else { 0 }
+                carry = (v & 1) != 0
+                r = (v >> 1) | old_c
+            }
+            4 => {
+                // SLA
+                carry = (v & 0x80) != 0
+                r = v << 1
+            }
+            5 => {
+                // SRA
+                carry = (v & 1) != 0
+                r = (v >> 1) | (v & 0x80)
+            }
+            6 => {
+                // SWAP
+                carry = false
+                r = (v << 4) | (v >> 4)
+            }
+            _ => {
+                // SRL
+                carry = (v & 1) != 0
+                r = v >> 1
+            }
+        }
+        m.cpu.f = (if r == 0 { FLAG_Z } else { 0 }) | (if carry { FLAG_C } else { 0 })
+        set_r8(mut m, reg, r)
+        return if is_hl { 16 } else { 8 }
+    } else if grp == 1 {
+        // BIT
+        let bit_set = (v & (1u8 << sub)) != 0
+        m.cpu.f = (m.cpu.f & FLAG_C) | FLAG_H | (if bit_set { 0 } else { FLAG_Z })
+        return if is_hl { 12 } else { 8 }
+    } else if grp == 2 {
+        // RES
+        set_r8(mut m, reg, v & (~(1u8 << sub)))
+        return if is_hl { 16 } else { 8 }
+    } else {
+        // SET
+        set_r8(mut m, reg, v | (1u8 << sub))
+        return if is_hl { 16 } else { 8 }
+    }
+}
+
+@overflow(wrap)
+priv fn service_irq(mut m: Machine) -> u32 {
+    m.cpu.ime = false
+    m.cpu.ime_delay = 0
+    m.cpu.halted = false
+    let pc = m.cpu.pc
+    clock_bus(mut m, 8)
+    m.cpu.sp -= 1
+    cpu_write(mut m, m.cpu.sp, (pc >> 8).to_u8())
+    // The interrupt is selected between the stack writes. A high byte
+    // pushed to IE may change its priority or cancel dispatch altogether.
+    let pending = m.ie & m.if_reg & 0x1F
+    let vector: u16 = 0
+    if pending != 0 {
+        let bit: u8 = 0
+        while (pending & (1u8 << bit)) == 0 { bit += 1 }
+        m.if_reg &= ~(1u8 << bit)
+        vector = 0x40 + bit.to_u16() * 8
+    }
+    m.cpu.sp -= 1
+    cpu_write(mut m, m.cpu.sp, (pc & 0xFF).to_u8())
+    m.cpu.pc = vector
+    20
+}
+
+pub fn cpu_step(mut m: Machine) -> u32 {
+    m.bus_cycles = 0
+    m.fetch_cycles = 0
+    let total = execute(mut m)
+    if m.bus_cycles < total { sys_cpu_time(mut m, total - m.bus_cycles) }
+    total
+}
+
+@overflow(wrap)
+priv fn execute(mut m: Machine) -> u32 {
+    let pending = m.ie & m.if_reg & 0x1F
+    if pending != 0 {
+        m.cpu.halted = false
+        m.cpu.stopped = false
+        if m.cpu.ime {
+            return service_irq(mut m)
+        }
+    }
+    if m.cpu.halted {
+        return 4
+    }
+
+    // Apply delayed EI enable after the instruction immediately following EI.
+    let ei_pending = m.cpu.ime_delay
+    if ei_pending > 0 {
+        m.cpu.ime_delay = ei_pending - 1
+        if ei_pending == 1 { m.cpu.ime = true }
+    }
+
+    let pc = m.cpu.pc
+    let op = cpu_fetch(mut m, pc)
+    if (op == 0x76 || op == 0x10) && m.fetch_cycles != 0 {
+        clock_bus(mut m, 0)
+    }
+    if m.cpu.halt_bug {
+        m.cpu.halt_bug = false
+    } else {
+        m.cpu.pc = pc + 1
+    }
+
+    // Fast path for the LD r, r' block (0x40..0x7F excluding HALT 0x76).
+    if op >= 0x40 && op < 0x80 {
+        if op == 0x76 {
+            // HALT
+            if !m.cpu.ime && (m.ie & m.if_reg & 0x1F) != 0 {
+                m.cpu.halt_bug = true
+            } else {
+                m.cpu.halted = true
+            }
+            return 4
+        }
+        let dst = (op >> 3) & 7
+        let src = op & 7
+        let v = get_r8(mut m, src)
+        set_r8(mut m, dst, v)
+        return if src == 6 || dst == 6 { 8 } else { 4 }
+    }
+
+    // Fast path for ALU A, r block (0x80..0xBF).
+    if op >= 0x80 && op < 0xC0 {
+        let src = op & 7
+        let v = get_r8(mut m, src)
+        alu_op(mut m.cpu, op >> 3, v)
+        return if src == 6 { 8 } else { 4 }
+    }
+
+    match op {
+        0x00 => 4 // NOP
+        0x01 => { let v = fetch16(mut m); set_bc(mut m.cpu, v); 12 }
+        0x02 => { cpu_write(mut m, bc(m.cpu), m.cpu.a); 8 }
+        0x03 => { set_bc(mut m.cpu, bc(m.cpu) + 1); 8 }
+        0x04 => { m.cpu.b = inc8(mut m.cpu, m.cpu.b); 4 }
+        0x05 => { m.cpu.b = dec8(mut m.cpu, m.cpu.b); 4 }
+        0x06 => { m.cpu.b = fetch8(mut m); 8 }
+        0x07 => {
+            let carry = (m.cpu.a & 0x80) != 0
+            m.cpu.a = (m.cpu.a << 1) | (if carry { 1 } else { 0 })
+            m.cpu.f = if carry { FLAG_C } else { 0 }
+            4
+        }
+        0x08 => {
+            let addr = fetch16(mut m)
+            cpu_write(mut m, addr, (m.cpu.sp & 0xFF).to_u8())
+            cpu_write(mut m, addr + 1, (m.cpu.sp >> 8).to_u8())
+            20
+        }
+        0x09 => { add_hl(mut m.cpu, bc(m.cpu)); 8 }
+        0x0A => { m.cpu.a = cpu_read(mut m, bc(m.cpu)); 8 }
+        0x0B => { set_bc(mut m.cpu, bc(m.cpu) - 1); 8 }
+        0x0C => { m.cpu.c = inc8(mut m.cpu, m.cpu.c); 4 }
+        0x0D => { m.cpu.c = dec8(mut m.cpu, m.cpu.c); 4 }
+        0x0E => { m.cpu.c = fetch8(mut m); 8 }
+        0x0F => {
+            let carry = (m.cpu.a & 1) != 0
+            m.cpu.a = (m.cpu.a >> 1) | (if carry { 0x80 } else { 0 })
+            m.cpu.f = if carry { FLAG_C } else { 0 }
+            4
+        }
+        0x10 => {
+            // STOP: consume padding byte; toggle CGB double-speed if KEY1 armed.
+            m.cpu.pc += 1
+            if m.cart.cgb && m.key1_armed {
+                reset_divider(mut m)
+                m.double_speed = !m.double_speed
+                m.key1_armed = false
+            }
+            4
+        }
+        0x11 => { let v = fetch16(mut m); set_de(mut m.cpu, v); 12 }
+        0x12 => { cpu_write(mut m, de(m.cpu), m.cpu.a); 8 }
+        0x13 => { set_de(mut m.cpu, de(m.cpu) + 1); 8 }
+        0x14 => { m.cpu.d = inc8(mut m.cpu, m.cpu.d); 4 }
+        0x15 => { m.cpu.d = dec8(mut m.cpu, m.cpu.d); 4 }
+        0x16 => { m.cpu.d = fetch8(mut m); 8 }
+        0x17 => {
+            let old_c: u8 = if (m.cpu.f & FLAG_C) != 0 { 1 } else { 0 }
+            let carry = (m.cpu.a & 0x80) != 0
+            m.cpu.a = (m.cpu.a << 1) | old_c
+            m.cpu.f = if carry { FLAG_C } else { 0 }
+            4
+        }
+        0x18 => {
+            let e = fetch8(mut m)
+            let off: i16 = if (e & 0x80) != 0 { e.to_i16() - 256 } else { e.to_i16() }
+            m.cpu.pc = ((m.cpu.pc.to_i32() + off.to_i32()) & 0xFFFF).to_u16()
+            12
+        }
+        0x19 => { add_hl(mut m.cpu, de(m.cpu)); 8 }
+        0x1A => { m.cpu.a = cpu_read(mut m, de(m.cpu)); 8 }
+        0x1B => { set_de(mut m.cpu, de(m.cpu) - 1); 8 }
+        0x1C => { m.cpu.e = inc8(mut m.cpu, m.cpu.e); 4 }
+        0x1D => { m.cpu.e = dec8(mut m.cpu, m.cpu.e); 4 }
+        0x1E => { m.cpu.e = fetch8(mut m); 8 }
+        0x1F => {
+            let old_c: u8 = if (m.cpu.f & FLAG_C) != 0 { 0x80 } else { 0 }
+            let carry = (m.cpu.a & 1) != 0
+            m.cpu.a = (m.cpu.a >> 1) | old_c
+            m.cpu.f = if carry { FLAG_C } else { 0 }
+            4
+        }
+        0x20 | 0x28 | 0x30 | 0x38 => {
+            let e = fetch8(mut m)
+            if cond(m.cpu, (op >> 3) & 3) {
+                let off: i16 = if (e & 0x80) != 0 { e.to_i16() - 256 } else { e.to_i16() }
+                m.cpu.pc = ((m.cpu.pc.to_i32() + off.to_i32()) & 0xFFFF).to_u16()
+                12
+            } else { 8 }
+        }
+        0x21 => { let v = fetch16(mut m); set_hl(mut m.cpu, v); 12 }
+        0x22 => { let a = hl(m.cpu); cpu_write(mut m, a, m.cpu.a); set_hl(mut m.cpu, a + 1); 8 }
+        0x23 => { set_hl(mut m.cpu, hl(m.cpu) + 1); 8 }
+        0x24 => { m.cpu.h = inc8(mut m.cpu, m.cpu.h); 4 }
+        0x25 => { m.cpu.h = dec8(mut m.cpu, m.cpu.h); 4 }
+        0x26 => { m.cpu.h = fetch8(mut m); 8 }
+        0x27 => { daa(mut m.cpu); 4 }
+        0x29 => { add_hl(mut m.cpu, hl(m.cpu)); 8 }
+        0x2A => { let a = hl(m.cpu); m.cpu.a = cpu_read(mut m, a); set_hl(mut m.cpu, a + 1); 8 }
+        0x2B => { set_hl(mut m.cpu, hl(m.cpu) - 1); 8 }
+        0x2C => { m.cpu.l = inc8(mut m.cpu, m.cpu.l); 4 }
+        0x2D => { m.cpu.l = dec8(mut m.cpu, m.cpu.l); 4 }
+        0x2E => { m.cpu.l = fetch8(mut m); 8 }
+        0x2F => { m.cpu.a = ~m.cpu.a; m.cpu.f |= FLAG_N | FLAG_H; 4 }
+        0x31 => { m.cpu.sp = fetch16(mut m); 12 }
+        0x32 => { let a = hl(m.cpu); cpu_write(mut m, a, m.cpu.a); set_hl(mut m.cpu, a - 1); 8 }
+        0x33 => { m.cpu.sp = m.cpu.sp + 1; 8 }
+        0x34 => {
+            let a = hl(m.cpu)
+            let v = inc8(mut m.cpu, cpu_read(mut m, a))
+            cpu_write(mut m, a, v)
+            12
+        }
+        0x35 => {
+            let a = hl(m.cpu)
+            let v = dec8(mut m.cpu, cpu_read(mut m, a))
+            cpu_write(mut m, a, v)
+            12
+        }
+        0x36 => { let v = fetch8(mut m); cpu_write(mut m, hl(m.cpu), v); 12 }
+        0x37 => { m.cpu.f = (m.cpu.f & FLAG_Z) | FLAG_C; 4 }
+        0x39 => { add_hl(mut m.cpu, m.cpu.sp); 8 }
+        0x3A => { let a = hl(m.cpu); m.cpu.a = cpu_read(mut m, a); set_hl(mut m.cpu, a - 1); 8 }
+        0x3B => { m.cpu.sp = m.cpu.sp - 1; 8 }
+        0x3C => { m.cpu.a = inc8(mut m.cpu, m.cpu.a); 4 }
+        0x3D => { m.cpu.a = dec8(mut m.cpu, m.cpu.a); 4 }
+        0x3E => { m.cpu.a = fetch8(mut m); 8 }
+        0x3F => {
+            let nc: u8 = if (m.cpu.f & FLAG_C) != 0 { 0 } else { FLAG_C }
+            m.cpu.f = (m.cpu.f & FLAG_Z) | nc
+            4
+        }
+        0xC0 | 0xC8 | 0xD0 | 0xD8 => {
+            if cond(m.cpu, (op >> 3) & 3) { clock_bus(mut m, 4); m.cpu.pc = pop16(mut m); 20 } else { 8 }
+        }
+        0xC1 => { let v = pop16(mut m); set_bc(mut m.cpu, v); 12 }
+        0xC2 | 0xCA | 0xD2 | 0xDA => {
+            let addr = fetch16(mut m)
+            if cond(m.cpu, (op >> 3) & 3) { m.cpu.pc = addr; 16 } else { 12 }
+        }
+        0xC3 => { m.cpu.pc = fetch16(mut m); 16 }
+        0xC4 | 0xCC | 0xD4 | 0xDC => {
+            let addr = fetch16(mut m)
+            if cond(m.cpu, (op >> 3) & 3) { push16(mut m, m.cpu.pc); m.cpu.pc = addr; 24 } else { 12 }
+        }
+        0xC5 => { push16(mut m, bc(m.cpu)); 16 }
+        0xC6 | 0xCE | 0xD6 | 0xDE | 0xE6 | 0xEE | 0xF6 | 0xFE => {
+            let v = fetch8(mut m)
+            alu_op(mut m.cpu, op >> 3, v)
+            8
+        }
+        0xC7 | 0xCF | 0xD7 | 0xDF | 0xE7 | 0xEF | 0xF7 | 0xFF => {
+            push16(mut m, m.cpu.pc)
+            m.cpu.pc = (op & 0x38).to_u16()
+            16
+        }
+        0xC9 => { m.cpu.pc = pop16(mut m); 16 }
+        0xCB => {
+            let cb = fetch8(mut m)
+            exec_cb(mut m, cb)
+        }
+        0xCD => {
+            let addr = fetch16(mut m)
+            push16(mut m, m.cpu.pc)
+            m.cpu.pc = addr
+            24
+        }
+        0xD1 => { let v = pop16(mut m); set_de(mut m.cpu, v); 12 }
+        0xD5 => { push16(mut m, de(m.cpu)); 16 }
+        0xD9 => {
+            // RETI
+            m.cpu.pc = pop16(mut m)
+            m.cpu.ime = true
+            m.cpu.ime_delay = 0
+            16
+        }
+        0xE0 => { let off = fetch8(mut m); cpu_write(mut m, 0xFF00 | off.to_u16(), m.cpu.a); 12 }
+        0xE1 => { let v = pop16(mut m); set_hl(mut m.cpu, v); 12 }
+        0xE2 => { cpu_write(mut m, 0xFF00 | m.cpu.c.to_u16(), m.cpu.a); 8 }
+        0xE5 => { push16(mut m, hl(m.cpu)); 16 }
+        0xE8 => {
+            let e = fetch8(mut m)
+            m.cpu.sp = add_sp_e8(mut m.cpu, e)
+            16
+        }
+        0xE9 => { m.cpu.pc = hl(m.cpu); 4 }
+        0xEA => { let addr = fetch16(mut m); cpu_write(mut m, addr, m.cpu.a); 16 }
+        0xF0 => { let off = fetch8(mut m); m.cpu.a = cpu_read(mut m, 0xFF00 | off.to_u16()); 12 }
+        0xF1 => {
+            let v = pop16(mut m)
+            m.cpu.a = (v >> 8).to_u8()
+            m.cpu.f = (v & 0xF0).to_u8()
+            12
+        }
+        0xF2 => { m.cpu.a = cpu_read(mut m, 0xFF00 | m.cpu.c.to_u16()); 8 }
+        0xF3 => { m.cpu.ime = false; m.cpu.ime_delay = 0; 4 } // DI
+        0xF5 => {
+            push16(mut m, (m.cpu.a.to_u16() << 8) | (m.cpu.f & 0xF0).to_u16())
+            16
+        }
+        0xF8 => {
+            let e = fetch8(mut m)
+            let v = add_sp_e8(mut m.cpu, e)
+            set_hl(mut m.cpu, v)
+            12
+        }
+        0xF9 => { m.cpu.sp = hl(m.cpu); 8 }
+        0xFA => { let addr = fetch16(mut m); m.cpu.a = cpu_read(mut m, addr); 16 }
+        0xFB => {
+            // EI takes effect after the next instruction.
+            if !m.cpu.ime && m.cpu.ime_delay == 0 {
+                m.cpu.ime_delay = 1
+            }
+            4
+        }
+        // Invalid SM83 opcodes: behave as NOP/halt without trapping.
+        _ => 4
+    }
+}

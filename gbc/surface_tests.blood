@@ -1,0 +1,74 @@
+namespace gbc
+
+priv fn test_cgb_rom() -> Vec<u8> {
+    let rom = Vec.filled(32768, 0u8)
+    rom[0x0143] = 0x80 // CGB
+    rom[0x0147] = 0x10 // MBC3+TIMER+RAM+BATTERY
+    rom[0x0149] = 0x02 // 8 KiB SRAM
+    // Minimal program: set BG palette 0 color 0 = green, enable audio tone, write SRAM, loop.
+    let code: [u8; 34] = [
+        0x3E, 0x80, 0xE0, 0x68, // BCPS = auto-inc idx 0
+        0x3E, 0xE0, 0xE0, 0x69, // BCPD lo
+        0x3E, 0x03, 0xE0, 0x69, // BCPD hi (green)
+        0x3E, 0x80, 0xE0, 0x26, // NR52 on
+        0x3E, 0xFF, 0xE0, 0x25, // NR51 all
+        0x3E, 0xF0, 0xE0, 0x12, // NR12 vol 15
+        0x3E, 0x86, 0xE0, 0x14, // NR14 trigger
+        0x3E, 0x0A, 0xEA, 0x00, 0x00, // RAM enable
+        0x00
+    ]
+    for i in 0..code.len() { rom[0x0100 + i] = code[i] }
+    rom[0x0121] = 0x3E; rom[0x0122] = 0x42 // LD A, 0x42
+    rom[0x0123] = 0xEA; rom[0x0124] = 0x00; rom[0x0125] = 0xA0 // LD [0xA000], A
+    rom[0x0126] = 0x18; rom[0x0127] = 0xFE // JR -2
+    rom
+}
+
+test "Core FFI exports handle lifecycle, frame output, audio, saves, clock, and reset" {
+    let h = core_create()
+    assert h != 0
+    assert core_picture_width(h) == 160
+    assert core_picture_height(h) == 144
+    assert core_frame_rate(h) > 59.7 && core_frame_rate(h) < 59.8
+    assert core_disc_file(h, 0, 100) == 0
+    assert core_disc_wanted(h) == -1
+    // Running before load stops cleanly with an error
+    assert core_run_frame(h) == 2
+    let err = Vec.filled(128, 0u8)
+    assert core_last_error(h, mut err.items.slice_mut(0, 128)) > 0
+
+    let rom = test_cgb_rom()
+    assert core_load(h, 1, rom.view_of()) == 1
+    assert core_save_size(h, 0) == 8192 + 48
+    assert core_save_size(h, 1) == 0
+    core_clock(h, 1_700_000_000.0)
+    core_buttons(h, 0, 0x01)
+    assert core_run_frame(h) == 0
+    assert core_save_changed(h, 0) > 0
+
+    let px = Vec.filled(23040, 0u32)
+    assert core_picture(h, mut px.items.slice_mut(0, 23040)) == 23040
+    // Verify green BG pixel from CGB palette write
+    assert px[0] != 0xFF000000 && ((px[0] >> 8) & 0xFF) > 200
+
+    let af = core_audio_frames(h)
+    assert af == 751
+    let aud = Vec.filled(af.to_u64() * 2, 0.0f32)
+    assert core_audio(h, mut aud.items.slice_mut(0, af.to_u64() * 2)) == af
+    assert core_run_frame(h) == 0
+    let af2 = core_audio_frames(h)
+    assert af2 >= 803 && af2 <= 805
+
+    let save = Vec.filled(8192 + 48, 0u8)
+    assert core_save_read(h, 0, mut save.items.slice_mut(0, 8192 + 48)) == 8192 + 48
+    assert save[0] == 0x42
+
+    // Bad save size rejected without breaking core
+    assert core_load(h, 5, Vec.filled(16, 0u8).view_of()) == 0
+    core_reset(h)
+    assert core_run_frame(h) == 0
+    // Safe on invalid handle
+    assert core_picture_width(0) == 0
+    assert core_picture_height(0) == 0
+    assert core_run_frame(0) == 2
+}

@@ -331,6 +331,46 @@ pub fn draw_snes(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
     }
 }
 
+/// The vertical Game Boy Color handheld: rounded corner shell, dark LCD bezel, LED, D-pad, angled A/B, grille.
+pub fn draw_gbc(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
+    let f = frame(st, scale)
+    disc(mut c, p, f, 0.0, -52.0, 19.0, 1.8, Light { base: 8, grain: 0 })
+    // Vertical shell (taller than wide, iconic rounded bottom-right curve).
+    engrave_round(mut c, p, fx(f, -18.5), fy(f, -99.0), 37.0 * f.u, 47.0 * f.u, 3.6 * f.u, Light { base: 204, across: -76, down: -38, grain: 8 })
+    engrave_oval(mut c, p, fx(f, 11.5), fy(f, -59.0), 7.0 * f.u, 7.0 * f.u, Light { base: 180, across: -40, down: -36, grain: 6 })
+    edge(mut c, p, f, -15.0, -99.0, 15.0, -99.0, 240)
+    edge(mut c, p, f, -18.5, -95.0, -18.5, -56.0, 210)
+    edge(mut c, p, f, 18.5, -95.0, 18.5, -60.0, 140)
+    edge(mut c, p, f, -15.0, -52.0, 11.0, -52.0, 120)
+    // Dark bezel frame around the LCD glass.
+    engrave_round(mut c, p, fx(f, -15.2), fy(f, -96.0), 30.4 * f.u, 23.0 * f.u, 2.2 * f.u, Light { base: 26, grain: 4 })
+    // Inner LCD glass (subtle bright glow when lit).
+    let lcd = if lit { Light { base: 168, across: -36, down: -32, grain: 4 } } else { Light { base: 64, across: -24, down: -24, grain: 4 } }
+    block(mut c, p, f, -10.2, -92.6, 20.4, 16.4, lcd)
+    if lit {
+        c.line(fx(f, -9.0), fy(f, -77.6), fx(f, 8.8), fy(f, -91.4), 0.7 * f.u, C_INK3, 72)
+    }
+    // Red power LED on the left bezel edge.
+    c.oval(fx(f, -12.8), fy(f, -86.2), 1.0 * f.u, 1.0 * f.u, if lit { C_RED } else { C_INK1 }, 256)
+    // Lower front controls: D-pad on the left.
+    block(mut c, p, f, -12.6, -65.2, 8.8, 3.0, Light { base: 34, grain: 0 })
+    block(mut c, p, f, -9.7, -68.1, 3.0, 8.8, Light { base: 34, grain: 0 })
+    c.oval(fx(f, -8.2), fy(f, -63.7), 1.1 * f.u, 1.1 * f.u, C_BG, 180)
+    // Angled A and B buttons on the right.
+    c.oval(fx(f, 6.2), fy(f, -62.0), 2.5 * f.u, 2.5 * f.u, C_BG, 220)
+    c.oval(fx(f, 6.2), fy(f, -62.2), 1.9 * f.u, 1.9 * f.u, C_INK2, 256)
+    c.oval(fx(f, 12.0), fy(f, -65.2), 2.5 * f.u, 2.5 * f.u, C_BG, 220)
+    c.oval(fx(f, 12.0), fy(f, -65.4), 1.9 * f.u, 1.9 * f.u, if lit { C_RED } else { C_INK2 }, 256)
+    // Select / Start pills.
+    dark(mut c, f, -5.2, -56.4, -2.0, -57.8, 1.6)
+    dark(mut c, f, 1.0, -56.4, 4.2, -57.8, 1.6)
+    // Diagonal speaker grille slits at bottom-right.
+    for i in 0i32..4 {
+        let sx = 7.4 + i.to_f32() * 2.1
+        dark(mut c, f, sx, -56.0, sx + 1.4, -58.2, 0.7)
+    }
+}
+
 /// A blank cartridge seated in the top slot. Leave it empty for the loading animation.
 pub fn seated_cart(mut c: Canvas, p: Pen, st: Station, scale: f32) {
     let f = frame(st, scale)

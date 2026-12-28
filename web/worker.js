@@ -205,8 +205,13 @@ async function probe(m) {
   const found = u.open(m.console);
   if (m.console === "psx") return postMessage({ t: "probed", note: found.note });
   const item = found.files[0];
-  const limit = m.console === "gba" ? 32 * 1048576 : 16 * 1048576 + (m.console === "snes" ? 512 : 0);
-  const label = m.console === "gba" ? "A GBA game is at most 32 MB." : m.console === "nes" ? "A NES game is at most 16 MB." : "A SNES game is at most 16 MB.";
+  const limit = m.console === "gba" ? 32 * 1048576
+    : m.console === "gbc" ? 8 * 1048576
+    : 16 * 1048576 + (m.console === "snes" ? 512 : 0);
+  const label = m.console === "gba" ? "A GBA game is at most 32 MB."
+    : m.console === "gbc" ? "A GBC game is at most 8 MB."
+    : m.console === "nes" ? "A NES game is at most 16 MB."
+    : "A SNES game is at most 16 MB.";
   if (item.size > limit) throw new Error(label);
   const data = new Uint8Array(item.size);
   u.extract(0, (piece, at) => data.set(piece, at));
@@ -218,10 +223,11 @@ async function card(m) {
   postMessage({ t: "card", data: found && found.buffer });
 }
 
-// A GBA cartridge with a clock shows the visitor's own time. The PSX has none.
+// GBA shows the visitor's local time; GBC stores UTC, so it gets no timezone offset. The PSX has none.
+let utcClock = false;
 function setClock() {
   const now = new Date();
-  if (x.core_clock) x.core_clock(h, now / 1000 - now.getTimezoneOffset() * 60);
+  if (x.core_clock) x.core_clock(h, now / 1000 - (utcClock ? 0 : now.getTimezoneOffset() * 60));
 }
 
 // Puts a disc in the drive. Returns what the player should know about it.
@@ -300,13 +306,14 @@ async function boot(m) {
 
   const notes = [];
   if (m.bios && !load(3, new Uint8Array(m.bios))) notes.push(lastError());
-  disc = m.media !== "gba" && m.media !== "nes" && m.media !== "snes";
+  disc = m.media !== "gba" && m.media !== "nes" && m.media !== "snes" && m.media !== "gbc";
   if (disc) notes.push(await insert(m, false));
   else if (!load(1, readAll(m.files[0]))) throw new Error(lastError());
   m.saves.forEach((data, card) => {
     if (data && !load(5 + card, new Uint8Array(data))) notes.push(lastError());
   });
   for (const card of [0, 1]) posted[card] = x.core_save_changed(h, card) >>> 0;
+  utcClock = m.media === "gbc";
   setClock();
   rate = x.core_frame_rate(h) || 60;
   if (m.sharp > 1) sharpen(m.sharp);
@@ -547,6 +554,7 @@ const handle = {
     const ok = load(5 + m.card, new Uint8Array(m.data));
     if (ok) {
       posted[m.card] = x.core_save_changed(h, m.card) >>> 0;
+      if (utcClock) setClock();
       handle.reset();
     }
     // Older NES exports may include volatile RAM after the persistent bytes.

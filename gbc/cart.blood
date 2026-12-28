@@ -1,0 +1,513 @@
+namespace gbc
+
+// Game Boy / Game Boy Color cartridge loader, mappers (ROM, MBC1, MBC2, MBC3+RTC, MBC5),
+// battery-backed save persistence, and precomputed bank offsets for fast bus reads.
+
+pub const GBC_MIN_ROM: u64 = 32768
+pub const GBC_MAX_ROM: u64 = 8_388_608
+pub const GBC_CLOCK_HZ: u64 = 4_194_304
+pub const RTC_TRAILER_48: u64 = 48
+pub const RTC_TRAILER_44: u64 = 44
+
+pub const MAP_ROM: u8 = 0
+pub const MAP_MBC1: u8 = 1
+pub const MAP_MBC2: u8 = 2
+pub const MAP_MBC3: u8 = 3
+pub const MAP_MBC5: u8 = 4
+
+pub struct Cart {
+    pub rom: Vec<u8>
+    pub ram: Vec<u8>
+    pub rom_banks: u32
+    pub ram_banks: u32
+    pub mapper: u8
+    pub cgb: bool
+    pub has_battery: bool
+    pub has_rtc: bool
+    pub is_mbc30: bool
+    pub rumble: bool
+
+    // Mapper registers
+    pub rom_bank: u16
+    pub ram_bank: u8
+    pub ram_en: bool
+    pub mbc1_mode: bool
+    pub rtc_sel: u8
+    pub rtc_latch_prev: u8
+
+    // Precomputed byte offsets updated only on mapper writes and resets
+    pub rom0_off: u64
+    pub rom1_off: u64
+    pub ram_off: u64
+    pub ram_fast: bool
+
+    // MBC3 Real-Time Clock live + latched registers
+    pub rtc_s: u8
+    pub rtc_m: u8
+    pub rtc_h: u8
+    pub rtc_dl: u8
+    pub rtc_dh: u8
+    pub lat_s: u8
+    pub lat_m: u8
+    pub lat_h: u8
+    pub lat_dl: u8
+    pub lat_dh: u8
+    // Wall-clock seconds matching the current RTC; advanced by emulated seconds too.
+    pub rtc_last_ts: u64
+    pub wall_cycles: u32 = 0
+    pub rtc_cycles: u32
+
+    // Save metadata
+    pub save_len: u64
+    pub changed: u64
+}
+
+pub fn Cart.new() -> Cart {
+    Cart {
+        rom: Vec.filled(GBC_MIN_ROM, 0u8)
+        ram: []
+        rom_banks: 2
+        ram_banks: 0
+        mapper: MAP_ROM
+        cgb: false
+        has_battery: false
+        has_rtc: false
+        is_mbc30: false
+        rumble: false
+        rom_bank: 1
+        ram_bank: 0
+        ram_en: false
+        mbc1_mode: false
+        rtc_sel: 0
+        rtc_latch_prev: 0
+        rom0_off: 0
+        rom1_off: 16384
+        ram_off: 0
+        ram_fast: false
+        rtc_s: 0
+        rtc_m: 0
+        rtc_h: 0
+        rtc_dl: 0
+        rtc_dh: 0
+        lat_s: 0
+        lat_m: 0
+        lat_h: 0
+        lat_dl: 0
+        lat_dh: 0
+        rtc_last_ts: 0
+        rtc_cycles: 0
+        save_len: 0
+        changed: 0
+    }
+}
+
+pub fn cart_update_offsets(mut c: Cart) {
+    let rb = if c.rom_banks == 0 { 2u32 } else { c.rom_banks }
+    let b0: u32 = 0
+    let b1: u32 = 1
+    if c.mapper == MAP_ROM {
+        b0 = 0
+        b1 = if rb > 1 { 1 } else { 0 }
+    } else if c.mapper == MAP_MBC1 {
+        let low = c.rom_bank.to_u32() & 0x1F
+        if low == 0 { low = 1 }
+        let high = c.ram_bank.to_u32() & 0x03
+        if c.mbc1_mode {
+            b0 = (high << 5) % rb
+        } else {
+            b0 = 0
+        }
+        b1 = ((high << 5) | low) % rb
+    } else if c.mapper == MAP_MBC2 {
+        let b = c.rom_bank.to_u32() & 0x0F
+        if b == 0 { b = 1 }
+        b0 = 0
+        b1 = b % rb
+    } else if c.mapper == MAP_MBC3 {
+        let mask = if c.is_mbc30 { 0xFFu32 } else { 0x7Fu32 }
+        let b = c.rom_bank.to_u32() & mask
+        if b == 0 { b = 1 }
+        b0 = 0
+        b1 = b % rb
+    } else {
+        // MBC5: bank 0 IS valid at $4000..$7FFF
+        b0 = 0
+        b1 = (c.rom_bank.to_u32() & 0x1FF) % rb
+    }
+    c.rom0_off = b0.to_u64() * 16384
+    c.rom1_off = b1.to_u64() * 16384
+
+    let ram_len = c.ram.len()
+    let rbank: u32 = 0
+    if ram_len > 8192 {
+        if c.mapper == MAP_MBC1 {
+            rbank = if c.mbc1_mode { c.ram_bank.to_u32() & 0x03 } else { 0 }
+        } else if c.mapper == MAP_MBC3 {
+            rbank = c.ram_bank.to_u32() & (if c.is_mbc30 { 0x07 } else { 0x03 })
+        } else if c.mapper == MAP_MBC5 {
+            rbank = c.ram_bank.to_u32() & (if c.rumble { 0x07 } else { 0x0F })
+        }
+        let max_b = (ram_len / 8192).to_u32()
+        if max_b > 0 { rbank = rbank % max_b } else { rbank = 0 }
+    }
+    c.ram_off = rbank.to_u64() * 8192
+    let rtc_mapped = c.mapper == MAP_MBC3 && c.rtc_sel >= 0x08 && c.rtc_sel <= 0x0C
+    // ram_fast only applies when the full 8 KiB window is backed by linear SRAM bytes.
+    c.ram_fast = c.ram_en && ram_len >= 8192 && c.mapper != MAP_MBC2 && !rtc_mapped
+}
+
+pub fn cart_reset_regs(mut c: Cart) {
+    c.rom_bank = 1
+    c.ram_bank = 0
+    // ROM+RAM (08/09) has no mapper enable register; RAM is always mapped.
+    c.ram_en = c.mapper == MAP_ROM && c.ram.len() > 0
+    c.mbc1_mode = false
+    c.rtc_sel = 0
+    c.rtc_latch_prev = 0
+    cart_update_offsets(mut c)
+}
+
+pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
+    let n = data.len()
+    if n < GBC_MIN_ROM { return .Err("This file is too small to be a GBC game.") }
+    if n > GBC_MAX_ROM { return .Err("A GBC game is at most 8 MB.") }
+
+    let ctype = data[0x0147]
+    let mapper: u8 = MAP_ROM
+    let has_ram = false
+    let has_battery = false
+    let has_rtc = false
+    let rumble = false
+    match ctype {
+        0x00 => { mapper = MAP_ROM }
+        0x08 => { mapper = MAP_ROM; has_ram = true }
+        0x09 => { mapper = MAP_ROM; has_ram = true; has_battery = true }
+        0x01 => { mapper = MAP_MBC1 }
+        0x02 => { mapper = MAP_MBC1; has_ram = true }
+        0x03 => { mapper = MAP_MBC1; has_ram = true; has_battery = true }
+        0x05 => { mapper = MAP_MBC2; has_ram = true }
+        0x06 => { mapper = MAP_MBC2; has_ram = true; has_battery = true }
+        0x0F => { mapper = MAP_MBC3; has_rtc = true; has_battery = true }
+        0x10 => { mapper = MAP_MBC3; has_rtc = true; has_ram = true; has_battery = true }
+        0x11 => { mapper = MAP_MBC3 }
+        0x12 => { mapper = MAP_MBC3; has_ram = true }
+        0x13 => { mapper = MAP_MBC3; has_ram = true; has_battery = true }
+        0x19 => { mapper = MAP_MBC5 }
+        0x1A => { mapper = MAP_MBC5; has_ram = true }
+        0x1B => { mapper = MAP_MBC5; has_ram = true; has_battery = true }
+        0x1C => { mapper = MAP_MBC5; rumble = true }
+        0x1D => { mapper = MAP_MBC5; rumble = true; has_ram = true }
+        0x1E => { mapper = MAP_MBC5; rumble = true; has_ram = true; has_battery = true }
+        _ => return .Err("This GBC cartridge mapper is not supported.")
+    }
+
+    let ram_code = data[0x0149]
+    let ram_size: u64 = if !has_ram {
+        0
+    } else if mapper == MAP_MBC2 {
+        512
+    } else {
+        match ram_code {
+            0x01 => 2048
+            0x03 => 32768
+            0x04 => 131072
+            0x05 => 65536
+            _ => 8192 // 0x02, or the default for a RAM board without a size
+        }
+    }
+
+    // Pad ROM to a multiple of 16 KiB (minimum 32 KiB) so bank offsets never out-of-bounds.
+    let banks_u64 = (n + 16383) / 16384
+    if banks_u64 < 2 { banks_u64 = 2 }
+    let padded = banks_u64 * 16384
+    let rom = Vec.filled(padded, 0xFFu8)
+    for i in 0..n { rom[i] = data[i] }
+
+    c.rom = move rom
+    c.ram = Vec.filled(ram_size, 0u8)
+    c.rom_banks = banks_u64.to_u32()
+    c.ram_banks = if ram_size == 0 { 0 } else if ram_size <= 8192 { 1 } else { (ram_size / 8192).to_u32() }
+    c.mapper = mapper
+    c.cgb = (data[0x0143] & 0x80) != 0
+    c.has_battery = has_battery
+    c.has_rtc = has_rtc
+    c.is_mbc30 = mapper == MAP_MBC3 && (ram_size >= 65536 || banks_u64 > 128)
+    c.rumble = rumble
+
+    c.rtc_s = 0; c.rtc_m = 0; c.rtc_h = 0; c.rtc_dl = 0; c.rtc_dh = 0
+    c.lat_s = 0; c.lat_m = 0; c.lat_h = 0; c.lat_dl = 0; c.lat_dh = 0
+    c.rtc_last_ts = 0
+    c.wall_cycles = 0
+    c.rtc_cycles = 0
+    c.changed = 0
+    c.save_len = if !has_battery {
+        0
+    } else if has_rtc {
+        ram_size + RTC_TRAILER_48
+    } else {
+        ram_size
+    }
+    cart_reset_regs(mut c)
+    .Ok(())
+}
+
+priv fn rtc_add_seconds(mut c: Cart, secs: u64) {
+    if secs == 0 || (c.rtc_dh & 0x40) != 0 { return }
+    if c.has_battery { c.changed += 1 }
+    let s = c.rtc_s.to_u64() + secs
+    let m_carry = if s >= 60 { s / 60 } else { 0 }
+    c.rtc_s = (s % 60).to_u8()
+    if m_carry == 0 { return }
+
+    let m = c.rtc_m.to_u64() + m_carry
+    let h_carry = if m >= 60 { m / 60 } else { 0 }
+    c.rtc_m = (m % 60).to_u8()
+    if h_carry == 0 { return }
+
+    let h = c.rtc_h.to_u64() + h_carry
+    let d_carry = if h >= 24 { h / 24 } else { 0 }
+    c.rtc_h = (h % 24).to_u8()
+    if d_carry == 0 { return }
+
+    let days = c.rtc_dl.to_u64() | ((c.rtc_dh.to_u64() & 1) << 8)
+    let nd = days + d_carry
+    c.rtc_dl = (nd & 0xFF).to_u8()
+    let dh = (c.rtc_dh & 0xFE) | (((nd >> 8) & 1).to_u8())
+    if nd >= 512 { dh = dh | 0x80 }
+    c.rtc_dh = dh
+}
+
+/// The host supplies UTC at boot and on resume. Advance only for time
+/// the emulated clock hasn't already accounted for.
+pub fn cart_clock(mut c: Cart, secs: u64) {
+    if !c.has_rtc || secs == 0 { return }
+    // Do not rewind the timestamp when the host clock rounds down.
+    if secs < c.rtc_last_ts && c.rtc_last_ts - secs <= 1 { return }
+    if c.rtc_last_ts != 0 && secs > c.rtc_last_ts {
+        let delta = secs - c.rtc_last_ts
+        // Ignore implausible gaps in imported timestamps.
+        if delta < 315_360_000 { rtc_add_seconds(mut c, delta) }
+    }
+    c.rtc_last_ts = secs
+}
+
+priv const GBC_CLOCK_SHIFT: u64 = 22
+priv const GBC_CLOCK_MASK: u64 = 0x3F_FFFF
+
+pub fn cart_tick_rtc(mut c: Cart, base_cycles: u32) {
+    if !c.has_rtc { return }
+    let cycles = base_cycles.to_u64()
+    // The timestamp keeps moving while the guest clock is halted or set.
+    if c.rtc_last_ts != 0 {
+        let elapsed = c.wall_cycles.to_u64() + cycles
+        if elapsed < GBC_CLOCK_HZ {
+            c.wall_cycles = elapsed.to_u32()
+        } else {
+            let secs = elapsed >> GBC_CLOCK_SHIFT
+            c.wall_cycles = (elapsed & GBC_CLOCK_MASK).to_u32()
+            c.rtc_last_ts = if c.rtc_last_ts > std.u64.MAX - secs { 0 } else { c.rtc_last_ts + secs }
+        }
+    }
+    if (c.rtc_dh & 0x40) != 0 { return }
+    let acc = c.rtc_cycles.to_u64() + cycles
+    if acc < GBC_CLOCK_HZ {
+        c.rtc_cycles = acc.to_u32()
+    } else {
+        c.rtc_cycles = (acc & GBC_CLOCK_MASK).to_u32()
+        rtc_add_seconds(mut c, acc >> GBC_CLOCK_SHIFT)
+    }
+}
+
+priv fn rtc_latch(mut c: Cart) {
+    c.lat_s = c.rtc_s
+    c.lat_m = c.rtc_m
+    c.lat_h = c.rtc_h
+    c.lat_dl = c.rtc_dl
+    c.lat_dh = c.rtc_dh
+}
+
+priv fn rtc_read(c: Cart) -> u8 {
+    match c.rtc_sel {
+        0x08 => c.lat_s
+        0x09 => c.lat_m
+        0x0A => c.lat_h
+        0x0B => c.lat_dl
+        0x0C => c.lat_dh
+        _ => 0xFF
+    }
+}
+
+priv fn rtc_write(mut c: Cart, val: u8) {
+    match c.rtc_sel {
+        0x08 => { c.rtc_s = val & 0x3F; c.rtc_cycles = 0 }
+        0x09 => { c.rtc_m = val & 0x3F }
+        0x0A => { c.rtc_h = val & 0x1F }
+        0x0B => { c.rtc_dl = val }
+        0x0C => { c.rtc_dh = val & 0xC1 }
+        _ => return
+    }
+    if c.has_battery { c.changed += 1 }
+}
+
+pub fn cart_write_ctrl(mut c: Cart, addr: u16, val: u8) {
+    if c.mapper == MAP_ROM { return }
+    if c.mapper == MAP_MBC1 {
+        if addr < 0x2000 {
+            c.ram_en = (val & 0x0F) == 0x0A
+        } else if addr < 0x4000 {
+            let low = val & 0x1F
+            if low == 0 { low = 1 }
+            c.rom_bank = low.to_u16()
+        } else if addr < 0x6000 {
+            c.ram_bank = val & 0x03
+        } else {
+            c.mbc1_mode = (val & 0x01) != 0
+        }
+    } else if c.mapper == MAP_MBC2 {
+        if addr < 0x4000 {
+            if (addr & 0x0100) == 0 {
+                c.ram_en = (val & 0x0F) == 0x0A
+            } else {
+                let b = val & 0x0F
+                if b == 0 { b = 1 }
+                c.rom_bank = b.to_u16()
+            }
+        }
+    } else if c.mapper == MAP_MBC3 {
+        if addr < 0x2000 {
+            c.ram_en = (val & 0x0F) == 0x0A
+        } else if addr < 0x4000 {
+            let b = if c.is_mbc30 { val } else { val & 0x7F }
+            if b == 0 { b = 1 }
+            c.rom_bank = b.to_u16()
+        } else if addr < 0x6000 {
+            if val <= 0x07 {
+                c.ram_bank = val
+                c.rtc_sel = 0
+            } else if val >= 0x08 && val <= 0x0C && c.has_rtc {
+                c.rtc_sel = val
+            }
+        } else {
+            if c.has_rtc {
+                if c.rtc_latch_prev == 0x00 && val == 0x01 { rtc_latch(mut c) }
+                c.rtc_latch_prev = val
+            }
+        }
+    } else if c.mapper == MAP_MBC5 {
+        if addr < 0x2000 {
+            c.ram_en = (val & 0x0F) == 0x0A
+        } else if addr < 0x3000 {
+            c.rom_bank = (c.rom_bank & 0x0100) | val.to_u16()
+        } else if addr < 0x4000 {
+            c.rom_bank = (c.rom_bank & 0x00FF) | ((val.to_u16() & 1) << 8)
+        } else if addr < 0x6000 {
+            c.ram_bank = val & 0x0F
+        }
+    }
+    cart_update_offsets(mut c)
+}
+
+pub fn cart_read_ram(c: Cart, addr: u16) -> u8 {
+    if !c.ram_en { return 0xFF }
+    if c.mapper == MAP_MBC3 && c.rtc_sel >= 0x08 && c.rtc_sel <= 0x0C {
+        return rtc_read(c)
+    }
+    let len = c.ram.len()
+    if len == 0 { return 0xFF }
+    if c.mapper == MAP_MBC2 {
+        return 0xF0 | (c.ram[(addr & 0x01FF).to_u64()] & 0x0F)
+    }
+    let idx = c.ram_off + (addr - 0xA000).to_u64()
+    if idx < len { c.ram[idx] } else { c.ram[idx % len] }
+}
+
+pub fn cart_write_ram(mut c: Cart, addr: u16, val: u8) {
+    if !c.ram_en { return }
+    if c.mapper == MAP_MBC3 && c.rtc_sel >= 0x08 && c.rtc_sel <= 0x0C {
+        rtc_write(mut c, val)
+        return
+    }
+    let len = c.ram.len()
+    if len == 0 { return }
+    if c.mapper == MAP_MBC2 {
+        let idx = (addr & 0x01FF).to_u64()
+        let v = val & 0x0F
+        if c.ram[idx] != v {
+            c.ram[idx] = v
+            if c.has_battery { c.changed += 1 }
+        }
+        return
+    }
+    let idx = c.ram_off + (addr - 0xA000).to_u64()
+    if idx >= len { idx = idx % len }
+    if c.ram[idx] != val {
+        c.ram[idx] = val
+        if c.has_battery { c.changed += 1 }
+    }
+}
+
+priv fn put_u32_le(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 0xFF).to_u8()
+    out[at + 1] = ((v >> 8) & 0xFF).to_u8()
+    out[at + 2] = ((v >> 16) & 0xFF).to_u8()
+    out[at + 3] = ((v >> 24) & 0xFF).to_u8()
+}
+
+priv fn get_u32_le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32()
+        | (data[at + 1].to_u32() << 8)
+        | (data[at + 2].to_u32() << 16)
+        | (data[at + 3].to_u32() << 24)
+}
+
+pub fn cart_save_read(c: Cart, mut out: [u8]) -> u64 {
+    if !c.has_battery || out.len() < c.save_len { return 0 }
+    let rlen = c.ram.len()
+    for i in 0..rlen { out[i] = c.ram[i] }
+    if c.has_rtc {
+        put_u32_le(mut out, rlen, c.rtc_s.to_u32())
+        put_u32_le(mut out, rlen + 4, c.rtc_m.to_u32())
+        put_u32_le(mut out, rlen + 8, c.rtc_h.to_u32())
+        put_u32_le(mut out, rlen + 12, c.rtc_dl.to_u32())
+        put_u32_le(mut out, rlen + 16, c.rtc_dh.to_u32())
+        put_u32_le(mut out, rlen + 20, c.lat_s.to_u32())
+        put_u32_le(mut out, rlen + 24, c.lat_m.to_u32())
+        put_u32_le(mut out, rlen + 28, c.lat_h.to_u32())
+        put_u32_le(mut out, rlen + 32, c.lat_dl.to_u32())
+        put_u32_le(mut out, rlen + 36, c.lat_dh.to_u32())
+        put_u32_le(mut out, rlen + 40, (c.rtc_last_ts & 0xFFFF_FFFF).to_u32())
+        put_u32_le(mut out, rlen + 44, (c.rtc_last_ts >> 32).to_u32())
+    }
+    c.save_len
+}
+
+pub fn cart_load_save(mut c: Cart, data: [u8]) -> bool {
+    if !c.has_battery { return false }
+    let rlen = c.ram.len()
+    let dlen = data.len()
+    let ok = if c.has_rtc {
+        dlen == rlen || dlen == rlen + RTC_TRAILER_44 || dlen == rlen + RTC_TRAILER_48
+    } else {
+        dlen == rlen
+    }
+    if !ok { return false }
+    for i in 0..rlen { c.ram[i] = data[i] }
+    if c.has_rtc && dlen >= rlen + RTC_TRAILER_44 {
+        c.rtc_s = (get_u32_le(data, rlen) & 0x3F).to_u8()
+        c.rtc_m = (get_u32_le(data, rlen + 4) & 0x3F).to_u8()
+        c.rtc_h = (get_u32_le(data, rlen + 8) & 0x1F).to_u8()
+        c.rtc_dl = (get_u32_le(data, rlen + 12) & 0xFF).to_u8()
+        c.rtc_dh = (get_u32_le(data, rlen + 16) & 0xC1).to_u8()
+        c.lat_s = (get_u32_le(data, rlen + 20) & 0x3F).to_u8()
+        c.lat_m = (get_u32_le(data, rlen + 24) & 0x3F).to_u8()
+        c.lat_h = (get_u32_le(data, rlen + 28) & 0x1F).to_u8()
+        c.lat_dl = (get_u32_le(data, rlen + 32) & 0xFF).to_u8()
+        c.lat_dh = (get_u32_le(data, rlen + 36) & 0xC1).to_u8()
+        let ts_lo = get_u32_le(data, rlen + 40).to_u64()
+        let ts_hi = if dlen == rlen + RTC_TRAILER_48 { get_u32_le(data, rlen + 44).to_u64() } else { 0u64 }
+        c.rtc_last_ts = ts_lo | (ts_hi << 32)
+        c.wall_cycles = 0
+        c.rtc_cycles = 0
+    }
+    true
+}

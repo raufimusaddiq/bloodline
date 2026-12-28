@@ -51,9 +51,13 @@ priv fn check_screens(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
     resize(mut s, css_w, css_h, dpr)
     assert s.scale <= 2.0
     assert (s.screen.w * s.screen.h).to_u64() <= MAX_PIXELS
-    for screen in HOME..=SNES {
+    for screen in HOME..=GBC {
         show(mut s, screen)
         tick(mut s, 100.0)
+        if screen == HOME {
+            let p = s.plan
+            for st in [p.a, p.b, p.c, p.d, p.e] { assert st.u > 0.0 }
+        }
         check_layout(s, css_w, css_h)
     }
 }
@@ -83,7 +87,7 @@ test "safe area keeps items inside the insets" {
     resize(mut s, 390.0, 844.0, 3.0)
     safe_area(mut s, 47.0, 20.0, 34.0, 20.0)
     let buf: [i32; 7] = [0; 7]
-    for screen in HOME..=SNES {
+    for screen in HOME..=GBC {
         show(mut s, screen)
         for i in 0..s.plan.n {
             assert item_info(s, i, mut buf) == 1
@@ -208,7 +212,7 @@ test "fonts are checked before they are used" {
         let _ = set_font(mut s, 0, bad.view_of())
         bad[at] = keep
     }
-    for screen in HOME..=SNES {
+    for screen in HOME..=GBC {
         show(mut s, screen)
         tick(mut s, 100.0)
     }
@@ -232,7 +236,7 @@ test "hostile input changes nothing it should not" {
     }
     resize(mut s, 390.0, 844.0, 2.0)
     safe_area(mut s, 0.0, 0.0, 0.0, 0.0)
-    let codes: [u32; 4] = [0, 10, 999, 4294967295]
+    let codes: [u32; 4] = [0, 11, 999, 4294967295]
     for c in codes {
         key(mut s, c)
         show(mut s, c)
@@ -247,7 +251,7 @@ test "hostile input changes nothing it should not" {
     set_text(mut s, 0, bad)
     set_text(mut s, 1, long)
     set_text(mut s, 9, bad)
-    for screen in HOME..=SNES {
+    for screen in HOME..=GBC {
         show(mut s, screen)
         tick(mut s, 1000000.0)
         set_flags(mut s, 4294967295)
@@ -271,24 +275,42 @@ test "sound is silent until something happens" {
     assert take_sound(mut s, mut out.items.slice_mut(0, room)) == 0
 }
 
-test "blood stays on the altar and its pool" {
-    let s = State.new()
-    resize(mut s, 1440.0, 900.0, 1.0)
-    // The first tick settles the picture; after that only the streams may change.
-    tick(mut s, 16.0)
-    let kept: Vec<u32> = []
+priv fn check_stream_area(mut s: State, st: Station) {
+    assert s.dirty_n == 1 && st.u > 0.0
     let n = (s.screen.w * s.screen.h).to_u64()
-    for i in 0..n { kept.push(s.screen.px[i]) }
-    let area = stream_box(s.plan.a)
-    for _ in 0..60 {
+    let kept = s.screen.px.view_of()[0..n].to_vec()
+    let area = stream_box(st)
+    let changed = false
+    for _ in 0..24 {
         tick(mut s, 97.0)
         for i in 0..n {
             if s.screen.px[i] == kept[i] { continue }
+            changed = true
             let x = (i % s.screen.w.to_u64()).to_i32()
             let y = (i / s.screen.w.to_u64()).to_i32()
             assert x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
         }
     }
+    assert changed
+}
+
+test "blood stays on the selected altar and follows the fifth altar through rotation" {
+    let s = State.new()
+    resize(mut s, 1440.0, 900.0, 1.0)
+    tick(mut s, 16.0)
+    let first = s.plan.a
+    check_stream_area(mut s, first)
+    resize(mut s, 390.0, 844.0, 1.0)
+    set_focus(mut s, 4, false)
+    for _ in 0..14 { tick(mut s, 97.0) }
+    let last = s.plan.e
+    check_stream_area(mut s, last)
+    check_picture(mut s)
+    resize(mut s, 844.0, 390.0, 1.0)
+    assert s.focus == 4 && s.plan.cols == 5 && chosen(s) == 5
+    let rotated = s.plan.e
+    check_stream_area(mut s, rotated)
+    check_picture(mut s)
 }
 
 priv fn check_picture(mut s: State) {
@@ -350,7 +372,7 @@ test "reduced motion holds the hall still" {
 
 @budget(max_heap_allocs: 0)
 priv fn run_frames(mut s: State) {
-    for screen in HOME..=SNES {
+    for screen in HOME..=GBC {
         show(mut s, screen)
         for _ in 0..40 { tick(mut s, 33.0) }
         key(mut s, K_DOWN)
@@ -363,7 +385,7 @@ test "running allocates nothing" {
     resize(mut s, 390.0, 844.0, 2.0)
     set_flags(mut s, F_SOUND | F_RESUME)
     run_frames(mut s)
-    assert s.at == SNES
+    assert s.at == GBC
 }
 
 test "shared pictures fill their size and take odd game pictures" {
@@ -373,7 +395,7 @@ test "shared pictures fill their size and take odd game pictures" {
     let shot: Vec<u32> = Vec.filled(64 * 48, 0xFF00FF00)
     let sizes: [(i32, i32); 3] = [(270, 480), (360, 270), (300, 200)]
     for (w, h) in sizes {
-        for kind in [1u32, 2, 5, 6] {
+        for kind in [1u32, 2, 5, 6, 7] {
             let plain = card(f, w, h, kind, none.view_of(), 0, 0)
             assert plain.w == w && plain.h == h
             let hung = card(f, w, h, kind, shot.view_of(), 64, 48)
@@ -389,18 +411,20 @@ test "shared pictures fill their size and take odd game pictures" {
     assert icon.w == 200 && icon.h == 200
 }
 
-test "NES and SNES navigation preserves home focus" {
+test "NES, SNES, and GBC navigation preserves home focus" {
     let s = State.new()
     resize(mut s, 1440.0, 900.0, 1.0)
-    assert s.plan.n == 4
-    assert s.plan.cols == 4
-    // 4x1 horizontal row cycles cleanly through all four consoles.
+    assert s.plan.n == 5
+    assert s.plan.cols == 5
+    // 5x1 horizontal row cycles cleanly through all five consoles.
     key(mut s, K_RIGHT)
     assert s.focus == 1
     key(mut s, K_RIGHT)
     assert s.focus == 2
     key(mut s, K_RIGHT)
     assert s.focus == 3
+    key(mut s, K_RIGHT)
+    assert s.focus == 4
     key(mut s, K_RIGHT)
     assert s.focus == 0
 
@@ -416,17 +440,41 @@ test "NES and SNES navigation preserves home focus" {
     press(mut s, A_BACK)
     assert s.at == HOME && s.focus == 3
 
-    // 2x2 narrow layout steps vertically by 2.
+    press(mut s, A_GBC)
+    assert s.at == GBC
+    assert take_action(mut s) == A_GBC
+    press(mut s, A_BACK)
+    assert s.at == HOME && s.focus == 4
+
+    // 2+2+1 narrow layout wraps vertically and horizontally without exceeding index 4.
     resize(mut s, 390.0, 844.0, 1.0)
     assert s.plan.cols == 2
     show(mut s, HOME)
-    assert s.focus == 3
+    assert s.focus == 4
     key(mut s, K_UP)
-    assert s.focus == 1
-    key(mut s, K_LEFT)
-    assert s.focus == 0
-    key(mut s, K_DOWN)
     assert s.focus == 2
+    key(mut s, K_UP)
+    assert s.focus == 0
+    key(mut s, K_UP)
+    assert s.focus == 4
+    key(mut s, K_DOWN)
+    assert s.focus == 0
+    key(mut s, K_RIGHT)
+    assert s.focus == 1
+    key(mut s, K_DOWN)
+    assert s.focus == 3
+    key(mut s, K_DOWN)
+    assert s.focus == 4
+    key(mut s, K_LEFT)
+    assert s.focus == 3
+    key(mut s, K_RIGHT)
+    assert s.focus == 2
+    key(mut s, K_DOWN)
+    assert s.focus == 4
+    key(mut s, K_RIGHT)
+    assert s.focus == 0
+    key(mut s, K_UP)
+    assert s.focus == 4
 }
 
 test "the pause menu offers the disc, the sticks and the picture only when they are there" {
@@ -463,7 +511,7 @@ test "picker rows wrap independently and preserve selection across rotation and 
     assert take_action(mut s) == 0
     resize(mut s, 568.0, 320.0, 2.0)
     safe_area(mut s, 0.0, 24.0, 57.0, 24.0)
-    assert s.plan.cols == 4 && s.plan.d.u > 0.0
+    assert s.plan.cols == 5 && s.plan.e.u > 0.0
     check_layout(s, 568.0, 320.0)
     key(mut s, K_UP)
     assert s.focus == 2
