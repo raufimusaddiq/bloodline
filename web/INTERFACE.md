@@ -343,6 +343,12 @@ CSP headers and `Cache-Control: no-store`):
 
 ### Private rooms
 
+Guests can follow an invitation or enter the six-character code under **Join Room**.
+When approval is off, anyone with the code and any required password can take an open seat.
+**Lock Room** blocks new requests. Removing a player revokes their seat but allows them
+to apply again while the room is open. Leaving releases your seat; restarting the server
+clears every room.
+
 Online lobbies start with `requireApproval: true` and `humansOnly: true` by default.
 An explicit nonzero `cpuCount` opts into bots unless `humansOnly: true` is also set, which
 is rejected. In humans-only mode `fillCpus` is refused, and a solo host cannot start a game.
@@ -352,8 +358,8 @@ fill open seats in rooms that allow bots.
 Room passwords are optional, nonblank UTF-8 text up to 128 bytes when set. The server
 stores only a salted Argon2id verifier in memory. It runs up to two password jobs at
 a time and allows six failed joins per room in a 30-second window. Blood’s standard
-cryptography is pre-alpha and unaudited. Use a unique game password and HTTPS outside localhost. The room code
-is the only part of an invitation that goes into a URL. Passwords go only in the create/join
+cryptography is pre-alpha and unaudited. Use a unique game password and HTTPS outside
+localhost. The room code is the only part of an invitation that goes into a URL. Passwords go only in the create/join
 POST body. Never put the password or the seat token in a log, invite, or Jev request.
 
 `/join` returns a normal seat with HTTP 200, or HTTP 202 with `seat: 255` and `state.pending`
@@ -371,6 +377,21 @@ All wagers, stacks and pots are integer chip counts. Blood supplies `legal.canAl
 when raising is legal, `legal.halfPotTo` and `legal.potTo`. These are total bets for the street.
 The host sees `canFillCpus` only in a lobby with open seats and bots enabled.
 The browser binds these values to the controls in `poker.html`.
+
+#### Hosting Bloody Poker
+
+The server sends Jev requests to LiteRouter at `http://literouter:20128/v1/systemone` on
+the private Docker network. Supply `SYSTEMONE_API_KEY` through the host’s secret store.
+Set `SYSTEMONE_MODEL` to a model the key can access, such as `typesafe/jev-1.16.0`.
+The default is `jev-latest`. Keep credentials out of the checkout and browser assets.
+
+Each table uses a single shuffled 52-card deck. As dealer, Jev chooses one of six possible
+flops, then one of eight candidates for each of the turn and river. The server returns
+unused cards to the deck and shuffles before drawing again. LiteRouter can forward these
+requests to TypeSafe. The privacy rules below apply to both bots and the dealer.
+
+If Jev is unavailable, the hand waits. **Retry Jev** repeats the same decision.
+The Chip Ledger shows the hand’s request count and latency.
 
 ### Jev and room state
 

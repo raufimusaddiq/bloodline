@@ -13,52 +13,15 @@
 
 ---
 
-Choose **Emulators** to open a local game, or **Board games** to play Bloody Poker.
-The browser downloads the poker table, controls and Wasm module when you open poker.
-
 ## <img src=".github/pad.svg" alt="" height="16"> Bloody Poker
 
-Play solo against Jev, or choose **Host Room** for two to six players. Blinds, bets
-and balances use play chips. Chips have no cash value.
+Open **Board games → Bloody Poker** for No-Limit Texas Hold’em. Play against Jev or host a private table for 2–6 players. Chips have no cash value.
 
-### Playing with friends
+Choose **Host Room → Create Room → Copy Invite**. Share any password separately. Approve your guests, then **Start Hand** once everyone is **Ready**.
 
-1. Create an online room. **Host approval** and **Humans only** are on by default. You can
-   also set a room password. Use a unique password for the game. Turn off **Humans only** to allow bots.
-2. Use **Copy Invite** to share the room link, or send the six-character room code.
-   Guests can open the link or enter the code under **Join Room**. Share any password separately.
-3. Approve the guests you recognise and decline the rest. You can remove a seated player
-   before the game starts. **Lock room** stops new joins and leaves existing requests for review.
-4. Each guest confirms they're ready. The host starts the hand once all requests are resolved
-   and at least two players are seated. Starting counts as the host's confirmation.
+Jev chooses the community cards, even at human-only tables. The dealer never sees your private cards.
 
-If you disable approval, anyone with the room code and any required password can take an open
-seat before the room locks. Removing someone revokes their seat; lock the room to stop them from
-applying again. To reconnect, reload the same tab. The game remembers your seat there while
-the room is still in memory. Leaving explicitly releases it. Rooms do not survive a server restart.
-
-### How the deal works
-
-This is an **AI-directed variant of No-Limit Texas Hold’em**. The Blood server shuffles one
-52-card deck, deals two private cards per player, validates bets, scores hands and splits pots.
-Jev makes two kinds of decisions:
-
-- **CPU player:** choose a legal move using that bot’s two cards, its playing style and the public table.
-- **Bandar (dealer):** choose one of six three-card flops, then one of eight candidates for each of
-  the turn and river. Bandar sees the candidates and public betting history. It never receives hole
-  cards. The server returns unselected cards to the deck and shuffles before drawing again.
-
-The board depends on Jev’s choices, even at an all-human table. Players can see one another’s names
-in the room. The server uses seat identifiers for humans in Jev requests. LiteRouter can forward
-these requests to TypeSafe, including the acting bot’s cards in each CPU request.
-
-**Hosting:** keep the LiteRouter key on the server. The default Docker target is
-`http://literouter:20128/v1/systemone` on the shared private network. Set `SYSTEMONE_API_KEY`
-using the host’s secret store, with access limited to `typesafe/jev-latest`. The default
-`SYSTEMONE_MODEL` is `jev-latest`. Keep secrets out of the checkout, web assets and invite links.
-
-If Jev is unavailable the hand waits. Choose **Retry Jev** to retry the same decision.
-The log shows request counts and latency for the hand.
+[Room settings and hosting](web/INTERFACE.md#private-rooms)
 
 ## <img src=".github/pad.svg" alt="" height="16"> Emulators
 
