@@ -14,6 +14,8 @@ let pollTimer = 0, stepTimer = 0, stepping = false, busyAction = false, lobbyBus
 let epoch = 0, restoring = false;
 let ledgerOpen = false;
 let raiseVal = 0;
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+let finishBeat = null, paint = true, snapshotValid = false;
 const SOUND_FRAMES = 48000;
 const SEAT_KEY = "pokerSeat";
 const enc = new TextEncoder();
@@ -103,6 +105,7 @@ function bindControls(mount) {
   }
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("resize", () => { if (active) resizeCanvas(); });
+  new ResizeObserver(() => { paint = true; }).observe(el.stage);
 }
 
 function setLobbyMode(mode) {
@@ -142,11 +145,15 @@ function hideAlert() {
   el.alertText.textContent = "";
 }
 
+function flags() {
+  return (host.isMuted() ? 0 : 1) | (reduce.matches ? 2 : 0);
+}
+
 function updateMuteLabel() {
   if (!el.mute) return;
   el.mute.setAttribute("aria-pressed", String(host.isMuted()));
   el.mute.textContent = host.isMuted() ? "Muted" : "Sound";
-  if (x) x.poker_flags(h, host.isMuted() ? 0 : 1);
+  if (x) x.poker_flags(h, flags());
 }
 
 function parseBlinds() {
@@ -307,8 +314,8 @@ async function tableCommand(path, payload) {
 }
 
 function startRoom(fillCpus) { return tableCommand("start", { fillCpus }); }
-function sendAction(action, amount) { return tableCommand("action", { action, amount }); }
-function nextHand(rebuy) { return tableCommand("next", { rebuy }); }
+function sendAction(action, amount) { return tableCommand("action", { action, amount, expectedRev: state.rev }); }
+function nextHand(rebuy) { return tableCommand("next", { rebuy, expectedRev: state.rev }); }
 
 function lobbyAction(action, extra) {
   if (state?.street === "lobby" && !state.pending)
@@ -386,6 +393,7 @@ async function leaveAndExit() {
 }
 
 function stopTimers() {
+  finishBeat?.();
   clearTimeout(pollTimer); pollTimer = 0;
   clearTimeout(stepTimer); stepTimer = 0;
 }
@@ -405,11 +413,29 @@ function scheduleLoops() {
   clearTimeout(pollTimer); pollTimer = 0;
   if (!active || !roomCode || !state) return;
   if (shouldDriveJev() && !stepping && (el.alert.hidden || el.retry.hidden) && !state.jevStats?.inFlight && !state.jevStats?.retryRequired) {
-    stepTimer = setTimeout(stepJevNow, 380);
+    stepTimer = setTimeout(stepJevNow, reduce.matches ? 0 : 80);
   }
   if (state.mode === "online" || state.pending || state.jevStats?.inFlight) {
     pollTimer = setTimeout(pollState, 850);
   }
+}
+
+// Count the request itself toward the thinking beat. A slow dealer never waits twice.
+function thinkingBeat(until) {
+  const left = until - performance.now();
+  if (reduce.matches || left <= 0) return;
+  return new Promise(resolve => {
+    const timer = setTimeout(end, left);
+    function end() { clearTimeout(timer); finishBeat = null; resolve(); }
+    finishBeat = end;
+  });
+}
+
+// A transport failure has no server snapshot to turn off the thinking cue.
+function setRetryCue(paused) {
+  pushStateToWasm({ ...state, jevStats: { ...state.jevStats, retryRequired: paused } });
+  el.jevPill.classList.toggle("live", !paused);
+  el.status.textContent = paused ? "Waiting for a retry." : "Jev is trying again…";
 }
 
 async function stepJevNow(retry = false) {
@@ -417,19 +443,30 @@ async function stepJevNow(retry = false) {
   const e = epoch, code = roomCode, token = seatToken;
   stepping = true;
   const expectedRev = state.rev;
+  if (retry) setRetryCue(false);
+  const until = performance.now() + (state.awaitingJev === "bandar" ? 500 : 580);
   try {
     const r = await apiPost("/api/poker/rooms/step", { roomCode: code, expectedRev, retry }, token);
     if (e !== epoch || !active || state.rev !== expectedRev) return;
     if (!r.ok || !r.data?.state) {
       if (isExpired(r)) return expireTable();
       if (r.data?.state) applyState(r.data.state, true, e);
+      else setRetryCue(true);
       showAlert("Jev could not finish this decision.", true);
       return;
     }
+    const next = r.data.state;
+    if (next.rev > expectedRev && !next.jevStats?.retryRequired && !next.jevStats?.inFlight) {
+      await thinkingBeat(until);
+    }
+    if (e !== epoch || !active || state.rev !== expectedRev) return;
     hideAlert();
     applyState(r.data.state);
   } catch (err) {
-    if (e === epoch && active && state.rev === expectedRev) showAlert("Could not reach Jev.", true);
+    if (e === epoch && active && state.rev === expectedRev) {
+      setRetryCue(true);
+      showAlert("Could not reach Jev.", true);
+    }
   } finally {
     if (e === epoch) {
       stepping = false;
@@ -464,24 +501,35 @@ function applyState(nextState, suppressLoops, expectEpoch) {
   if (expectEpoch !== undefined && expectEpoch !== epoch) return false;
   if (roomCode && nextState.code && nextState.code !== roomCode) return false;
   if (state && nextState.rev < state.rev) return false;
+  const reconnect = restoring;
   restoring = false;
-  if (state && nextState.rev > state.rev) hideAlert();
+  if (state && nextState.rev > state.rev) {
+    finishBeat?.();
+    hideAlert();
+  }
   state = nextState;
   if (state.jevStats?.retryRequired && shouldDriveJev()) showAlert("Jev could not finish this decision.", true);
-  pushStateToWasm(state);
+  pushStateToWasm(state, reconnect);
   renderUi();
   if (!suppressLoops) scheduleLoops();
   return true;
 }
 
-function pushStateToWasm(st) {
+function pushStateToWasm(st, reconnect = false) {
   if (!x || st?.pending) return;
-  const data = enc.encode(JSON.stringify(st || { seats: [] }));
+  // The ledger lives in the DOM and can outgrow the renderer's snapshot limit.
+  const data = enc.encode(JSON.stringify(st ? { ...st, log: undefined } : { seats: [] }));
   const p = x.blood_alloc(data.length, 16) >>> 0;
-  if (!p) return;
+  snapshotValid = false;
+  if (!p) { el.cv.style.visibility = "hidden"; return; }
   memBytes(p, data.length).set(data);
-  x.poker_set_state(h, p, data.length);
+  if (reconnect) x.poker_flags(h, flags() | 4);
+  const accepted = x.poker_set_state(h, p, data.length);
+  if (reconnect) x.poker_flags(h, flags());
+  paint = true;
   x.blood_free(p, data.length);
+  if (!accepted) { el.cv.style.visibility = "hidden"; return; }
+  snapshotValid = true;
   playWasmSound();
 }
 
@@ -572,6 +620,7 @@ function renderLobby() {
 }
 
 function renderUi() {
+  el.cv.removeAttribute("aria-description");
   if (!state || state.pending) pushStateToWasm(null);
   if (!state) {
     el.lobby.hidden = restoring;
@@ -599,7 +648,7 @@ function renderUi() {
 
   el.roomPill.hidden = false;
   el.roomPill.textContent = "ROOM " + state.code;
-  el.jevPill.classList.toggle("live", !!state.awaitingJev && state.awaitingJev !== "none");
+  el.jevPill.classList.toggle("live", !state.jevStats?.retryRequired && !!state.awaitingJev && state.awaitingJev !== "none");
   if (state.lastJev && state.lastJev.model) {
     el.jevPill.textContent = `${state.lastJev.model} · ${state.lastJev.confidence}%`;
   } else {
@@ -623,6 +672,8 @@ function renderUi() {
   el.pendingPanel.hidden = true;
   el.lobby.hidden = true;
   el.cv.setAttribute("aria-label", `Bloody Poker table. Pot: ${state.pot} ${state.pot === 1 ? "chip" : "chips"}.`);
+  const hero = state.seats[state.viewerSeat];
+  el.cv.setAttribute("aria-description", hero?.handName && !hero.folded ? "Your hand: " + hero.handName : "");
   el.handInfo.textContent = `Hand #${state.handNo} · ${state.street.toUpperCase()} · ${state.smallBlind}/${state.bigBlind} chips`;
 
   if (state.street === "showdown") {
@@ -660,9 +711,9 @@ function renderUi() {
   if (state.jevStats?.retryRequired) {
     el.status.textContent = "Waiting for a retry.";
   } else if (state.awaitingJev === "bandar") {
-    el.status.textContent = "Bandar (Jev) is drawing blindly...";
+    el.status.textContent = "Bandar (Jev) is drawing blindly…";
   } else if (state.awaitingJev === "cpu") {
-    el.status.textContent = `${state.awaitingActor} (Jev) is deciding...`;
+    el.status.textContent = `${state.awaitingActor} · Jev is thinking…`;
   } else if (isMyTurn) {
     el.status.textContent = "Your turn.";
   } else {
@@ -696,7 +747,7 @@ function resizeCanvas() {
   if (next === cvSize) return;
   cvSize = next;
   x.poker_resize(h, w, hgt, dpr);
-  drawWasm();
+  paint = true;
 }
 
 function drawWasm() {
@@ -710,10 +761,8 @@ function drawWasm() {
   }
   if ((x.poker_read_pixels(h, pxPtr, pxRoom) >>> 0) !== w * hgt) return;
   if (el.cv.width !== w || el.cv.height !== hgt) { el.cv.width = w; el.cv.height = hgt; }
-  const scale = x.poker_css_scale(h);
-  el.cv.style.width = w * scale + "px";
-  el.cv.style.height = hgt * scale + "px";
   el.cv.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(x.memory.buffer, pxPtr, w * hgt * 4), w, hgt), 0, 0);
+  if (el.cv.style.visibility) el.cv.style.visibility = "";
 }
 
 function playWasmSound() {
@@ -727,7 +776,10 @@ function loop(now) {
   raf = requestAnimationFrame(loop);
   const dt = lastTs ? Math.min(100, now - lastTs) : 16;
   lastTs = now;
+  if (!snapshotValid) return;
+  if (!paint && (reduce.matches || !state || state.pending || state.street === "lobby")) return;
   resizeCanvas();
+  paint = false;
   x.poker_tick(h, dt);
   drawWasm();
 }
@@ -759,6 +811,11 @@ async function init(cfg) {
   // Only the immutable same-origin template is markup. Player names use textContent.
   cfg.mount.innerHTML = await panel.text();
   bindControls(cfg.mount);
+  reduce.addEventListener("change", () => {
+    x.poker_flags(h, flags());
+    paint = true;
+    if (reduce.matches) finishBeat?.();
+  });
   updateMuteLabel();
 }
 

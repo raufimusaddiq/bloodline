@@ -91,11 +91,17 @@ pub struct SeatView {
     pub hole0: u8 = CARD_NONE
     pub hole1: u8 = CARD_NONE
     pub last_action: FixedText = FixedText {}
+    pub collected: u64 = 0
+    pub returned: u64 = 0
     pub won: u64 = 0
     pub hand_name: FixedText = FixedText {}
 }
 
 pub struct TableState {
+    pub motion: Motion = Motion {}
+    pub collection_rev: u64 = 0
+    pub current_bet: u64 = 0
+    pub retry_required: bool = false
     pub loaded: bool = false
     pub code: FixedText = FixedText {}
     pub viewer_seat: u8 = 0

@@ -1,0 +1,132 @@
+/// Visual time belongs to the local table. Only a public board can outlive a deal.
+namespace poker
+
+pub const F_RESTORE: u32 = 4
+priv const TURN_MS: f32 = 280.0
+priv const PAIR_GAP: f32 = 52.0
+priv const CLOSE_MS: f32 = 210.0
+priv const WAGER_MS: f32 = 185.0
+priv const RETURN_MS: f32 = 155.0
+priv const SWEEP_MS: f32 = 260.0
+priv const PAY_MS: f32 = 285.0
+
+pub struct Motion {
+    pub board: [f32; 5] = [0.0; 5]
+    pub outgoing: [u8; 5] = [CARD_NONE; 5]
+    pub open: [f32; 6] = [0.0; 6]
+    pub close: [f32; 6] = [0.0; 6]
+    pub wager: [f32; 6] = [0.0; 6]
+    pub previous_bet: [u64; 6] = [0; 6]
+    pub sweep: f32 = 0.0
+    pub payout: f32 = 0.0
+    pub thinking: f32 = 0.0
+}
+
+priv fn face_up(s: SeatView) -> bool {
+    s.revealed && !s.folded && s.hole0 < 52 && s.hole1 < 52
+}
+
+priv fn jev_waiting(t: TableState) -> bool {
+    !t.retry_required && (t.awaiting_cpu || t.awaiting_bandar) && t.street >= ST_PREFLOP && t.street <= ST_RIVER
+}
+
+priv fn transition(mut prev: TableState, t: TableState, flags: u32, same: bool) -> Motion {
+    if (flags & (F_REDUCED | F_RESTORE)) != 0 || t.street == ST_LOBBY {
+        return Motion {}
+    }
+    let continuing = same && prev.hand_no == t.hand_no && prev.street != ST_LOBBY
+    let m = Motion {}
+    if continuing {
+        m = std.mem.replace(mut prev.motion, Motion {})
+        if prev.rev == t.rev { return m }
+        if t.rev < prev.rev { return Motion {} }
+    }
+    m.thinking = 0.0
+    let deal = !continuing && t.street == ST_PREFLOP
+    if continuing {
+        // Polls may skip streets. Stagger only the newly exposed cards.
+        for i in prev.community_len..t.community_len {
+            if t.community[i] < 52 {
+                m.outgoing[i] = CARD_NONE
+                m.board[i] = TURN_MS + 64.0 * (i - prev.community_len).to_f32()
+            }
+        }
+    } else if same && deal && prev.street == ST_SHOWDOWN {
+        for i in 0..prev.community_len {
+            m.outgoing[i] = prev.community[i]
+            m.board[i] = CLOSE_MS + 18.0 * (prev.community_len - 1 - i).to_f32()
+        }
+    }
+
+    // collectionRev survives the dealer response, including when a guest's
+    // poll skips the intermediate "drawing" snapshot.
+    let collect = (continuing && t.collection_rev > prev.rev) || (deal && t.collection_rev == t.rev && t.rev > 0)
+    let wait = 0.0
+    let refund = false
+    for i in 0..MAX_SEATS {
+        let a = prev.seats[i]
+        let b = t.seats[i]
+        if !b.occupied {
+            m.open[i] = 0.0
+            m.close[i] = 0.0
+            m.wager[i] = 0.0
+            continue
+        }
+        if continuing && a.has_cards && !a.folded && b.folded {
+            m.open[i] = 0.0
+            m.close[i] = CLOSE_MS
+        } else if (deal || (continuing && !face_up(a))) && face_up(b) {
+            m.close[i] = 0.0
+            m.open[i] = TURN_MS + PAIR_GAP
+        }
+        let posted = if collect { b.collected + b.returned } else { b.bet }
+        let paid = continuing && a.occupied && !b.folded && (posted > a.bet ||
+            (t.collection_rev == 0 && b.stack < a.stack && t.street != ST_SHOWDOWN))
+        if paid || (deal && posted > 0) {
+            if !collect { m.sweep = 0.0 }
+            m.previous_bet[i] = if continuing && prev.street == t.street { a.bet } else { 0 }
+            m.wager[i] = WAGER_MS
+            if deal { m.wager[i] += if posted < t.current_bet { 48.0 } else { 110.0 } }
+        }
+        if b.returned > 0 { refund = true }
+        wait = std.f32.max(wait, m.wager[i])
+    }
+    if collect {
+        m.sweep = wait + SWEEP_MS + (if refund { RETURN_MS } else { 0.0 })
+    }
+    if continuing && prev.street != ST_SHOWDOWN && t.street == ST_SHOWDOWN {
+        // Allow the winning cards to turn before paying every winning seat.
+        m.payout = std.f32.max(m.sweep, TURN_MS + PAIR_GAP) + PAY_MS
+    }
+    m
+}
+
+priv fn advance_motion(mut t: TableState, dt: f32) -> bool {
+    if jev_waiting(t) {
+        t.motion.thinking += dt
+        if t.motion.thinking >= 12000.0 { t.motion.thinking -= 12000.0 }
+    }
+    let landed = (t.motion.sweep > 0.0 && t.motion.sweep <= dt) ||
+        (t.motion.payout > PAY_MS && t.motion.payout - dt <= PAY_MS)
+    t.motion.sweep = std.f32.max(0.0, t.motion.sweep - dt)
+    t.motion.payout = std.f32.max(0.0, t.motion.payout - dt)
+    let before = false
+    let after = false
+    for i in 0..5u64 {
+        if t.motion.board[i] <= 0.0 { continue }
+        before = true
+        t.motion.board[i] = std.f32.max(0.0, t.motion.board[i] - dt)
+        if t.motion.board[i] > 0.0 { after = true } else { t.motion.outgoing[i] = CARD_NONE }
+    }
+    for i in 0..MAX_SEATS {
+        if t.motion.wager[i] > 0.0 && t.motion.wager[i] <= dt && t.seats[i].bet > 0 { landed = true }
+        t.motion.wager[i] = std.f32.max(0.0, t.motion.wager[i] - dt)
+        if t.motion.open[i] <= 0.0 && t.motion.close[i] <= 0.0 { continue }
+        before = true
+        t.motion.open[i] = std.f32.max(0.0, t.motion.open[i] - dt)
+        t.motion.close[i] = std.f32.max(0.0, t.motion.close[i] - dt)
+        if t.motion.open[i] > 0.0 || t.motion.close[i] > 0.0 { after = true }
+    }
+    // Rebuild once to retire the temporary card patches when the last flip lands.
+    landed || (before && !after)
+}

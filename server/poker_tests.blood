@@ -336,14 +336,15 @@ test "strict information isolation holds across online humans, CPUs, and blind B
                 let step_res = http.call(http.Method.Post, "/api/poker/rooms/step", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\",\"expectedRev\":${rev},\"retry\":true}")
                 assert step_res.status == 200
             } else {
+                let rev = json_u64(sa_node, "rev", 0)
                 let turn_n = match sa_node.get("turn") { .Some(v) => v.as_i64() ?? -1, .None => -1 }
                 if turn_n == 0 {
                     let act = if json_bool(sa_node.get("legal") ?? sa_node, "canCheck", false) { "check" } else { "call" }
-                    let r_act = http.call(http.Method.Post, "/api/poker/rooms/action", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\",\"action\":\"${act}\"}")
+                    let r_act = http.call(http.Method.Post, "/api/poker/rooms/action", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\",\"expectedRev\":${rev},\"action\":\"${act}\"}")
                     assert r_act.status == 200
                 } else if turn_n == seat_b.to_i64() {
                     let act = if json_bool(sb_node.get("legal") ?? sb_node, "canCheck", false) { "check" } else { "call" }
-                    let r_act = http.call(http.Method.Post, "/api/poker/rooms/action", "X-Seat-Token: ${tok_b}", "{\"roomCode\":\"${code}\",\"action\":\"${act}\"}")
+                    let r_act = http.call(http.Method.Post, "/api/poker/rooms/action", "X-Seat-Token: ${tok_b}", "{\"roomCode\":\"${code}\",\"expectedRev\":${rev},\"action\":\"${act}\"}")
                     assert r_act.status == 200
                 }
             }
@@ -607,4 +608,28 @@ test "card lookup tables and zero-alloc JSON helpers match legacy formatting" {
     let n3: std.bytes.Bytes = std.bytes.Bytes.new()
     push_card_json(mut n3, CARD_NONE)
     assert n3.into_str_lossy() == "null"
+}
+
+test "live hand category follows only the viewer and public cards" {
+    let t = poker_new_table("RANK01", "cpu", 2, 10, 20, 1000, 0)
+    assert table_add_human(mut t, "Hero", "t1") is .Ok(_)
+    assert table_add_cpu(mut t, 0) is .Ok(_)
+    t.street = ST_PREFLOP
+    t.seats[0].hole = [c("As"), c("Ah")]
+    t.seats[1].hole = [c("Ks"), c("Qd")]
+    assert table_view_json(t, 0).contains("\"handName\":\"One Pair\"")
+    assert table_view_json(t, 1).contains("\"handName\":\"High Card\"")
+    assert !table_view_json(t, 1).contains("One Pair")
+    t.street = ST_FLOP
+    t.community = [c("2h"), c("2d"), c("7c")]
+    assert table_view_json(t, 0).contains("\"handName\":\"Two Pair\"")
+    assert !table_view_json(t, 1).contains("Two Pair")
+    t.street = ST_TURN
+    t.community.push(c("Ac"))
+    assert table_view_json(t, 0).contains("\"handName\":\"Full House\"")
+    t.street = ST_RIVER
+    t.community.push(c("Ad"))
+    assert table_view_json(t, 0).contains("\"handName\":\"Four of a Kind\"")
+    t.seats[0].folded = true
+    assert !table_view_json(t, 0).contains("Four of a Kind")
 }

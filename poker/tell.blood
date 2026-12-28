@@ -1,0 +1,18 @@
+namespace poker
+
+// One wave travels across three diamond pips in the active strip.
+priv fn jev_thinking(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, scale: f32, elapsed: f32) {
+    if h < 3 || w < 9 { return }
+    for i in 0..3i32 {
+        let phase = elapsed * (6.2831853 / 800.0) - i.to_f32() * 1.25
+        let beat = 0.5 + 0.5 * std.f32.cos(phase)
+        let r = std.num.clamp(((2.0 + 1.5 * beat) * scale).to_i32(), 1, (h - 1) / 2)
+        let cx = x + w * (2 * i + 1) / 6
+        let cy = y + h / 2
+        let ink = mix(C_RED_DK, C_BONE, (64.0 + 192.0 * beat).to_u32())
+        for j in 0..(2 * r + 1) {
+            let half = std.num.min(j, 2 * r - j)
+            c.rect(cx - half, cy + j - r, 2 * half + 1, 1, ink)
+        }
+    }
+}

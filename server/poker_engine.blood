@@ -21,6 +21,8 @@ pub struct Seat {
     pub stack: u64 = 0
     pub bet: u64 = 0
     pub total_bet: u64 = 0
+    pub collected: u64 = 0
+    pub returned: u64 = 0
     pub hole: [u8; 2] = [CARD_NONE, CARD_NONE]
     pub folded: bool = false
     pub all_in: bool = false
@@ -90,6 +92,8 @@ pub struct PokerTable {
     pub rev: u64 = 1
     pub street: u8 = 0
     pub dealer: u8 = 0
+    pub last_bb: u8 = NO_SEAT
+    pub collection_rev: u64 = 0
     pub turn: u8 = 255
     pub pot: u64 = 0
     pub current_bet: u64 = 0
@@ -369,13 +373,19 @@ pub fn table_start_hand(mut t: PokerTable) -> Result<(), str> needs { std.sys.Ra
 
 /// Deterministic deck variant used by unit tests and `table_start_hand`.
 pub fn table_start_hand_with_deck(mut t: PokerTable, move deck: Vec<u8>) -> Result<(), str> {
-    if deck.len() < 52 {
+    if deck.len() != 52 {
         return .Err("Deck must contain 52 cards")
+    }
+    let seen = [false; 52]
+    for card in deck {
+        if card >= 52 || seen[card.to_u64()] { return .Err("Invalid or duplicate card") }
+        seen[card.to_u64()] = true
     }
     let funded = funded_count(t)
     if funded < 2 {
         return .Err("Need at least 2 funded players to deal")
     }
+    t.collection_rev = 0
     t.hand_no += 1
     t.rev += 1
     t.street = ST_PREFLOP
@@ -397,6 +407,8 @@ pub fn table_start_hand_with_deck(mut t: PokerTable, move deck: Vec<u8>) -> Resu
         let busted = !t.seats[i].occupied || t.seats[i].stack == 0
         t.seats[i].bet = 0
         t.seats[i].total_bet = 0
+        t.seats[i].collected = 0
+        t.seats[i].returned = 0
         t.seats[i].hole = [CARD_NONE, CARD_NONE]
         t.seats[i].folded = false
         t.seats[i].all_in = false
@@ -414,6 +426,12 @@ pub fn table_start_hand_with_deck(mut t: PokerTable, move deck: Vec<u8>) -> Resu
         t.dealer = next_funded(t, t.dealer)
     }
 
+    // When the table shrinks to heads-up, the previous big blind gets
+    // the button if otherwise required to post the big blind twice.
+    if funded == 2 && next_funded(t, t.dealer) == t.last_bb {
+        t.dealer = t.last_bb
+    }
+
     // Deal 2 hole cards to each funded player.
     for round in 0u64..2 {
         for step in 1u64..=6 {
@@ -428,6 +446,7 @@ pub fn table_start_hand_with_deck(mut t: PokerTable, move deck: Vec<u8>) -> Resu
     // Heads-up rule: dealer posts SB and acts first preflop; otherwise seat after dealer posts SB.
     let sb_seat: u8 = if funded == 2 { t.dealer } else { next_funded(t, t.dealer) }
     let bb_seat: u8 = next_funded(t, sb_seat)
+    t.last_bb = bb_seat
     let sb_paid = post_chips(mut t, sb_seat, t.small_blind)
     let bb_paid = post_chips(mut t, bb_seat, t.big_blind)
     t.seats[sb_seat.to_u64()].last_action = "SB ${sb_paid} chips"
@@ -520,12 +539,37 @@ priv fn settle_uncalled(mut t: PokerTable) {
             second = std.num.max(second, t.seats[i].total_bet)
         }
     }
+    // A player who already folded or left forfeited the chips they posted.
     if t.seats[leader].folded || !t.seats[leader].occupied { return }
     let excess = t.seats[leader].total_bet - second
     if excess == 0 { return }
     t.seats[leader].total_bet = second
     t.seats[leader].stack += excess
+    t.seats[leader].all_in = false
+    t.seats[leader].returned = excess
     t.pot -= excess
+    push_log(mut t, "Uncalled ${excess} chips returned to ${t.seats[leader].name}")
+}
+
+// Contributions already count towards the live pot. Close the street once,
+// before another card can be drawn or a departing seat can change eligibility.
+priv fn close_street(mut t: PokerTable) {
+    let live = for s in t.seats { if s.bet > 0 { break true } } else { false }
+    if live {
+        t.collection_rev = t.rev
+        for i in 0..t.seats.len() { t.seats[i].returned = 0 }
+        settle_uncalled(mut t)
+    }
+    for i in 0..t.seats.len() {
+        if live {
+            let bet = t.seats[i].bet
+            t.seats[i].collected = bet - std.num.min(bet, t.seats[i].returned)
+        }
+        t.seats[i].bet = 0
+        t.seats[i].acted = false
+    }
+    t.current_bet = 0
+    t.min_raise = t.big_blind
 }
 
 /// Clears departed human seats once the current hand has settled.
@@ -550,7 +594,7 @@ priv fn award_uncontested(mut t: PokerTable) {
     t.street = ST_SHOWDOWN
     t.turn = NO_SEAT
     t.pending_bandar = .None
-    settle_uncalled(mut t)
+    close_street(mut t)
     if winner != NO_SEAT {
         let w = winner.to_u64()
         let won_pot = t.pot
@@ -569,13 +613,9 @@ priv fn award_uncontested(mut t: PokerTable) {
 /// Prepares the blind candidate slices for the Bandar (Jev) from remaining unseen deck cards.
 /// Burns one card first, then slices 6 disjoint 3-card spreads (Flop) or 8 single cards (Turn/River).
 pub fn queue_bandar_draw(mut t: PokerTable) {
+    if t.pending_bandar is .Some(_) || t.street < ST_PREFLOP || t.street > ST_RIVER { return }
     t.turn = NO_SEAT
-    for i in 0..t.seats.len() {
-        t.seats[i].bet = 0
-        t.seats[i].acted = false
-    }
-    t.current_bet = 0
-    t.min_raise = t.big_blind
+    close_street(mut t)
 
     if t.street == ST_RIVER {
         table_settle_showdown(mut t)
@@ -623,15 +663,7 @@ pub fn table_settle_showdown(mut t: PokerTable) {
     for i in 0..t.seats.len() {
         if t.seats[i].occupied && !t.seats[i].busted && !t.seats[i].folded {
             t.seats[i].revealed = true
-            let pool: [u8; 7] = [t.seats[i].hole[0], t.seats[i].hole[1], 0, 0, 0, 0, 0]
-            let pn: u64 = 2
-            for c in t.community {
-                if pn < 7 {
-                    pool[pn] = c
-                    pn += 1
-                }
-            }
-            let ev = eval_best(pool[0..pn])
+            let ev = board_hand(t, t.seats[i].hole[0], t.seats[i].hole[1])
             evals[i] = ev
             t.seats[i].hand_name = hand_category_name(ev)
             if top_seat == NO_SEAT || ev.score > top_overall {
@@ -858,10 +890,12 @@ pub fn table_leave(mut t: PokerTable, seat_idx: u8) -> Result<(), str> {
     }
 
     record_hand_event(mut t, seat_idx, HE_LEAVE, 0, 0)
-    if t.seats[idx].all_in {
-        // Preserve an already all-in hand through showdown; token is gone now.
+    // Once betting is locked, a covering player also keeps their matched
+    // hand, even after uncalled excess has gone back into their stack.
+    let locked = t.pending_bandar is .Some(_) && can_act_count(t) < 2 && !t.seats[idx].folded
+    if t.seats[idx].all_in || locked {
         t.seats[idx].token = ""
-        push_log(mut t, "${name} left (all-in hand runs to showdown)")
+        push_log(mut t, "${name} left (hand runs to showdown)")
         transfer_host_after_leave(mut t, seat_idx)
         return .Ok(())
     }
@@ -1087,6 +1121,8 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
     if t.turn == NO_SEAT { out.push_str("-1") } else { out.push_u64(t.turn.to_u64()) }
     out.push_str(",\"pot\":")
     out.push_u64(t.pot)
+    out.push_str(",\"collectionRev\":")
+    out.push_u64(t.collection_rev)
     out.push_str(",\"currentBet\":")
     out.push_u64(t.current_bet)
     out.push_str(",\"minRaise\":")
@@ -1193,8 +1229,20 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
         std.json.push_str(mut out, s.last_action)
         out.push_str(",\"won\":")
         out.push_u64(s.won)
+        out.push_str(",\"collected\":")
+        out.push_u64(s.collected)
+        out.push_str(",\"returned\":")
+        out.push_u64(s.returned)
         out.push_str(",\"handName\":")
-        std.json.push_str(mut out, if show_hole { s.hand_name } else { "" })
+        // Live ranks are private, even when another seat has the same category.
+        if show_hole && s.idx == viewer_seat && !s.folded && s.hole[0] < 52 && s.hole[1] < 52 && t.street >= ST_PREFLOP && t.street <= ST_RIVER {
+            let rank = if t.community.len() >= 3 {
+                hand_category_name(board_hand(t, s.hole[0], s.hole[1]))
+            } else if card_rank(s.hole[0]) == card_rank(s.hole[1]) { "One Pair" } else { "High Card" }
+            std.json.push_str(mut out, rank)
+        } else {
+            std.json.push_str(mut out, if show_hole { s.hand_name } else { "" })
+        }
         out.push_byte('}')
     }
     out.push_str("],\"log\":[")

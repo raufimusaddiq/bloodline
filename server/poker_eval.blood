@@ -233,6 +233,14 @@ pub fn eval_best(cards: [u8]) -> HandEval {
     HandEval { score: pack_score(0, singles[0], singles[1], singles[2], singles[3], singles[4]), category: 0, best5 }
 }
 
+/// Evaluate a made hand from the flop onward, using only this pair and the board.
+priv fn board_hand(t: PokerTable, c0: u8, c1: u8) -> HandEval {
+    let pool: [u8; 7] = [c0, c1, 0, 0, 0, 0, 0]
+    let n = std.num.min(t.community.len(), 5)
+    for i in 0..n { pool[i + 2] = t.community[i] }
+    eval_best(pool[0..(n + 2)])
+}
+
 pub fn hand_category_name(ev: HandEval) -> str {
     let r0 = (ev.score >> 16) & 0x0F
     match ev.category {

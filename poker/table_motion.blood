@@ -1,0 +1,62 @@
+/// Each card turns inside its own slot. Folded opponents have no readable face,
+/// including during the final frame of a fold or an interrupted reveal.
+namespace poker
+
+priv fn hide_card(mut c: Canvas, f: Font, card: u8, x: i32, y: i32, w: i32, h: i32, time: f32, left: f32) {
+    let p = std.f32.clamp(1.0 - left / CLOSE_MS, 0.0, 1.0)
+    if p < 0.68 {
+        turn_card(mut c, f, card, x, y, w, h, false, time, 1.0 - p / 0.68)
+        return
+    }
+    let t = (p - 0.68) / 0.32
+    let keep = 1.0 - t * t
+    let cw = (w.to_f32() * keep).to_i32()
+    let ch = (h.to_f32() * keep).to_i32()
+    if cw >= 10 && ch >= 14 {
+        draw_card_back(mut c, x + (w - cw) / 2, y + h - ch, cw, ch, false)
+    }
+}
+
+priv fn animated_pair(mut c: Canvas, f: Font, st: TableState, idx: u64, g: SeatGeom, time: f32) {
+    let s = st.seats[idx]
+    let left = st.motion.open[idx]
+    for j in 0..2u64 {
+        let x = g.cards_x + j.to_i32() * g.overlap
+        let id = if j == 0 { s.hole0 } else { s.hole1 }
+        if st.motion.close[idx] > 0.0 {
+            let safe = if idx == st.viewer_seat.to_u64() && s.revealed { id } else { CARD_NONE }
+            hide_card(mut c, f, safe, x, g.cards_y, g.cw, g.ch, time, st.motion.close[idx])
+        } else if face_up(s) {
+            let delay = if j == 0 { PAIR_GAP } else { 0.0 }
+            let p = std.f32.clamp(1.0 - (left - delay) / TURN_MS, 0.0, 1.0)
+            turn_card(mut c, f, id, x, g.cards_y, g.cw, g.ch, st.winners[idx] != 0 && is_best5(st, id), time, p)
+        }
+    }
+}
+
+priv fn animated_board_card(mut c: Canvas, f: Font, st: TableState, bg: BoardGeom, i: u64, time: f32) {
+    let x = bg.bx + i.to_i32() * (bg.cw + bg.gap)
+    let left = st.motion.board[i]
+    if i >= st.community_len {
+        if left > 0.0 { hide_card(mut c, f, st.motion.outgoing[i], x, bg.by, bg.cw, bg.ch, time, left) }
+        return
+    }
+    let card = st.community[i]
+    if left <= 0.0 {
+        draw_card_face_static(mut c, f, card, x, bg.by, bg.cw, bg.ch, is_best5(st, card))
+    } else if left <= TURN_MS {
+        turn_card(mut c, f, card, x, bg.by, bg.cw, bg.ch, false, time, 1.0 - left / TURN_MS)
+    }
+}
+
+// A flight only needs the few pixels under its current position. A swept rectangle
+// from a player's stack to the pot could be nearly as large as the whole board.
+priv const FLIGHT_PIXELS: u64 = 56 * 56
+
+priv fn lift_chips(mut s: State) {
+    while s.flight_count > 0 {
+        s.flight_count -= 1
+        let p = s.flights[s.flight_count]
+        s.screen.restore_rect(p.x, p.y, p.w, p.h, s.flight_buf.view_of(), p.off)
+    }
+}

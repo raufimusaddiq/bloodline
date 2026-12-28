@@ -1,0 +1,72 @@
+namespace poker
+
+priv fn pile_size(chips: u64, starting: u64) -> i32 {
+    if chips == 0 { return 0 }
+    let size = std.f32.min(chips.to_f32() / std.f32.max(starting.to_f32() * 0.15, 40.0), 1.0)
+    2 + (size * 2.0).to_i32()
+}
+
+// Save just the current footprint. Six stacks and at most one unmatched return
+// can be in flight together. lift_chips restores them in reverse paint order.
+priv fn slide(mut s: State, sx: f32, sy: f32, tx: f32, ty: f32, progress: f32, count: i32) {
+    if count <= 0 || s.flight_count >= s.flights.len() { return }
+    let p = std.f32.clamp(progress, 0.0, 1.0)
+    let t = p * p * (3.0 - 2.0 * p)
+    let arc = 4.0 * t * (1.0 - t)
+    let x = sx + (tx - sx) * t
+    let y = sy + (ty - sy) * t - 9.0 * s.scale * arc
+    let r = (5.6 + 1.2 * arc) * s.scale
+    let x0 = x.to_i32() - 28
+    let y0 = y.to_i32() - 28
+    let off = s.flight_count * FLIGHT_PIXELS
+    let n = s.screen.save_rect(x0, y0, 56, 56, mut s.flight_buf.items.slice_mut(0, FLIGHT_PIXELS * 7), off)
+    if n == 0 { return }
+    s.flights[s.flight_count] = AnimPatch { x: x0, y: y0, w: 56, h: 56, off }
+    s.flight_count += 1
+    draw_chip_stack(mut s.screen, x, y, r, count)
+}
+
+priv fn moving_chips(mut s: State) {
+    let sweep = s.table.motion.sweep
+    let pay = s.table.motion.payout
+    let paying = pay > 0.0 && pay <= PAY_MS
+    if sweep <= 0.0 && !paying {
+        let any = for left in s.table.motion.wager { if left > 0.0 { break true } } else { false }
+        if !any { return }
+    }
+    let w = s.screen.w
+    let h = s.screen.h
+    let bg = board_geom(w, h, s.scale)
+    let px = bg.px0.to_f32() + (if bg.portrait { 18.0 } else { 24.0 }) * s.scale
+    let py = (bg.py0 + bg.pot_h / 2).to_f32()
+    let occ: u64 = 0
+    for i in 0..MAX_SEATS { if s.table.seats[i].occupied { occ += 1 } }
+    let order: u64 = 0
+    for step in 0..MAX_SEATS {
+        let idx = (s.table.viewer_seat.to_u64() + step) % MAX_SEATS
+        let seat = s.table.seats[idx]
+        if !seat.occupied { continue }
+        let rel: u64 = 0
+        if step > 0 {
+            rel = opp_rel_slot(occ, order)
+            order += 1
+        }
+        let left = s.table.motion.wager[idx]
+        let g = seat_geom(seat, rel, w, h, s.scale)
+        let sx = (g.bx + g.box_w / 2).to_f32()
+        let sy = (g.by + g.box_h * 4 / 5).to_f32()
+        let (x, y, _) = seat_chips_pos(s.table, idx, rel, g, w, s.scale)
+        let starting = s.table.starting_stack
+        if left > 0.0 {
+            let posted = if sweep > 0.0 { seat.collected + seat.returned } else { seat.bet }
+            if left <= WAGER_MS { slide(mut s, sx, sy, x, y, 1.0 - left / WAGER_MS, pile_size(posted, starting)) }
+        } else if sweep > 0.0 {
+            slide(mut s, x, y, px, py, 1.0 - sweep / SWEEP_MS, pile_size(seat.collected, starting))
+            if seat.returned > 0 && sweep > SWEEP_MS {
+                slide(mut s, x, y, sx, sy, 1.0 - (sweep - SWEEP_MS) / RETURN_MS, pile_size(seat.returned, starting))
+            }
+        } else if paying {
+            slide(mut s, px, py, sx, sy, 1.0 - pay / PAY_MS, pile_size(seat.won, starting))
+        }
+    }
+}

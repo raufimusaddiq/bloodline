@@ -318,7 +318,7 @@ Exports in `poker/surface.blood`:
 poker_create() -> u64
 poker_resize(handle: u64, css_w: f32, css_h: f32, dpr: f32)
 poker_font(handle: u64, bytes: [u8]) -> u32
-poker_flags(handle: u64, bits: u32)          // 1 sound on, 2 reduced motion
+poker_flags(handle: u64, bits: u32)          // 1 sound on, 2 reduced motion, 4 restoring a seat (skip transition and sound)
 poker_set_state(handle: u64, json: [u8]) -> u32
 poker_tick(handle: u64, ms: f32)
 poker_width(handle: u64) -> u32
@@ -399,6 +399,12 @@ Use `X-Seat-Token` from the create/join response for a seat’s private view. Th
 only the room code. A player can return to a live room in the same browser tab. The server is
 authoritative for every move and settlement. A bet or raise amount is the total wager for that
 street. An uncalled excess goes back to its owner and does not count as a win.
+
+Human `/action` and `/next` commands require `expectedRev` from the displayed snapshot.
+A stale or missing revision returns 409 without changing the table. Refresh before acting again.
+`pot` includes all live `bet` amounts. At street close, `collectionRev` identifies the latest
+nonempty sweep; seat `collected` and `returned` split that wager into matched and uncalled chips.
+`won` excludes refunds. The viewer's `handName` reflects their current made hand.
 
 Each `POST /api/poker/rooms/step` carries `{roomCode, expectedRev}`. The browser normally steps
 from the solo player or online host. The server reserves one decision per table revision and

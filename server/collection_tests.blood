@@ -1,0 +1,97 @@
+namespace server
+
+test "the big blind gets its option and closing a street never credits the pot twice" {
+    let t = bet_make(3)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert t.turn == 2 && t.pot == 60 && t.collection_rev == 0
+    for i in 0..3u64 { assert t.seats[i].bet == 20 }
+    assert table_apply_action(mut t, 2, "check", 0) is .Ok(_)
+    assert t.pending_bandar is .Some(_) && t.pot == 60 && t.collection_rev == t.rev
+    for i in 0..3u64 { assert t.seats[i].bet == 0 && t.seats[i].collected == 20 }
+    let n = t.deck.len()
+    queue_bandar_draw(mut t)
+    assert t.deck.len() == n
+}
+
+test "a covering shove gets excess back before the flop exactly once" {
+    provide { std.sys.Random.Fixed } {
+        let t = bet_make(2)
+        t.seats[1].stack = 100
+        assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+        assert table_apply_action(mut t, 0, "allin", 0) is .Ok(_)
+        assert t.pot == 1020 && t.seats[0].stack == 0
+        assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+        let sweep = t.rev
+        for i in 0..3 {
+            assert t.pot == 200 && t.seats[0].stack == 900 && !t.seats[0].all_in
+            assert t.seats[0].returned == 900 && t.seats[0].collected == 100 && t.collection_rev == sweep
+            assert t.pending_bandar is .Some(_)
+            assert apply_bandar_jev_choice(mut t, JevDecision { choice: if i == 0 { "spread_0" } else { "card_0" }, model: "test", confidence: 1.0 }) is .Ok(_)
+        }
+        assert t.street == ST_SHOWDOWN && t.pot == 0
+        assert t.seats[0].stack >= 900 && t.seats[0].won + t.seats[1].won == 200
+    }
+}
+
+test "a covering player leaving a locked runout keeps the refund and matched eligibility" {
+    let t = bet_make(3)
+    t.seats[0].stack = 100
+    t.seats[2].stack = 200
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert table_apply_action(mut t, 0, "allin", 0) is .Ok(_)
+    assert table_apply_action(mut t, 1, "raise", 500) is .Ok(_)
+    assert table_apply_action(mut t, 2, "call", 0) is .Ok(_)
+    assert t.pending_bandar is .Some(_) && t.pot == 500
+    assert t.seats[1].stack == 800 && t.seats[1].returned == 300
+    assert table_leave(mut t, 1) is .Ok(_)
+    assert !t.seats[1].folded && t.seats[1].token.len() == 0
+    t.seats[0].hole = [c("As"), c("Ah")]
+    t.seats[1].hole = [c("Ks"), c("Kd")]
+    t.seats[2].hole = [c("Ts"), c("Td")]
+    t.community = [c("2c"), c("5d"), c("9h"), c("Jc"), c("3s")]
+    table_settle_showdown(mut t)
+    assert t.seats[0].won == 300 && t.seats[1].won == 200 && !t.seats[1].occupied
+    assert t.seats[1].stack == 1000 && t.pot == 0
+}
+
+test "three to two never repeats a big blind and a fold win clears live bets" {
+    let t = bet_make(3)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.dealer == 0 && t.seats[2].bet == 20
+    assert table_leave(mut t, 0) is .Ok(_)
+    assert table_apply_action(mut t, 1, "fold", 0) is .Ok(_)
+    assert t.street == ST_SHOWDOWN && t.current_bet == 0
+    assert t.seats[2].bet == 0 && t.seats[2].won == 20 && t.seats[2].returned == 10
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.dealer == 2 && t.seats[1].bet == 20 && t.seats[2].returned == 0
+    assert table_apply_action(mut t, 2, "fold", 0) is .Ok(_)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.dealer == 1 && t.seats[2].bet == 20
+}
+
+test "heads-up transition handles each possible busted seat" {
+    for busted in 0..3u64 {
+        let t = bet_make(3)
+        assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+        assert t.last_bb == 2
+        t.street = ST_SHOWDOWN
+        t.seats[busted].stack = 0
+        assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+        assert t.last_bb != 2 && t.last_bb.to_u64() != busted
+        assert t.turn == t.dealer && t.seats[t.dealer.to_u64()].bet == 10
+    }
+}
+
+test "invalid decks never replace a table" {
+    let t = bet_make(2)
+    let rev = t.rev
+    let long_deck = poker_fresh_deck()
+    long_deck.push(0)
+    assert table_start_hand_with_deck(mut t, move long_deck) is .Err(_)
+    let duplicate = poker_fresh_deck()
+    duplicate[0] = duplicate[1]
+    assert table_start_hand_with_deck(mut t, move duplicate) is .Err(_)
+    assert t.rev == rev && t.hand_no == 0 && t.pot == 0
+}

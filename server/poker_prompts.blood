@@ -195,15 +195,7 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
     push_card_quoted(mut state, c1)
     state.push_str("],\"your_hand_hint\":")
     if t.community.len() >= 3 {
-        let pool: [u8; 7] = [c0, c1, 0, 0, 0, 0, 0]
-        let pn: u64 = 2
-        for cc in t.community {
-            if pn < 7 {
-                pool[pn] = cc
-                pn += 1
-            }
-        }
-        std.json.push_str(mut state, hand_category_name(eval_best(pool[0..pn])))
+        std.json.push_str(mut state, hand_category_name(board_hand(t, c0, c1)))
     } else {
         std.json.push_str(mut state, preflop_hint(c0, c1))
     }

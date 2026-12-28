@@ -8,9 +8,12 @@ pub struct State {
     pub sounds: Sounds
     pub table: TableState
     pub anim_buf: Vec<u32>
-    pub anim_patches: [AnimPatch; 24] = [AnimPatch {}; 24]
+    pub anim_patches: [AnimPatch; 28] = [AnimPatch {}; 28]
     pub anim_patch_n: u64 = 0
     pub anim_cached: bool = false
+    pub flights: [AnimPatch; 7] = [AnimPatch {}; 7]
+    pub flight_count: u64 = 0
+    pub flight_buf: Vec<u32>
     pub css_w: f32 = 390.0
     pub css_h: f32 = 640.0
     pub dpr: f32 = 1.0
@@ -28,7 +31,9 @@ pub fn State.new() -> State {
         sounds: Sounds.new(),
         table: TableState.new(),
         anim_buf: Vec.filled(ANIM_BUF_CAP, 0),
+        flight_buf: Vec.filled(FLIGHT_PIXELS * 7, 0),
     }
+    s.screen.tile = Vec.filled(TURN_PIXELS, 0)
     paint_arena(mut s.bg, s.screen.w, s.screen.h, 1.0)
     s
 }
@@ -62,7 +67,12 @@ pub fn set_font(mut s: State, bytes: [u8]) -> bool {
 }
 
 pub fn set_flags(mut s: State, bits: u32) {
+    let changed = ((s.flags ^ bits) & F_REDUCED) != 0
     s.flags = bits
+    if changed {
+        s.table.motion = Motion {}
+        render_table_full(mut s)
+    }
     if (bits & F_SOUND) == 0 { s.sounds.pending = SFX_NONE }
 }
 
@@ -116,15 +126,16 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
     let root = doc.root()
     if !root.is_object() { return false }
 
-    let prev_hand = s.table.hand_no
-    let prev_comm = s.table.community_len
-    let prev_street = s.table.street
-    let prev_pot = s.table.pot
-    let prev_bandar = s.table.awaiting_bandar
-
+    let prev = std.mem.replace(mut s.table, TableState.new())
+    let viewer = node_u64(root, "viewerSeat", 0)
+    if viewer >= MAX_SEATS || node_bool(root, "pending") {
+        s.sounds.pending = SFX_NONE
+        render_table_full(mut s)
+        return true
+    }
     s.table.loaded = true
     s.table.code = node_str(root, "code")
-    s.table.viewer_seat = std.num.min(node_u64(root, "viewerSeat", 0), 5).to_u8()
+    s.table.viewer_seat = viewer.to_u8()
     s.table.max_seats = std.num.clamp(node_u64(root, "maxSeats", 6), 2, 6).to_u8()
     s.table.starting_stack = std.num.max(node_u64(root, "startingStack", 1000), 1)
     s.table.hand_no = node_u64(root, "handNo", 0)
@@ -137,6 +148,11 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
         .None => -1,
     }
     s.table.pot = node_u64(root, "pot", 0)
+    s.table.collection_rev = node_u64(root, "collectionRev", 0)
+    s.table.current_bet = node_u64(root, "currentBet", 0)
+    if root.get("jevStats") is .Some(stats) {
+        s.table.retry_required = node_bool(stats, "retryRequired")
+    }
     let aw_text = node_str(root, "awaitingJev")
     s.table.awaiting_bandar = eq_bytes(aw_text.slice(), b"bandar")
     s.table.awaiting_cpu = eq_bytes(aw_text.slice(), b"cpu")
@@ -188,7 +204,6 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
         s.table.last_jev_conf = 0
     }
 
-    let any_all_in = false
     if root.get("seats") is .Some(seats_node) && seats_node.is_array() {
         for i in 0..MAX_SEATS {
             let sv = SeatView {}
@@ -202,11 +217,16 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
                 sv.all_in = node_bool(sn, "allIn")
                 sv.busted = node_bool(sn, "busted")
                 sv.has_cards = node_bool(sn, "hasCards")
-                sv.revealed = node_bool(sn, "revealed")
+                sv.revealed = sv.occupied && node_bool(sn, "revealed") && (i == viewer || s.table.street == ST_SHOWDOWN)
                 sv.last_action = node_str(sn, "lastAction")
+                sv.collected = node_u64(sn, "collected", 0)
+                sv.returned = node_u64(sn, "returned", 0)
                 sv.won = node_u64(sn, "won", 0)
                 sv.hand_name = node_str(sn, "handName")
-                if sv.all_in { any_all_in = true }
+                if !sv.revealed {
+                    s.table.seats[i] = sv
+                    continue
+                }
                 if sn.get("hole") is .Some(hn) && hn.is_array() {
                     if hn.at(0) is .Some(c0n) {
                         if c0n.as_str_bytes() is .Some(b0) { sv.hole0 = card_from_ascii(b0) }
@@ -220,25 +240,43 @@ pub fn set_state_json(mut s: State, json_bytes: [u8]) -> bool {
         }
     }
 
-    // Trigger contextual Blood-ed poker SFX on state transitions.
-    if s.table.street == ST_SHOWDOWN && prev_street != ST_SHOWDOWN {
+    let same = prev.loaded && prev.viewer_seat == s.table.viewer_seat && eq_bytes(prev.code.slice(), s.table.code.slice())
+    s.table.motion = transition(mut prev, s.table, s.flags, same)
+    // Reconnects and unchanged polls must not repeat an earlier cue.
+    let repeat = same && prev.hand_no == s.table.hand_no && prev.rev == s.table.rev
+    if !same || (s.flags & F_RESTORE) != 0 { s.sounds.pending = SFX_NONE }
+    if !repeat && (s.flags & F_RESTORE) == 0 && s.table.street != ST_LOBBY {
+        table_sound(mut s, prev)
+    }
+    render_table_full(mut s)
+    true
+}
+
+priv fn table_sound(mut s: State, prev: TableState) {
+    let fold = for i in 0..MAX_SEATS {
+        if s.table.seats[i].folded && !prev.seats[i].folded { break true }
+    } else { false }
+    let any_all_in = for i in 0..MAX_SEATS {
+        if s.table.seats[i].all_in && !prev.seats[i].all_in { break true }
+    } else { false }
+    if s.table.street == ST_SHOWDOWN && prev.street != ST_SHOWDOWN {
         play_sfx(mut s, SFX_WIN)
-    } else if s.table.hand_no > prev_hand {
+    } else if s.table.hand_no > prev.hand_no {
         play_sfx(mut s, SFX_DEAL)
-    } else if s.table.awaiting_bandar && !prev_bandar {
+    } else if s.table.awaiting_bandar && !prev.awaiting_bandar {
         play_sfx(mut s, SFX_BANDAR)
-    } else if s.table.community_len > prev_comm {
+    } else if s.table.community_len > prev.community_len {
         play_sfx(mut s, SFX_DEAL)
-    } else if any_all_in && s.table.pot > prev_pot {
+    } else if fold {
+        play_sfx(mut s, SFX_FOLD)
+    } else if any_all_in && s.table.pot > prev.pot {
         play_sfx(mut s, SFX_ALLIN)
-    } else if s.table.pot > prev_pot {
+    } else if s.table.pot > prev.pot {
         play_sfx(mut s, SFX_CHIP)
     } else if s.table.rev > 0 && s.table.street >= ST_PREFLOP && s.table.street <= ST_RIVER {
         play_sfx(mut s, SFX_CHECK)
     }
 
-    render_table_full(mut s)
-    true
 }
 
 pub fn tick(mut s: State, ms: f32) {
@@ -248,6 +286,7 @@ pub fn tick(mut s: State, ms: f32) {
         s.time += dt
         if s.time > 3_600_000.0 { s.time -= 3_600_000.0 }
     }
+    if !calm && advance_motion(mut s.table, dt) { s.dirty = true }
     let animating = !calm && (s.table.awaiting_bandar || s.table.street == ST_SHOWDOWN || (s.table.street >= ST_PREFLOP && s.table.street <= ST_RIVER))
     if s.dirty {
         render_table_full(mut s)

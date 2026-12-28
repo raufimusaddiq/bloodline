@@ -3,6 +3,7 @@ namespace poker
 
 pub struct Canvas {
     pub px: Vec<u32>
+    pub tile: Vec<u32> = []
     pub w: i32 = 1
     pub h: i32 = 1
 }

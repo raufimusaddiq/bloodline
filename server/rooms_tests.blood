@@ -62,7 +62,7 @@ test "non-host rebuy bumps table revision and is visible to polling" {
         assert poll_before.status == 200
         assert test_resp_str(poll_before).contains("\"unchanged\":true")
 
-        let rebuy = http.call(http.Method.Post, "/api/poker/rooms/next", "X-Seat-Token: ${tok_b}", "{\"roomCode\":\"${code}\",\"rebuy\":true}")
+        let rebuy = http.call(http.Method.Post, "/api/poker/rooms/next", "X-Seat-Token: ${tok_b}", "{\"roomCode\":\"${code}\",\"expectedRev\":${rev_before},\"rebuy\":true}")
         assert rebuy.status == 200
         let rbody = test_resp_str(rebuy)
         assert rt_state_rev(rbody) == rev_before + 1
@@ -139,4 +139,32 @@ test "table_add_human truncates non-ASCII names without splitting UTF-8" {
     let name = t.seats[0].name
     assert name.len() <= 20
     assert name == "日本語日本語"
+}
+
+test "a stale call cannot spend chips again when a raise returns the turn" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let c = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"requireApproval\":false,\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":2}")
+        assert c.status == 201
+        let cbody = test_resp_str(c)
+        let code = rt_field(cbody, "roomCode")
+        let tok_a = rt_field(cbody, "seatToken")
+        let j = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Bob\"}")
+        assert j.status == 200
+        let jbody = test_resp_str(j)
+        let tok_b = rt_field(jbody, "seatToken")
+        ready_guest(code, tok_b, jbody)
+        let start = http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+        let rev = rt_state_rev(test_resp_str(start))
+        let path = "/api/poker/rooms/action"
+        let call = "{\"roomCode\":\"${code}\",\"action\":\"call\",\"expectedRev\":${rev}}"
+        assert http.call(http.Method.Post, path, "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\",\"action\":\"call\"}").status == 409
+        assert http.call(http.Method.Post, path, "X-Seat-Token: ${tok_a}", call).status == 200
+        let raise = "{\"roomCode\":\"${code}\",\"action\":\"raise\",\"amount\":100,\"expectedRev\":${rev + 1}}"
+        assert http.call(http.Method.Post, path, "X-Seat-Token: ${tok_b}", raise).status == 200
+        assert http.call(http.Method.Post, path, "X-Seat-Token: ${tok_a}", call).status == 409
+        let poll = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tok_a}")
+        assert rt_seat_stack(test_resp_str(poll), 0) == 980 && rt_state_rev(test_resp_str(poll)) == rev + 2
+    }
 }

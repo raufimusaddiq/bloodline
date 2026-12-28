@@ -134,6 +134,7 @@ priv fn assert_anim_matches_uncached(css_w: f32, css_h: f32, dpr: f32, json: str
     resize(mut s_full, css_w, css_h, dpr)
     assert set_state_json(mut s_full, json)
     s_full.time = s_inc.time
+    s_full.table.motion = std.mem.replace(mut s_inc.table.motion, Motion {})
     render_uncached(mut s_full)
 
     assert s_inc.screen.w == s_full.screen.w

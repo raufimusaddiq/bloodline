@@ -1,0 +1,45 @@
+namespace poker
+
+// The widest board card is 86 CSS pixels at up to 2x. Reuse one tile for every
+// turn so the engraved glyphs compress with the card instead of changing layout.
+priv const TURN_PIXELS: u64 = 172 * 241
+
+priv fn turn_card(mut c: Canvas, f: Font, card: u8, x: i32, y: i32, w: i32, h: i32, glow: bool, time: f32, progress: f32) {
+    let side = std.f32.cos(progress * 3.14159265)
+    let span = std.f32.abs(side)
+    let width = std.num.max(1, (w.to_f32() * span + 0.5).to_i32())
+    let left = x + (w - width) / 2
+    let facing = card < 52 && progress >= 0.5
+    if width >= w || w > 172 || h > 241 || w < 8 || h < 8 || c.tile.len() < (w * h).to_u64() {
+        if facing { draw_card_face(mut c, f, card, x, y, w, h, glow, time) }
+        else { draw_card_back(mut c, x, y, w, h, false) }
+        return
+    }
+    let lift = (std.f32.min(3.0, w.to_f32() * 0.04) * (1.0 - span)).to_i32()
+    if width < 3 {
+        c.rect(left, y - lift, width, h, C_BONE_SH)
+        return
+    }
+    let paper = Canvas { w, h, px: std.mem.take(mut c.tile) }
+    defer { c.tile = std.mem.take(mut paper.px) }
+    paper.rect(0, 0, w, h, 0)
+    if facing { draw_card_face_static(mut paper, f, card, 0, 0, w, h, false) }
+    else { draw_card_back(mut paper, 0, 0, w, h, false) }
+    c.round_rect(left + 2, y + 3, width, h, std.num.max(width / 10, 1), C_DEEP, 175)
+    let shade = ((1.0 - span) * 85.0).to_u32()
+    let xa = std.num.max(0, -left)
+    let xb = std.num.min(width, c.w - left)
+    let ya = std.num.max(0, lift - y)
+    let yb = std.num.min(h, c.h - y + lift)
+    let cols: [i32; 172] = [0; 172]
+    for i in xa..xb { cols[i.to_u64()] = ((2 * i + 1) * w) / (2 * width) }
+    for j in ya..yb {
+        let row = (y - lift + j) * c.w + left
+        for i in xa..xb {
+            let ink = paper.px[(j * w + cols[i.to_u64()]).to_u64()]
+            if ink != 0 { c.px[(row + i).to_u64()] = mix(ink, C_DEEP, shade) }
+        }
+    }
+    let edge = if facing { left } else { left + width - 1 }
+    c.rect(edge, y - lift + 2, 1, h - 4, C_BONE_SH)
+}

@@ -283,12 +283,16 @@ priv fn handle_player_action(req: http.Request, rooms: view std.sync.Shared<std.
     let token = auth_token(req, .Some(root))
     let action = json_str(root, "action", "")
     let amount = json_u64(root, "amount", 0)
+    let expected = json_u64(root, "expectedRev", 0)
     let now = now_ms()
 
     let res: Result<str, (u16, str, str)> = rooms.with_mutex({ mut store =>
         let (ri, seat) = match find_authed_seat(store, code, token) {
             .Ok(v) => v,
             .Err(e) => return .Err(e),
+        }
+        if expected == 0 || expected != store.rooms[ri].rev {
+            return .Err((409, "stale_state", "The table changed. Review the current hand and try again."))
         }
         store.rooms[ri].last_touched_ms = now
         if table_apply_action(mut store.rooms[ri], seat, action, amount) is .Err(e) {
@@ -413,12 +417,16 @@ priv fn handle_next_hand(req: http.Request, rooms: view std.sync.Shared<std.sync
     let code = json_room_code(root)
     let token = auth_token(req, .Some(root))
     let rebuy = json_bool(root, "rebuy", false)
+    let expected = json_u64(root, "expectedRev", 0)
     let now = now_ms()
 
     let res: Result<str, (u16, str, str)> = rooms.with_mutex({ mut store =>
         let (ri, seat) = match find_authed_seat(store, code, token) {
             .Ok(v) => v,
             .Err(e) => return .Err(e),
+        }
+        if expected == 0 || expected != store.rooms[ri].rev {
+            return .Err((409, "stale_state", "The table changed. Review the current hand and try again."))
         }
         store.rooms[ri].last_touched_ms = now
         if store.rooms[ri].street != ST_SHOWDOWN {

@@ -1,0 +1,137 @@
+namespace poker
+
+// Four seats keep the side cards and the dealer sign in the paint stack.
+priv fn compare_tick(mut s: State, ms: f32) {
+    assert s.anim_cached
+    tick(mut s, ms)
+    let n = (s.screen.w * s.screen.h).to_u64()
+    let pixels = s.screen.px.view_of()[0..n].to_vec()
+    render_uncached(mut s)
+    assert std.slice.eq(s.screen.px.view_of()[0..n], pixels.view_of())
+    render_table_full(mut s)
+}
+
+test "a dealer reveal, a new deal and a fold replay without trails" {
+    let s = State.new()
+    resize(mut s, 390.0, 592.0, 2.0)
+    let font = block_font()
+    assert set_font(mut s, font.view_of())
+    assert set_state_json(mut s, sample_showdown_json())
+    let deal = "{\"code\":\"BLD777\",\"rev\":15,\"handNo\":4,\"street\":\"preflop\",\"pot\":30,\"currentBet\":20,\"turn\":3,\"awaitingJev\":\"cpu\",\"seats\":[{\"occupied\":true,\"hasCards\":true,\"revealed\":true,\"hole\":[\"2c\",\"3c\"],\"stack\":1000},{\"occupied\":true,\"hasCards\":true,\"stack\":990,\"bet\":10},{\"occupied\":true,\"hasCards\":true,\"stack\":980,\"bet\":20},{\"occupied\":true,\"hasCards\":true,\"stack\":1000,\"isCpu\":true}]}"
+    assert set_state_json(mut s, deal)
+    assert s.table.motion.outgoing[0] < 52 && s.table.motion.open[0] > 0.0
+    assert s.table.motion.wager[1] > 0.0 && s.table.motion.wager[2] > 0.0
+    assert s.table.seats[1].hole0 == CARD_NONE
+    run_poker_ticks(mut s)
+    assert s.flight_count == 2
+    compare_tick(mut s, 35.0)
+    resize(mut s, 844.0, 214.0, 2.0)
+    compare_tick(mut s, 62.0)
+    for _ in 0..5 { tick(mut s, 100.0) }
+    assert s.table.motion.outgoing[0] == CARD_NONE && s.flight_count == 0
+    let fold = "{\"code\":\"BLD777\",\"rev\":16,\"handNo\":4,\"street\":\"preflop\",\"pot\":30,\"turn\":0,\"awaitingJev\":\"none\",\"seats\":[{\"occupied\":true,\"hasCards\":true,\"revealed\":true,\"hole\":[\"2c\",\"3c\"],\"stack\":1000},{\"occupied\":true,\"hasCards\":true,\"stack\":990,\"bet\":10},{\"occupied\":true,\"hasCards\":true,\"stack\":980,\"bet\":20},{\"occupied\":true,\"isCpu\":true,\"folded\":true,\"stack\":1000}]}"
+    assert set_state_json(mut s, fold)
+    assert s.table.motion.close[3] > 0.0 && s.table.seats[3].hole0 == CARD_NONE
+    compare_tick(mut s, 62.0)
+    compare_tick(mut s, 98.0)
+    compare_tick(mut s, 92.0)
+    assert s.table.motion.close[3] == 0.0 && s.flight_count == 0
+}
+
+test "repeated snapshots keep progress and do not replay sound" {
+    let s = State.new()
+    resize(mut s, 600.0, 423.0, 1.0)
+    let start = "{\"code\":\"R4\",\"rev\":2,\"handNo\":1,\"street\":\"preflop\",\"turn\":0,\"seats\":[{\"occupied\":true,\"hasCards\":true,\"revealed\":true,\"hole\":[\"5h\",\"Jd\"],\"stack\":1000}]}"
+    assert set_state_json(mut s, start)
+    let out: Vec<f32> = Vec.filled(SFX_MAX_FRAMES * 2, 0.0)
+    assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) > 0
+    tick(mut s, 86.0)
+    let left = s.table.motion.open[0]
+    assert left > 0.0 && set_state_json(mut s, start)
+    assert s.table.motion.open[0] == left
+    assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) == 0
+    let call = "{\"code\":\"R4\",\"rev\":3,\"handNo\":1,\"street\":\"preflop\",\"awaitingJev\":\"bandar\",\"turn\":-1,\"pot\":100,\"seats\":[{\"occupied\":true,\"hasCards\":true,\"revealed\":true,\"hole\":[\"5h\",\"Jd\"],\"stack\":950,\"bet\":0}]}"
+    assert set_state_json(mut s, call)
+    assert s.table.motion.wager[0] > 0.0
+    tick(mut s, 55.0)
+    let wait = s.table.motion.thinking
+    assert wait > 0.0
+    assert set_state_json(mut s, call)
+    assert s.table.motion.thinking == wait
+    assert s.table.motion.open[0] < left
+    set_flags(mut s, F_REDUCED)
+    assert s.flight_count == 0 && s.table.motion.open[0] == 0.0 && s.table.motion.wager[0] == 0.0
+    let now = s.time
+    tick(mut s, 100.0)
+    assert s.time == now
+    set_flags(mut s, F_SOUND | F_RESTORE)
+    assert set_state_json(mut s, start)
+    assert s.table.motion.open[0] == 0.0 && s.sounds.pending == SFX_NONE
+}
+
+test "flop turns in sequence while a retry and a refund leave the chips still" {
+    let s = State.new()
+    resize(mut s, 390.0, 592.0, 2.0)
+    assert set_state_json(mut s, "{\"code\":\"T\",\"rev\":8,\"handNo\":1,\"street\":\"preflop\",\"awaitingJev\":\"bandar\",\"seats\":[{\"occupied\":true,\"stack\":900}]}")
+    assert set_state_json(mut s, "{\"code\":\"T\",\"rev\":8,\"handNo\":1,\"street\":\"preflop\",\"awaitingJev\":\"bandar\",\"jevStats\":{\"retryRequired\":true},\"seats\":[{\"occupied\":true,\"stack\":900}]}")
+    assert !jev_waiting(s.table)
+    assert set_state_json(mut s, "{\"code\":\"T\",\"rev\":9,\"handNo\":1,\"street\":\"flop\",\"community\":[\"Ac\",\"5h\",\"7d\"],\"seats\":[{\"occupied\":true,\"stack\":950}]}")
+    assert s.table.motion.wager[0] == 0.0
+    assert s.table.motion.board[0] < s.table.motion.board[1]
+    assert s.table.motion.board[1] < s.table.motion.board[2]
+    assert s.table.motion.board[3] == 0.0
+    run_poker_ticks(mut s)
+    run_poker_ticks(mut s)
+    assert s.table.motion.board[0] == 0.0 && s.table.motion.board[2] > 0.0
+    compare_tick(mut s, 24.0)
+    compare_tick(mut s, 100.0)
+    assert s.table.motion.board[2] == 0.0
+}
+
+test "only a valid viewer or showdown can expose a hand" {
+    let s = State.new()
+    assert set_state_json(mut s, "{\"viewerSeat\":0,\"street\":\"preflop\",\"seats\":[{\"occupied\":true,\"revealed\":true,\"hole\":[\"As\",\"Ks\"]},{\"occupied\":true,\"revealed\":true,\"hole\":[\"Ah\",\"Kh\"]}]}")
+    assert face_up(s.table.seats[0])
+    assert !face_up(s.table.seats[1]) && s.table.seats[1].hole0 == CARD_NONE
+    assert s.table.motion.open[1] == 0.0
+    assert set_state_json(mut s, "{\"viewerSeat\":255,\"street\":\"showdown\",\"seats\":[{\"occupied\":true,\"revealed\":true,\"hole\":[\"As\",\"Ks\"]}]}")
+    assert !s.table.loaded && s.table.seats[0].hole0 == CARD_NONE
+    assert s.sounds.pending == SFX_NONE
+}
+
+test "place, sweep, refund and pay are separate, idempotent phases" {
+    let s = State.new()
+    resize(mut s, 390.0, 592.0, 2.0)
+    assert set_state_json(mut s, "{\"code\":\"B\",\"handNo\":1,\"rev\":1,\"street\":\"preflop\",\"pot\":30,\"currentBet\":20,\"seats\":[{\"occupied\":true,\"stack\":990,\"bet\":10},{\"occupied\":true,\"stack\":80,\"bet\":20}]}")
+    for _ in 0..4 { tick(mut s, 100.0) }
+    assert s.flight_count == 0 && s.table.motion.sweep == 0.0
+    assert set_state_json(mut s, "{\"code\":\"B\",\"handNo\":1,\"rev\":2,\"street\":\"preflop\",\"pot\":1020,\"currentBet\":1000,\"seats\":[{\"occupied\":true,\"stack\":0,\"bet\":1000},{\"occupied\":true,\"stack\":80,\"bet\":20}]}")
+    assert s.table.motion.wager[0] > 0.0 && s.table.motion.sweep == 0.0
+    compare_tick(mut s, 80.0)
+    let called = "{\"code\":\"B\",\"handNo\":1,\"rev\":3,\"street\":\"preflop\",\"pot\":200,\"collectionRev\":3,\"awaitingJev\":\"bandar\",\"seats\":[{\"occupied\":true,\"stack\":900,\"collected\":100,\"returned\":900},{\"occupied\":true,\"stack\":0,\"collected\":100}]}"
+    assert set_state_json(mut s, called)
+    assert s.table.motion.sweep == WAGER_MS + RETURN_MS + SWEEP_MS
+    run_poker_ticks(mut s)
+    compare_tick(mut s, 80.0)
+    assert s.flight_count == 3
+    let left = s.table.motion.sweep
+    assert set_state_json(mut s, called)
+    assert s.table.motion.sweep == left
+    run_poker_ticks(mut s)
+    assert s.flight_count == 2
+    compare_tick(mut s, 90.0)
+    compare_tick(mut s, 100.0)
+    compare_tick(mut s, 40.0)
+    assert s.table.motion.sweep == 0.0 && s.flight_count == 0
+    let paid = "{\"code\":\"B\",\"handNo\":1,\"rev\":6,\"street\":\"showdown\",\"pot\":0,\"collectionRev\":3,\"seats\":[{\"occupied\":true,\"stack\":1000,\"won\":100},{\"occupied\":true,\"stack\":100,\"won\":100}]}"
+    assert set_state_json(mut s, paid)
+    assert s.table.motion.sweep == 0.0 && s.table.motion.payout > 0.0
+    for _ in 0..4 { tick(mut s, 100.0) }
+    assert s.flight_count == 2
+    compare_tick(mut s, 88.0)
+    for _ in 0..2 { tick(mut s, 100.0) }
+    assert s.flight_count == 0
+    set_flags(mut s, F_RESTORE)
+    assert set_state_json(mut s, called)
+    assert s.flight_count == 0 && s.table.motion.sweep == 0.0
+}
