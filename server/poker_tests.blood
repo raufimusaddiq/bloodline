@@ -608,4 +608,3 @@ test "card lookup tables and zero-alloc JSON helpers match legacy formatting" {
     push_card_json(mut n3, CARD_NONE)
     assert n3.into_str_lossy() == "null"
 }
-

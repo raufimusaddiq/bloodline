@@ -8,17 +8,9 @@ pub struct State {
     pub sounds: Sounds
     pub table: TableState
     pub anim_buf: Vec<u32>
-    pub anim_patches: [AnimPatch; 12] = [AnimPatch {}; 12]
+    pub anim_patches: [AnimPatch; 24] = [AnimPatch {}; 24]
     pub anim_patch_n: u64 = 0
     pub anim_cached: bool = false
-    pub anim_streams: bool = false
-    pub anim_bandar: bool = false
-    pub anim_board: bool = false
-    pub anim_turn_seat: u64 = 6
-    pub anim_turn_rel: u64 = 0
-    pub anim_win_seats: [u64; 6] = [6; 6]
-    pub anim_win_rels: [u64; 6] = [0; 6]
-    pub anim_win_n: u64 = 0
     pub css_w: f32 = 390.0
     pub css_h: f32 = 640.0
     pub dpr: f32 = 1.0
@@ -71,6 +63,7 @@ pub fn set_font(mut s: State, bytes: [u8]) -> bool {
 
 pub fn set_flags(mut s: State, bits: u32) {
     s.flags = bits
+    if (bits & F_SOUND) == 0 { s.sounds.pending = SFX_NONE }
 }
 
 priv fn node_str(n: std.json.DocNode, key: str) -> FixedText {
@@ -262,7 +255,7 @@ pub fn tick(mut s: State, ms: f32) {
         if s.anim_cached {
             render_anim_tick(mut s)
         } else {
-            render_table_full(mut s)
+            render_uncached(mut s)
         }
     }
 }

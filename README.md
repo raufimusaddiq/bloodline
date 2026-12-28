@@ -1,11 +1,11 @@
 <p align="center">
-  <a href="https://games.musaddiqr.com"><img src=".github/bloodline.png" alt="A PSX and a GBA on two bleeding stone altars" width="100%"></a>
+  <a href="https://games.musaddiqr.com"><img src=".github/bloodline.png" alt="A crimson controller, playing cards and chip stacks on Bloodline’s stone altars" width="100%"></a>
 </p>
 
 <h1 align="center"><img src=".github/pad.svg" alt="" width="114"><br>Bloodline</h1>
 
 <p align="center">
-  <b>Old consoles and blood-soaked board games in your browser.</b><br>
+  <b>Five consoles and a poker table in your browser.</b><br>
   Emulators (PSX, GBA, NES, SNES, GBC) stay local on your device. Board games load on demand — starting with <b>Bloody Poker</b>. Game engines, rendering, audio and the server are written in <a href="https://blood-lang.org">Blood</a>.
 </p>
 
@@ -148,6 +148,8 @@ change that to your own.
 | **Buttons** | Z cross, X circle, A square, S triangle | X A, Z B | X A, Z B | Z B, X A, A Y, S X | X A, Z B |
 | **Shoulders** | W L1, E R1, Q L2, R R2 | A L, S R | — | Q L, W R | — |
 | **Start, Select** | Enter, Backspace | Enter, Backspace | Enter, Backspace | Enter, Backspace | Enter, Backspace |
+
+Sound starts with a click, tap or keypress. The menu’s Sound button remembers mute on this device.
 
 These are the keys to start with; you can change them. P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
 

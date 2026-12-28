@@ -96,10 +96,28 @@ priv fn sample_active_json() -> str {
 }
 
 priv fn sample_bandar_json() -> str {
-    "{\"code\":\"BLD777\",\"viewerSeat\":0,\"maxSeats\":6,\"startingStack\":1000,\"handNo\":2,\"rev\":12,\"street\":\"turn\",\"dealer\":1,\"turn\":-1,\"pot\":540,\"awaitingJev\":\"bandar\",\"awaitingActor\":\"Bandar (Dealer)\",\"community\":[\"As\",\"Kh\",\"Qd\",\"9c\"],\"best5\":[],\"winners\":[],\"winnerHand\":\"\",\"lastJev\":{\"summary\":\"Bandar dealt turn: 9c\",\"confidence\":79},\"seats\":[{\"idx\":0,\"occupied\":true,\"isCpu\":false,\"name\":\"Hero\",\"stack\":730,\"bet\":90,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"Js\",\"Ts\"],\"lastAction\":\"CALL 90\",\"won\":0,\"handName\":\"\"},{\"idx\":1,\"occupied\":true,\"isCpu\":true,\"name\":\"The Butcher\",\"stack\":670,\"bet\":90,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"BET 90\",\"won\":0,\"handName\":\"\"},{\"idx\":2,\"occupied\":true,\"isCpu\":true,\"name\":\"Crimson Widow\",\"stack\":880,\"bet\":0,\"folded\":true,\"allIn\":false,\"busted\":false,\"hasCards\":false,\"revealed\":false,\"hole\":null,\"lastAction\":\"FOLD\",\"won\":0,\"handName\":\"\"},{\"idx\":3,\"occupied\":true,\"isCpu\":true,\"name\":\"Iron Deacon\",\"stack\":940,\"bet\":0,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CHECK\",\"won\":0,\"handName\":\"\"}]}"
+    "{\"code\":\"BLD777\",\"viewerSeat\":0,\"maxSeats\":6,\"startingStack\":1000,\"handNo\":2,\"rev\":12,\"street\":\"turn\",\"dealer\":1,\"turn\":-1,\"pot\":540,\"awaitingJev\":\"bandar\",\"awaitingActor\":\"Bandar (Dealer)\",\"community\":[\"As\",\"Kh\",\"Qd\",\"9c\"],\"best5\":[],\"winners\":[],\"winnerHand\":\"\",\"lastJev\":{\"summary\":\"Bandar dealt turn: 9c\",\"confidence\":79},\"seats\":[{\"idx\":0,\"occupied\":true,\"isCpu\":false,\"name\":\"Hero\",\"stack\":730,\"bet\":90,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"Js\",\"Ts\"],\"lastAction\":\"CALL 90\",\"won\":0,\"handName\":\"\"},{\"idx\":1,\"occupied\":true,\"isCpu\":true,\"name\":\"The Butcher\",\"stack\":670,\"bet\":90,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"BET 90\",\"won\":0,\"handName\":\"\"},{\"idx\":2,\"occupied\":true,\"isCpu\":true,\"name\":\"Crimson Widow\",\"stack\":880,\"bet\":60,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CALL 60\",\"won\":0,\"handName\":\"\"},{\"idx\":3,\"occupied\":true,\"isCpu\":true,\"name\":\"Iron Deacon\",\"stack\":940,\"bet\":0,\"folded\":false,\"allIn\":false,\"busted\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CHECK\",\"won\":0,\"handName\":\"\"}]}"
 }
 
-priv fn assert_anim_matches_full(css_w: f32, css_h: f32, dpr: f32, json: str) {
+priv fn sample_opponent_showdown_json() -> str {
+    let json = "{\"viewerSeat\":0,\"handNo\":4,\"rev\":18,\"street\":\"showdown\",\"dealer\":1,\"turn\":-1,\"pot\":0,\"awaitingJev\":\"none\",\"awaitingActor\":\"\",\"community\":[\"As\",\"9s\",\"3s\",\"Kh\",\"2h\"],\"best5\":[\"As\",\"9s\",\"3s\",\"4s\",\"7s\"],\"winners\":[1],\"winnerHand\":\"Flush\",\"seats\":["
+    json.push("{\"idx\":0,\"occupied\":true,\"name\":\"Hero\",\"stack\":420,\"bet\":0,\"folded\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"2c\",\"8d\"],\"lastAction\":\"LOSE -600\"},")
+    json.push("{\"idx\":1,\"occupied\":true,\"name\":\"The Butcher\",\"stack\":1180,\"bet\":0,\"folded\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"4s\",\"7s\"],\"lastAction\":\"WIN +600\"},")
+    json.push("{\"idx\":2,\"occupied\":true,\"name\":\"Crimson Widow\",\"stack\":880,\"bet\":0,\"folded\":true,\"hasCards\":false,\"revealed\":false,\"hole\":null,\"lastAction\":\"FOLD\"},")
+    json.push("{\"idx\":3,\"occupied\":true,\"name\":\"Iron Deacon\",\"stack\":940,\"bet\":0,\"folded\":false,\"hasCards\":true,\"revealed\":false,\"hole\":null,\"lastAction\":\"CALL 100\"}]}")
+    json
+}
+
+priv fn sample_blank_showdown_json() -> str {
+    let json = "{\"viewerSeat\":0,\"handNo\":5,\"rev\":21,\"street\":\"showdown\",\"dealer\":1,\"turn\":-1,\"pot\":0,\"awaitingJev\":\"none\",\"awaitingActor\":\"\",\"community\":[\"Qs\",\"Js\",\"Ts\",\"3h\",\"4h\"],\"best5\":[\"As\",\"Ks\",\"Qs\",\"Js\",\"Ts\"],\"winners\":[0],\"winnerHand\":\"Royal Flush\",\"seats\":["
+    json.push("{\"idx\":0,\"occupied\":true,\"name\":\"Hero\",\"stack\":1640,\"bet\":0,\"folded\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"As\",\"Ks\"]},")
+    json.push("{\"idx\":1,\"occupied\":true,\"name\":\"The Butcher\",\"stack\":680,\"bet\":0,\"folded\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"2h\",\"6h\"]},")
+    json.push("{\"idx\":2,\"occupied\":true,\"name\":\"Crimson Widow\",\"stack\":880,\"bet\":0,\"folded\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"5c\",\"5d\"]},")
+    json.push("{\"idx\":3,\"occupied\":true,\"name\":\"Iron Deacon\",\"stack\":800,\"bet\":0,\"folded\":false,\"hasCards\":true,\"revealed\":true,\"hole\":[\"Kc\",\"Jc\"]}]}")
+    json
+}
+
+priv fn assert_anim_matches_uncached(css_w: f32, css_h: f32, dpr: f32, json: str) {
     let font = block_font()
     let s_inc = State.new()
     assert set_font(mut s_inc, font.view_of())
@@ -109,13 +127,14 @@ priv fn assert_anim_matches_full(css_w: f32, css_h: f32, dpr: f32, json: str) {
     tick(mut s_inc, 16.0)
     tick(mut s_inc, 37.0)
     tick(mut s_inc, 111.0)
+    assert s_inc.anim_cached
 
     let s_full = State.new()
     assert set_font(mut s_full, font.view_of())
     resize(mut s_full, css_w, css_h, dpr)
     assert set_state_json(mut s_full, json)
     s_full.time = s_inc.time
-    render_table_full(mut s_full)
+    render_uncached(mut s_full)
 
     assert s_inc.screen.w == s_full.screen.w
     assert s_inc.screen.h == s_full.screen.h
@@ -125,11 +144,26 @@ priv fn assert_anim_matches_full(css_w: f32, css_h: f32, dpr: f32, json: str) {
     }
 }
 
-test "incremental anim tick matches full redraw pixel-for-pixel" {
-    assert_anim_matches_full(1440.0, 900.0, 1.0, sample_active_json())
-    assert_anim_matches_full(1440.0, 900.0, 1.0, sample_bandar_json())
-    assert_anim_matches_full(1440.0, 900.0, 1.0, sample_showdown_json())
-    assert_anim_matches_full(390.0, 844.0, 2.0, sample_active_json())
+test "cached table animation matches a fresh render in paint order" {
+    assert_anim_matches_uncached(1440.0, 900.0, 1.0, sample_active_json())
+    assert_anim_matches_uncached(1440.0, 900.0, 1.0, sample_bandar_json())
+    assert_anim_matches_uncached(1440.0, 900.0, 1.0, sample_showdown_json())
+    assert_anim_matches_uncached(390.0, 844.0, 2.0, sample_active_json())
+}
+
+test "cache survives mobile controls and overlapping dealer and showdown layers" {
+    assert_anim_matches_uncached(390.0, 592.0, 2.0, sample_active_json())
+    assert_anim_matches_uncached(390.0, 592.0, 2.0, sample_bandar_json())
+    assert_anim_matches_uncached(390.0, 639.0, 2.0, sample_active_json())
+    assert_anim_matches_uncached(390.0, 639.0, 2.0, sample_bandar_json())
+    assert_anim_matches_uncached(844.0, 214.0, 2.0, sample_active_json())
+    assert_anim_matches_uncached(844.0, 214.0, 2.0, sample_bandar_json())
+    assert_anim_matches_uncached(1280.0, 586.0, 1.0, sample_bandar_json())
+    assert_anim_matches_uncached(1024.0, 634.0, 2.0, sample_bandar_json())
+    assert_anim_matches_uncached(390.0, 592.0, 1.0, sample_opponent_showdown_json())
+    assert_anim_matches_uncached(360.0, 555.0, 2.0, sample_blank_showdown_json())
+    assert_anim_matches_uncached(1440.0, 900.0, 1.0, sample_opponent_showdown_json())
+    assert_anim_matches_uncached(844.0, 214.0, 2.0, sample_opponent_showdown_json())
 }
 
 priv fn ref_round_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, r: i32, col: u32, alpha: i32) {
@@ -175,3 +209,13 @@ test "round_rect fast corner span matches exact distance check" {
     }
 }
 
+test "mute drains pending poker sounds before a later unmute" {
+    let s = State.new()
+    let out: Vec<f32> = Vec.filled(SFX_MAX_FRAMES * 2, 0.0)
+    play_sfx(mut s, SFX_CHIP)
+    set_flags(mut s, 0)
+    set_flags(mut s, F_SOUND)
+    assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) == 0
+    play_sfx(mut s, SFX_CHIP)
+    assert take_sound(mut s, mut out.items.slice_mut(0, SFX_MAX_FRAMES * 2)) > 0
+}

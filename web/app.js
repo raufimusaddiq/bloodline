@@ -136,6 +136,7 @@ function sync() {
   });
   placeCredit();
   $("keys-float").hidden = pokerActive || !name || !(hasKeyboard.matches || keyed);
+  $("sound-float").hidden = name !== "home" && name !== "board";
   $("share-float").hidden = pokerActive || !name || name === "loading";
 }
 const menuActions = {
@@ -149,7 +150,7 @@ const menuActions = {
   open: () => { unlockAudio(); $("open").click(); },
   analog: () => $("analog").click(), disc: () => $("disc").click(), picture: () => $("picture").click(),
   resume, reset: () => $("reset").click(), home: () => $("quit").click(),
-  sound: () => { unlockAudio(); setMuted(!muted); sync(); }, fullscreen: toggleFull,
+  sound: () => { setMuted(!muted); sync(); }, fullscreen: toggleFull,
   saves: () => { saving = true; sync(); },
   // The menu has one Export and one Import: export every card, ask which card to import into.
   export: exportAll, import: menuImport,
@@ -200,7 +201,7 @@ async function openBloodyPoker(joinCode) {
           mount: $("poker"),
           playSound: menuSound,
           isMuted: () => muted,
-          onMuteToggle: () => { unlockAudio(); setMuted(!muted); },
+          onMuteToggle: () => { setMuted(!muted); },
           onExit: exitBloodyPoker,
         });
         pokerReady = true;
@@ -249,10 +250,10 @@ function menuImport() {
   if (saveKeys().length > 1) $("ask").showModal();
   else askImport(0);
 }
-let menuSoundAt = 0;
+// Menu and table cues are immediate feedback. A suspended tab must not build a playlist.
+const cues = new Set();
 function menuSound(samples, frames) {
-  unlockAudio();
-  if (!audio || muted) return;
+  if (muted || !audio || audio.state !== "running") return;
   const buf = audio.createBuffer(2, frames, 48000);
   for (let ch = 0; ch < 2; ch++) {
     const out = buf.getChannelData(ch);
@@ -260,9 +261,14 @@ function menuSound(samples, frames) {
   }
   const src = audio.createBufferSource();
   src.buffer = buf; src.connect(gain);
-  menuSoundAt = Math.max(menuSoundAt, audio.currentTime);
-  src.start(menuSoundAt);
-  menuSoundAt += frames / 48000;
+  if (cues.size >= 4) {
+    const oldest = cues.values().next().value;
+    oldest.stop();
+    cues.delete(oldest);
+  }
+  cues.add(src);
+  src.onended = () => { cues.delete(src); src.disconnect(); };
+  src.start();
 }
 let toastTimer = 0;
 function toast(text, stay) {
@@ -729,6 +735,7 @@ async function loadBios(file) {
 /* ---------- sound ---------- */
 let audio = null, gain = null, node = null, moduleReady = null;
 let muted = false;
+try { muted = localStorage.getItem("muted") === "true"; } catch {}
 function unlockAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
@@ -746,8 +753,9 @@ function unlockAudio() {
 // Touch browsers let sound start or come back only when a finger lifts, not when it goes down.
 // iOS stops it for the file window, a call or another app, and can leave it "running" but still.
 let soundAt = -1, still = 0, hinted = false;
-function wakeAudio() {
-  if (!audio) return;
+function wakeAudio(event) {
+  if (muted || !event.isTrusted || event.target.closest?.("[data-mute], #pk-mute, [data-action=sound]")) return;
+  if (!audio) return unlockAudio();
   if (audio.state === "running" && still > 3) { still = 0; audio.suspend().then(() => audio.resume()).catch(() => {}); }
   else if (audio.state !== "running") audio.resume().catch(() => {});
 }
@@ -781,7 +789,17 @@ async function connectAudio(link) {
 function setMuted(v) {
   muted = v;
   soundKind();
+  try { localStorage.setItem("muted", String(v)); } catch {}
+  if (v) {
+    for (const src of cues) src.stop();
+    cues.clear();
+  } else {
+    unlockAudio();
+  }
   if (gain) gain.gain.value = v ? 0 : 1;
+  showMute(v);
+}
+function showMute(v) {
   for (const b of all("[data-mute]")) {
     b.setAttribute("aria-pressed", String(v));
     b.textContent = v ? "Muted" : "Sound";
@@ -1186,7 +1204,14 @@ $("play").addEventListener("contextmenu", e => e.preventDefault());
 
 window.addEventListener("keydown", e => {
   const s = session;
-  if (!s || e.ctrlKey || e.metaKey || e.altKey || openDialog()) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || openDialog()) return;
+  if (!s) {
+    if (e.code === "KeyM" && !e.repeat && !$("sound-float").hidden) {
+      setMuted(!muted);
+      sync();
+    }
+    return;
+  }
   const name = binds[s.kind][e.code];
   if (name === "pause" || (e.code === "Escape" && !s.paused)) {
     e.preventDefault();
@@ -1588,7 +1613,8 @@ $("quit").addEventListener("click", async () => {
   freshen();
 });
 $("menu").addEventListener("cancel", e => { e.preventDefault(); resume(); });
-for (const b of all("[data-mute]")) b.addEventListener("click", () => { unlockAudio(); setMuted(!muted); sync(); });
+showMute(muted);
+for (const b of all("[data-mute]")) b.addEventListener("click", () => { setMuted(!muted); sync(); });
 for (const b of all("[data-full]")) { b.hidden = !canFull; b.addEventListener("click", toggleFull); }
 for (const b of all("[data-keys]")) b.addEventListener("click", () => {
   const dl = $(b.getAttribute("aria-controls"));

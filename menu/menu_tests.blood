@@ -539,3 +539,28 @@ test "picker rows wrap independently and preserve selection across rotation and 
     assert s.plan.cols == 1 && s.plan.a.u > 0.0
     assert s.items[3].y + s.items[3].h <= 470
 }
+
+test "moving off a settled altar plays once, and mute discards a pending cue" {
+    let s = State.new()
+    resize(mut s, 960.0, 610.0, 1.0)
+    set_flags(mut s, F_SOUND)
+    show(mut s, HOME)
+    let n = SOUND_MAX_FRAMES * 2
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    for _ in 0..13 { tick(mut s, 100.0) }
+    assert s.flow1 == 1.0
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == 0
+    key(mut s, K_RIGHT)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == CLIP_FRAMES[S_MOVE]
+    assert (for i in 4000u64..8000 { if std.f32.abs(out[i]) > 0.003 { break true } } else { false })
+    for _ in 0..13 { tick(mut s, 100.0) }
+    let target = s.items[0]
+    pointer(mut s, (target.x + 2).to_f32(), (target.y + 2).to_f32(), 0)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == CLIP_FRAMES[S_MOVE]
+    pointer(mut s, (target.x + 2).to_f32(), (target.y + 2).to_f32(), 0)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == 0
+    key(mut s, K_RIGHT)
+    set_flags(mut s, 0)
+    set_flags(mut s, F_SOUND)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == 0
+}

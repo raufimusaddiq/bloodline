@@ -164,6 +164,7 @@ pub fn show(mut s: State, screen: u32) {
 pub fn set_flags(mut s: State, bits: u32) {
     if bits == s.flags { return }
     s.flags = bits
+    if (bits & F_SOUND) == 0 { s.sounds.pending = NO_SOUND }
     if s.reduced() { s.pour.stop() }
     let focus = s.focus
     plan_layout(mut s)

@@ -144,6 +144,7 @@ function hideAlert() {
 
 function updateMuteLabel() {
   if (!el.mute) return;
+  el.mute.setAttribute("aria-pressed", String(host.isMuted()));
   el.mute.textContent = host.isMuted() ? "Muted" : "Sound";
   if (x) x.poker_flags(h, host.isMuted() ? 0 : 1);
 }

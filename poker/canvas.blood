@@ -170,7 +170,7 @@ pub fn Canvas.save_rect(c: Canvas, x: i32, y: i32, w: i32, h: i32, mut buf: [u32
     if xa >= xb || ya >= yb { return 0 }
     let rw = (xb - xa).to_u64()
     let total = rw * (yb - ya).to_u64()
-    if off + total > buf.len() { return 0 }
+    if off > buf.len() || total > buf.len() - off { return 0 }
     let stride = c.w.to_u64()
     let dst = off
     let yy = ya
@@ -192,6 +192,7 @@ pub fn Canvas.restore_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, buf: [
     if xa >= xb || ya >= yb { return }
     let rw = (xb - xa).to_u64()
     let stride = c.w.to_u64()
+    if off > buf.len() || rw * (yb - ya).to_u64() > buf.len() - off { return }
     let src = off
     let yy = ya
     while yy < yb {

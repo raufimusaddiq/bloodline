@@ -67,6 +67,9 @@ pub const ANIM_BUF_CAP: u64 = 262_144
 
 @derive(Copy)
 pub struct AnimPatch {
+    pub kind: u8 = 0
+    pub seat: u64 = 0
+    pub rel: u64 = 0
     pub x: i32 = 0
     pub y: i32 = 0
     pub w: i32 = 0

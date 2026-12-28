@@ -87,7 +87,13 @@ body.menu #home,body.menu #setup{display:none}
 body.menu #credit{position:fixed;left:50%;bottom:calc(2px + env(safe-area-inset-bottom));transform:translateX(-50%);margin:0;z-index:6}
 #keys-float{position:fixed;right:calc(10px + env(safe-area-inset-right));bottom:calc(env(safe-area-inset-bottom));z-index:6;font-size:13px}
 
+#sound-float{position:fixed;left:calc(76px + env(safe-area-inset-left));bottom:env(safe-area-inset-bottom);z-index:6;font-size:13px;padding-inline:4px}
 #share-float{position:fixed;left:calc(10px + env(safe-area-inset-left));bottom:env(safe-area-inset-bottom);z-index:6;font-size:13px}
+#share-float,#sound-float{width:60px;padding-inline:4px}
+@media(max-width:360px){
+  #share-float,#sound-float{width:52px;padding-inline:2px;font-size:12px}
+  #sound-float{left:calc(66px + env(safe-area-inset-left))}
+}
 #share{gap:8px}
 #share-cv{display:block;margin:4px auto 0;max-width:100%;aspect-ratio:9/16;height:min(56dvh,560px);width:auto;outline:1px solid var(--line)}
 #share-cv[data-now=post]{aspect-ratio:4/3;height:auto;width:min(100%,calc(56dvh * 4 / 3))}
