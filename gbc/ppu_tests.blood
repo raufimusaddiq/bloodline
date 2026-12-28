@@ -154,3 +154,18 @@ test "DMG background disable ignores BGP; window Y stays matched until VBlank" {
     let _ = ppu_step(mut p, 3 * 456)
     assert p.win_line == 0
 }
+
+test "C5_TO_8 color LUT and rev_byte nibble reversal are bit-exact" {
+    for v in 0u32..32 {
+        assert C5_TO_8[v.to_u64()] == v * 255 / 31
+    }
+    for i in 0u32..256 {
+        let b = i.to_u8()
+        let want: u8 = 0
+        for k in 0u8..8 {
+            want = (want << 1) | ((b >> k) & 1)
+        }
+        assert rev_byte(b) == want
+    }
+}
+

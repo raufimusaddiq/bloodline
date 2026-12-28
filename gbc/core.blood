@@ -10,7 +10,6 @@ pub struct Core {
     pub m: Machine
     pub audio: Vec<f32>
     pub audio_len: u64
-    pub scratch: Vec<f32>
     pub loaded: bool
     pub error: str
 }
@@ -20,7 +19,6 @@ pub fn Core.new() -> Core {
         m: Machine.new()
         audio: Vec.filled(core_AUDIO_CAP, 0.0)
         audio_len: 0
-        scratch: Vec.filled(8192, 0.0)
         loaded: false
         error: ""
     }
@@ -81,14 +79,21 @@ pub fn Core.run_frame(mut c: Core) -> u32 {
 }
 
 priv fn core_collect_audio(mut c: Core) {
-    let got = apu_take(mut c.m.apu, mut c.scratch.items.slice_mut(0, 8192))
+    let got = (c.m.apu.out_len / 2) * 2
+    if got == 0 { return }
     if c.audio_len + got > core_AUDIO_CAP {
         let drop = c.audio_len + got - core_AUDIO_CAP
         for i in drop..c.audio_len { c.audio[i - drop] = c.audio[i] }
         c.audio_len -= drop
     }
-    for i in 0..got { c.audio[c.audio_len + i] = c.scratch[i] }
-    c.audio_len += got
+    let dst = c.audio_len
+    for i in 0..got { c.audio[dst + i] = c.m.apu.out[i] }
+    c.audio_len = dst + got
+    let left = c.m.apu.out_len - got
+    if left != 0 {
+        for i in 0..left { c.m.apu.out[i] = c.m.apu.out[got + i] }
+    }
+    c.m.apu.out_len = left
 }
 
 pub fn Core.take_audio(mut c: Core, mut out: [f32]) -> u64 {

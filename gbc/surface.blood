@@ -124,7 +124,10 @@ pub fn core_save_changed(handle: u64, card: u32) -> u32 {
 pub fn core_clock(handle: u64, secs: f64) {
     let .Some(c) = std.hot.try_box_take<Core>(handle) else { return }
     defer { std.hot.box_put(handle, move c) }
-    if secs > 0.0 && secs <= 8_640_000_000_000.0 { cart_clock(mut c.m.cart, secs.to_u64()) }
+    if secs > 0.0 && secs <= 8_640_000_000_000.0 {
+        sys_sync_rtc(mut c.m)
+        cart_clock(mut c.m.cart, secs.to_u64())
+    }
 }
 
 @export("core_reset")

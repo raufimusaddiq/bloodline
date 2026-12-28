@@ -196,3 +196,31 @@ test "JOYP requests an interrupt when a held button becomes visible" {
     joyp_set_pad(mut m, 1)
     assert (m.if_reg & 16) == 0
 }
+
+test "lazy APU pending cycles flush before CPU APU reads and DIV resets" {
+    let m = cgb_machine()
+    // Power on, write wave byte, start CH3 with freq 2046, read wave RAM via CPU after delay
+    mem_write(mut m, 0xFF26, 0x80)
+    mem_write(mut m, 0xFF30, 0x10)
+    mem_write(mut m, 0xFF31, 0x23)
+    mem_write(mut m, 0xFF1A, 0x80)
+    mem_write(mut m, 0xFF1D, 0xFE)
+    mem_write(mut m, 0xFF1E, 0x87)
+    // Advance 4 base cycles without calling APU directly, then execute LDH A, (0xFF30)
+    // (12 more cycles -> 16 total -> CH3 timer 10 wraps to pos 2, byte 1 = 0x23).
+    sys_advance(mut m, 4)
+    assert m.apu_pending == 4
+    m.cart.rom[0x0100] = 0xF0
+    m.cart.rom[0x0101] = 0x30
+    let _ = cpu_step(mut m)
+    assert m.apu_pending == 0
+    assert m.cpu.a == 0x23
+
+    // Advance cycles and verify DIV reset flushes pending APU cycles before checking divider
+    sys_advance(mut m, 120)
+    assert m.apu_pending == 120
+    mem_write(mut m, 0xFF04, 0)
+    assert m.apu_pending == 0
+    assert m.apu.fs_timer == 8192
+}
+

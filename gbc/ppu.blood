@@ -14,15 +14,14 @@ pub const PPU_PIXELS: u64 = 23040
 
 pub struct Ppu {
     pub vram: Vec<u8>
-    pub oam: Vec<u8>
+    pub oam: [u8; 160]
     pub fb: Vec<u32>
-    pub bg_cram: Vec<u8>
-    pub obj_cram: Vec<u8>
-    pub bg_rgba: Vec<u32>
-    pub obj_rgba: Vec<u32>
-    pub rev_bits: Vec<u8>
-    pub bg_info: Vec<u8>
-    pub obj_mark: Vec<u8>
+    pub bg_cram: [u8; 64]
+    pub obj_cram: [u8; 64]
+    pub bg_rgba: [u32; 32]
+    pub obj_rgba: [u32; 32]
+    pub bg_info: [u8; 160]
+    pub obj_mark: [u8; 160]
     pub obj_gen: u8
     pub spr_idx: [u8; 10]
     pub spr_x: [i32; 10]
@@ -55,24 +54,26 @@ pub struct Ppu {
     pub hblank_hdma: bool
 }
 
-priv fn make_rev_lut() -> Vec<u8> {
-    let lut = Vec.filled(256, 0u8)
-    for i in 0u64..256 {
-        let b = i.to_u8()
-        let r: u8 = 0
-        for k in 0u8..8 {
-            r = (r << 1) | ((b >> k) & 1)
-        }
-        lut[i] = r
-    }
-    lut
+// Exact bit-reversal lookup for 4-bit nibbles (used only on X-flipped tiles/sprites).
+priv const REV4: [u8; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
+
+priv fn rev_byte(b: u8) -> u8 {
+    (REV4[(b & 0x0F).to_u64()] << 4) | REV4[(b >> 4).to_u64()]
 }
+
+// Bit-exact lookup table for v * 255 / 31 (v in 0..31).
+priv const C5_TO_8: [u32; 32] = [
+    0, 8, 16, 24, 32, 41, 49, 57,
+    65, 74, 82, 90, 98, 106, 115, 123,
+    131, 139, 148, 156, 164, 172, 180, 189,
+    197, 205, 213, 222, 230, 238, 246, 255,
+]
 
 pub fn rgb555_to_rgba(lo: u8, hi: u8) -> u32 {
     let c = lo.to_u32() | ((hi.to_u32() & 0x7F) << 8)
-    let r = (c & 31) * 255 / 31
-    let g = ((c >> 5) & 31) * 255 / 31
-    let b = ((c >> 10) & 31) * 255 / 31
+    let r = C5_TO_8[(c & 31).to_u64()]
+    let g = C5_TO_8[((c >> 5) & 31).to_u64()]
+    let b = C5_TO_8[((c >> 10) & 31).to_u64()]
     0xFF000000 | (b << 16) | (g << 8) | r
 }
 
@@ -116,15 +117,14 @@ priv fn refresh_cgb_obj_entry(mut p: Ppu, idx: u64) {
 pub fn Ppu.new() -> Ppu {
     let p = Ppu {
         vram: Vec.filled(16384, 0u8)
-        oam: Vec.filled(160, 0u8)
+        oam: [0u8; 160]
         fb: Vec.filled(PPU_PIXELS, 0xFFF0F8F8u32)
-        bg_cram: Vec.filled(64, 0xFFu8)
-        obj_cram: Vec.filled(64, 0u8)
-        bg_rgba: Vec.filled(32, 0xFFF0F8F8u32)
-        obj_rgba: Vec.filled(32, 0xFF000000u32)
-        rev_bits: make_rev_lut()
-        bg_info: Vec.filled(PPU_W, 0u8)
-        obj_mark: Vec.filled(PPU_W, 0u8)
+        bg_cram: [0xFFu8; 64]
+        obj_cram: [0u8; 64]
+        bg_rgba: [0xFFF0F8F8u32; 32]
+        obj_rgba: [0xFF000000u32; 32]
+        bg_info: [0u8; 160]
+        obj_mark: [0u8; 160]
         obj_gen: 0
         spr_idx: [0u8; 10]
         spr_x: [0i32; 10]
@@ -328,12 +328,111 @@ priv fn tile_data_addr(lcdc: u8, tile_id: u8, tile_y: u64) -> u64 {
     }
 }
 
+@overflow(wrap)
+priv fn render_tile_sliver(
+    mut p: Ppu,
+    row_off: u64,
+    x: u64,
+    sub_x: u64,
+    span: u64,
+    map_idx: u64,
+    fine_y: u64,
+    record_bg: bool,
+) {
+    let tile_id = p.vram[map_idx]
+    let attr = if p.cgb { p.vram[8192 + map_idx] } else { 0u8 }
+    let pal_off = (attr.to_u64() & 7) << 2
+    let bank_off: u64 = if (attr & 0x08) != 0 { 8192 } else { 0 }
+    let prio_bit: u8 = if (attr & 0x80) != 0 { 4 } else { 0 }
+    let ty = if (attr & 0x40) != 0 { 7 - fine_y } else { fine_y }
+    let taddr = bank_off + tile_data_addr(p.lcdc, tile_id, ty)
+    let lo = p.vram[taddr]
+    let hi = p.vram[taddr + 1]
+    let dst = row_off + x
+
+    if lo == 0 && hi == 0 {
+        let col0 = p.bg_rgba[pal_off]
+        if sub_x == 0 && span == 8 {
+            p.fb[dst] = col0
+            p.fb[dst + 1] = col0
+            p.fb[dst + 2] = col0
+            p.fb[dst + 3] = col0
+            p.fb[dst + 4] = col0
+            p.fb[dst + 5] = col0
+            p.fb[dst + 6] = col0
+            p.fb[dst + 7] = col0
+            if record_bg {
+                p.bg_info[x] = prio_bit
+                p.bg_info[x + 1] = prio_bit
+                p.bg_info[x + 2] = prio_bit
+                p.bg_info[x + 3] = prio_bit
+                p.bg_info[x + 4] = prio_bit
+                p.bg_info[x + 5] = prio_bit
+                p.bg_info[x + 6] = prio_bit
+                p.bg_info[x + 7] = prio_bit
+            }
+        } else {
+            for k in 0..span {
+                p.fb[dst + k] = col0
+                if record_bg { p.bg_info[x + k] = prio_bit }
+            }
+        }
+        return
+    }
+
+    // Decode MSB-first directly so normal tiles skip bit-reversal completely.
+    if (attr & 0x20) != 0 {
+        lo = rev_byte(lo)
+        hi = rev_byte(hi)
+    }
+
+    if sub_x == 0 && span == 8 {
+        let c0 = ((hi >> 6) & 2) | (lo >> 7)
+        let c1 = ((hi >> 5) & 2) | ((lo >> 6) & 1)
+        let c2 = ((hi >> 4) & 2) | ((lo >> 5) & 1)
+        let c3 = ((hi >> 3) & 2) | ((lo >> 4) & 1)
+        let c4 = ((hi >> 2) & 2) | ((lo >> 3) & 1)
+        let c5 = ((hi >> 1) & 2) | ((lo >> 2) & 1)
+        let c6 = (hi & 2) | ((lo >> 1) & 1)
+        let c7 = ((hi & 1) << 1) | (lo & 1)
+        p.fb[dst] = p.bg_rgba[pal_off + c0.to_u64()]
+        p.fb[dst + 1] = p.bg_rgba[pal_off + c1.to_u64()]
+        p.fb[dst + 2] = p.bg_rgba[pal_off + c2.to_u64()]
+        p.fb[dst + 3] = p.bg_rgba[pal_off + c3.to_u64()]
+        p.fb[dst + 4] = p.bg_rgba[pal_off + c4.to_u64()]
+        p.fb[dst + 5] = p.bg_rgba[pal_off + c5.to_u64()]
+        p.fb[dst + 6] = p.bg_rgba[pal_off + c6.to_u64()]
+        p.fb[dst + 7] = p.bg_rgba[pal_off + c7.to_u64()]
+        if record_bg {
+            p.bg_info[x] = prio_bit | c0
+            p.bg_info[x + 1] = prio_bit | c1
+            p.bg_info[x + 2] = prio_bit | c2
+            p.bg_info[x + 3] = prio_bit | c3
+            p.bg_info[x + 4] = prio_bit | c4
+            p.bg_info[x + 5] = prio_bit | c5
+            p.bg_info[x + 6] = prio_bit | c6
+            p.bg_info[x + 7] = prio_bit | c7
+        }
+    } else {
+        let s_lo = lo << sub_x.to_u8()
+        let s_hi = hi << sub_x.to_u8()
+        for k in 0..span {
+            let ci = ((s_hi >> 6) & 2) | (s_lo >> 7)
+            p.fb[dst + k] = p.bg_rgba[pal_off + ci.to_u64()]
+            if record_bg { p.bg_info[x + k] = prio_bit | ci }
+            s_lo = s_lo << 1
+            s_hi = s_hi << 1
+        }
+    }
+}
+
 priv fn render_bg_row(mut p: Ppu, row_off: u64) {
+    let record_bg = (p.lcdc & 0x02) != 0
     if !p.cgb && (p.lcdc & 0x01) == 0 {
         let col0 = dmg_shade(0)
         for x in 0u64..PPU_W {
             p.fb[row_off + x] = col0
-            p.bg_info[x] = 0
+            if record_bg { p.bg_info[x] = 0 }
         }
         return
     }
@@ -342,8 +441,6 @@ priv fn render_bg_row(mut p: Ppu, row_off: u64) {
     let tile_row = map_base + ((map_y >> 3) << 5)
     let fine_y = map_y & 7
     let scx = p.scx.to_u64()
-    let cgb = p.cgb
-    let lcdc = p.lcdc
 
     let x: u64 = 0
     while x < PPU_W {
@@ -351,37 +448,7 @@ priv fn render_bg_row(mut p: Ppu, row_off: u64) {
         let sub_x = map_x & 7
         let span = std.num.min(8 - sub_x, PPU_W - x)
         let map_idx = tile_row + (map_x >> 3)
-        let tile_id = p.vram[map_idx]
-        let attr = if cgb { p.vram[8192 + map_idx] } else { 0u8 }
-        let pal_off = (attr.to_u64() & 7) << 2
-        let bank_off: u64 = if (attr & 0x08) != 0 { 8192 } else { 0 }
-        let prio_bit: u8 = if (attr & 0x80) != 0 { 4 } else { 0 }
-        let ty = if (attr & 0x40) != 0 { 7 - fine_y } else { fine_y }
-        let taddr = bank_off + tile_data_addr(lcdc, tile_id, ty)
-        let lo = p.vram[taddr]
-        let hi = p.vram[taddr + 1]
-        if lo == 0 && hi == 0 {
-            let col0 = p.bg_rgba[pal_off]
-            for k in 0..span {
-                p.fb[row_off + x + k] = col0
-                p.bg_info[x + k] = prio_bit
-            }
-        } else {
-            // rev_bits turns MSB-first into LSB-first so we can shift right by 1 per pixel.
-            if (attr & 0x20) == 0 {
-                lo = p.rev_bits[lo.to_u64()]
-                hi = p.rev_bits[hi.to_u64()]
-            }
-            let s_lo = lo >> sub_x.to_u8()
-            let s_hi = hi >> sub_x.to_u8()
-            for k in 0..span {
-                let ci = ((s_hi & 1) << 1) | (s_lo & 1)
-                p.fb[row_off + x + k] = p.bg_rgba[pal_off + ci.to_u64()]
-                p.bg_info[x + k] = prio_bit | ci
-                s_lo = s_lo >> 1
-                s_hi = s_hi >> 1
-            }
-        }
+        render_tile_sliver(mut p, row_off, x, sub_x, span, map_idx, fine_y, record_bg)
         x += span
     }
 }
@@ -391,12 +458,11 @@ priv fn render_window_row(mut p: Ppu, row_off: u64) {
     if !p.cgb && (p.lcdc & 0x01) == 0 { return }
     if !p.wy_match || p.wx > 166 { return }
 
+    let record_bg = (p.lcdc & 0x02) != 0
     let map_base: u64 = if (p.lcdc & 0x40) != 0 { 0x1C00 } else { 0x1800 }
     let wy = p.win_line.to_u64()
     let tile_row = map_base + ((wy >> 3) << 5)
     let fine_y = wy & 7
-    let cgb = p.cgb
-    let lcdc = p.lcdc
 
     let x: u64 = if p.wx >= 7 { (p.wx - 7).to_u64() } else { 0 }
     let wx_pos: u64 = if p.wx < 7 { (7 - p.wx).to_u64() } else { 0 }
@@ -404,42 +470,14 @@ priv fn render_window_row(mut p: Ppu, row_off: u64) {
         let sub_x = wx_pos & 7
         let span = std.num.min(8 - sub_x, PPU_W - x)
         let map_idx = tile_row + (wx_pos >> 3)
-        let tile_id = p.vram[map_idx]
-        let attr = if cgb { p.vram[8192 + map_idx] } else { 0u8 }
-        let pal_off = (attr.to_u64() & 7) << 2
-        let bank_off: u64 = if (attr & 0x08) != 0 { 8192 } else { 0 }
-        let prio_bit: u8 = if (attr & 0x80) != 0 { 4 } else { 0 }
-        let ty = if (attr & 0x40) != 0 { 7 - fine_y } else { fine_y }
-        let taddr = bank_off + tile_data_addr(lcdc, tile_id, ty)
-        let lo = p.vram[taddr]
-        let hi = p.vram[taddr + 1]
-        if lo == 0 && hi == 0 {
-            let col0 = p.bg_rgba[pal_off]
-            for k in 0..span {
-                p.fb[row_off + x + k] = col0
-                p.bg_info[x + k] = prio_bit
-            }
-        } else {
-            if (attr & 0x20) == 0 {
-                lo = p.rev_bits[lo.to_u64()]
-                hi = p.rev_bits[hi.to_u64()]
-            }
-            let s_lo = lo >> sub_x.to_u8()
-            let s_hi = hi >> sub_x.to_u8()
-            for k in 0..span {
-                let ci = ((s_hi & 1) << 1) | (s_lo & 1)
-                p.fb[row_off + x + k] = p.bg_rgba[pal_off + ci.to_u64()]
-                p.bg_info[x + k] = prio_bit | ci
-                s_lo = s_lo >> 1
-                s_hi = s_hi >> 1
-            }
-        }
+        render_tile_sliver(mut p, row_off, x, sub_x, span, map_idx, fine_y, record_bg)
         x += span
         wx_pos += span
     }
     p.win_line = if p.win_line == 255 { 0 } else { p.win_line + 1 }
 }
 
+@overflow(wrap)
 priv fn render_obj_row(mut p: Ppu, row_off: u64) {
     if (p.lcdc & 0x02) == 0 { return }
     let spr_h: i32 = if (p.lcdc & 0x04) != 0 { 16 } else { 8 }
@@ -502,9 +540,9 @@ priv fn render_obj_row(mut p: Ppu, row_off: u64) {
         let hi = p.vram[taddr + 1]
         if lo == 0 && hi == 0 { continue }
 
-        if (attr & 0x20) == 0 {
-            lo = p.rev_bits[lo.to_u64()]
-            hi = p.rev_bits[hi.to_u64()]
+        if (attr & 0x20) != 0 {
+            lo = rev_byte(lo)
+            hi = rev_byte(hi)
         }
         let pal_off: u64 = if cgb { (attr.to_u64() & 7) << 2 } else if (attr & 0x10) != 0 { 4 } else { 0 }
         let behind = (attr & 0x80) != 0
@@ -513,10 +551,10 @@ priv fn render_obj_row(mut p: Ppu, row_off: u64) {
         let end_px: i32 = if sx_base + 8 > 160 { 160 - sx_base } else { 8 }
         if start_px >= end_px { continue }
 
-        let s_lo = lo >> start_px.to_u8()
-        let s_hi = hi >> start_px.to_u8()
+        let s_lo = lo << start_px.to_u8()
+        let s_hi = hi << start_px.to_u8()
         for px in start_px..end_px {
-            let ci = ((s_hi & 1) << 1) | (s_lo & 1)
+            let ci = ((s_hi >> 6) & 2) | (s_lo >> 7)
             if ci != 0 {
                 let sx = (sx_base + px).to_u64()
                 if p.obj_mark[sx] != gen {
@@ -532,8 +570,8 @@ priv fn render_obj_row(mut p: Ppu, row_off: u64) {
                     }
                 }
             }
-            s_lo = s_lo >> 1
-            s_hi = s_hi >> 1
+            s_lo = s_lo << 1
+            s_hi = s_hi << 1
         }
     }
 }

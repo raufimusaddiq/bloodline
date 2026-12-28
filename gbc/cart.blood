@@ -291,22 +291,31 @@ pub fn cart_clock(mut c: Cart, secs: u64) {
     c.rtc_last_ts = secs
 }
 
+priv const GBC_CLOCK_SHIFT: u64 = 22
+priv const GBC_CLOCK_MASK: u64 = 0x3F_FFFF
+
 pub fn cart_tick_rtc(mut c: Cart, base_cycles: u32) {
     if !c.has_rtc { return }
     let cycles = base_cycles.to_u64()
     // The timestamp keeps moving while the guest clock is halted or set.
     if c.rtc_last_ts != 0 {
         let elapsed = c.wall_cycles.to_u64() + cycles
-        let secs = elapsed / GBC_CLOCK_HZ
-        c.wall_cycles = (elapsed % GBC_CLOCK_HZ).to_u32()
-        if secs > 0 {
+        if elapsed < GBC_CLOCK_HZ {
+            c.wall_cycles = elapsed.to_u32()
+        } else {
+            let secs = elapsed >> GBC_CLOCK_SHIFT
+            c.wall_cycles = (elapsed & GBC_CLOCK_MASK).to_u32()
             c.rtc_last_ts = if c.rtc_last_ts > std.u64.MAX - secs { 0 } else { c.rtc_last_ts + secs }
         }
     }
     if (c.rtc_dh & 0x40) != 0 { return }
     let acc = c.rtc_cycles.to_u64() + cycles
-    c.rtc_cycles = (acc % GBC_CLOCK_HZ).to_u32()
-    if acc >= GBC_CLOCK_HZ { rtc_add_seconds(mut c, acc / GBC_CLOCK_HZ) }
+    if acc < GBC_CLOCK_HZ {
+        c.rtc_cycles = acc.to_u32()
+    } else {
+        c.rtc_cycles = (acc & GBC_CLOCK_MASK).to_u32()
+        rtc_add_seconds(mut c, acc >> GBC_CLOCK_SHIFT)
+    }
 }
 
 priv fn rtc_latch(mut c: Cart) {

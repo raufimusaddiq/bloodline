@@ -97,17 +97,44 @@ priv fn clock_bus(mut m: Machine, extra: u32) {
 // Fetches from ordinary program memory can share one clock advance.
 // Never defer across DMA, a peripheral access, or a change of CPU speed.
 priv fn cpu_fetch(mut m: Machine, pc: u16) -> u8 {
-    let plain = pc < 0x8000 || (pc >= 0xC000 && pc < 0xFE00) || (pc >= 0xFF80 && pc < 0xFFFF)
-    if plain && m.dma_left == 0 && m.dma_start == 0 && !m.hdma_active {
-        m.fetch_cycles += 4
-    } else {
-        clock_bus(mut m, 4)
+    if (m.dma_left | m.dma_start.to_u32()) == 0 && !m.hdma_active {
+        if pc < 0x4000 {
+            m.fetch_cycles += 4
+            return m.cart.rom[m.cart.rom0_off + pc.to_u64()]
+        }
+        if pc < 0x8000 {
+            m.fetch_cycles += 4
+            return m.cart.rom[m.cart.rom1_off + (pc - 0x4000).to_u64()]
+        }
+        if pc >= 0xC000 && pc < 0xD000 {
+            m.fetch_cycles += 4
+            return m.wram[(pc - 0xC000).to_u64()]
+        }
+        if pc >= 0xD000 && pc < 0xE000 {
+            m.fetch_cycles += 4
+            return m.wram[m.wram_off + (pc - 0xD000).to_u64()]
+        }
+        if pc >= 0xFF80 && pc < 0xFFFF {
+            m.fetch_cycles += 4
+            return m.hram[(pc - 0xFF80).to_u64()]
+        }
+        if pc >= 0xE000 && pc < 0xFE00 {
+            m.fetch_cycles += 4
+            return if pc < 0xF000 {
+                m.wram[(pc - 0xE000).to_u64()]
+            } else {
+                m.wram[m.wram_off + (pc - 0xF000).to_u64()]
+            }
+        }
     }
+    clock_bus(mut m, 4)
+    if pc >= 0xFF10 && pc <= 0xFF3F { sys_sync_apu(mut m) }
     fetch8_at(m, pc)
 }
 
 priv fn cpu_read(mut m: Machine, addr: u16) -> u8 {
     clock_bus(mut m, 4)
+    if addr >= 0xFF10 && addr <= 0xFF3F { sys_sync_apu(mut m) }
     mem_read(m, addr)
 }
 

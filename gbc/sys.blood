@@ -11,7 +11,7 @@ pub struct Machine {
     pub ppu: Ppu
     pub apu: Apu
     pub wram: Vec<u8>
-    pub hram: Vec<u8>
+    pub hram: [u8; 128]
     pub svbk: u8
     pub wram_off: u64
     pub ie: u8
@@ -21,8 +21,11 @@ pub struct Machine {
     pub timer_reloaded: bool = false
     pub fetch_cycles: u32 = 0
     pub bus_cycles: u32 = 0
+    pub apu_pending: u32 = 0
+    pub rtc_pending: u32 = 0
     pub dma_start: u8 = 0
     pub dma_src: u8 = 0
+    pub dma_src_bus: u8 = 0
     pub dma_left: u32 = 0
     pub tima: u8
     pub tma: u8
@@ -54,7 +57,7 @@ pub fn Machine.new() -> Machine {
         ppu: Ppu.new()
         apu: Apu.new()
         wram: Vec.filled(32768, 0u8)
-        hram: Vec.filled(128, 0u8)
+        hram: [0u8; 128]
         svbk: 1
         wram_off: 4096
         ie: 0
@@ -102,8 +105,11 @@ pub fn sys_reset(mut m: Machine) {
     m.timer_reloaded = false
     m.fetch_cycles = 0
     m.bus_cycles = 0
+    m.apu_pending = 0
+    m.rtc_pending = 0
     m.dma_start = 0
     m.dma_src = 0
+    m.dma_src_bus = 0
     m.dma_left = 0
     m.apu.fs_timer = 8192 - (m.div_cnt.to_u32() & 8191)
     m.tima = 0
@@ -134,6 +140,10 @@ pub fn timer_period(tac: u8) -> u32 {
     match tac & 3 { 0 => 1024, 1 => 16, 2 => 64, _ => 256 }
 }
 
+priv fn timer_shift(tac: u8) -> u32 {
+    match tac & 3 { 0 => 10, 1 => 4, 2 => 6, _ => 8 }
+}
+
 /// An overflow exposes zero for one M-cycle before TMA and the IRQ take effect.
 /// A long advance (HALT or DMA) can include both the overflow and its reload.
 pub fn sys_step_timer(mut m: Machine, cpu_cycles: u32) {
@@ -153,19 +163,20 @@ pub fn sys_step_timer(mut m: Machine, cpu_cycles: u32) {
         m.if_reg |= 4
     }
     if (m.tac & 4) == 0 { return }
-    let period = timer_period(m.tac)
-    let edges = next / period - old / period
+    let shift = timer_shift(m.tac)
+    let edges = (next >> shift) - (old >> shift)
     if edges == 0 { return }
     let value = m.tima.to_u32() + edges
     if value < 256 {
         m.tima = value.to_u8()
         return
     }
+    let over = value - 256
     let repeat = 256 - m.tma.to_u32()
-    let tail = (value - 256) % repeat
-    let since = next % period
+    let tail = if over < repeat { over } else { over % repeat }
+    let since = next & ((1u32 << shift) - 1)
     if tail == 0 && since < 4 {
-        if value - 256 >= repeat { m.if_reg |= 4 }
+        if over >= repeat { m.if_reg |= 4 }
         m.tima = 0
         m.reload_in = 4 - since
     } else {
@@ -187,13 +198,29 @@ priv fn sys_step_serial(mut m: Machine, cpu_cycles: u32) {
     }
 }
 
-/// Advances PPU, APU, and MBC3 RTC by `base_cycles` (used by both CPU steps and HDMA stalls).
+pub fn sys_sync_apu(mut m: Machine) {
+    let pending = m.apu_pending
+    if pending != 0 {
+        m.apu_pending = 0
+        apu_step(mut m.apu, pending)
+    }
+}
+
+pub fn sys_sync_rtc(mut m: Machine) {
+    let pending = m.rtc_pending
+    if pending != 0 {
+        m.rtc_pending = 0
+        cart_tick_rtc(mut m.cart, pending)
+    }
+}
+
+/// Advances PPU, and batches APU and MBC3 RTC base cycles for lazy flushing.
 pub fn sys_tick_base(mut m: Machine, base_cycles: u32) {
     if base_cycles == 0 { return }
     let irq = ppu_step(mut m.ppu, base_cycles)
     if irq != 0 { m.if_reg |= irq }
-    apu_step(mut m.apu, base_cycles)
-    cart_tick_rtc(mut m.cart, base_cycles)
+    m.apu_pending += base_cycles
+    if m.cart.has_rtc { m.rtc_pending += base_cycles }
     m.frame_base += base_cycles
 }
 
@@ -202,7 +229,7 @@ pub fn sys_tick_base(mut m: Machine, base_cycles: u32) {
 pub fn sys_advance(mut m: Machine, cpu_t: u32) {
     sys_step_timer(mut m, cpu_t)
     if m.serial_rem != 0 { sys_step_serial(mut m, cpu_t) }
-    if m.dma_left != 0 || m.dma_start != 0 { oam_dma_step(mut m, cpu_t) }
+    if (m.dma_left | m.dma_start.to_u32()) != 0 { oam_dma_step(mut m, cpu_t) }
     let base = if m.double_speed { cpu_t >> 1 } else { cpu_t }
     sys_tick_base(mut m, base)
 }
@@ -225,9 +252,10 @@ priv fn halt_skip_cpu(m: Machine, rem_base: u32) -> u32 {
     if ppu_ev < skip { skip = ppu_ev }
 
     if (m.tac & 0x04) != 0 {
-        let step_c = timer_period(m.tac)
+        let tshift = timer_shift(m.tac)
+        let step_c = 1u32 << tshift
         let to_edge = step_c - (m.div_cnt.to_u32() & (step_c - 1))
-        let to_ovf = (255 - m.tima.to_u32()) * step_c + to_edge
+        let to_ovf = ((255 - m.tima.to_u32()) << tshift) + to_edge
         if to_ovf < skip { skip = to_ovf }
     }
 
@@ -253,4 +281,6 @@ pub fn sys_run_frame(mut m: Machine) {
             let _ = cpu_step(mut m)
         }
     }
+    sys_sync_apu(mut m)
+    sys_sync_rtc(mut m)
 }
