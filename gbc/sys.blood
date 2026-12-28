@@ -89,6 +89,7 @@ pub fn sys_reset(mut m: Machine) {
     cart_reset_regs(mut m.cart)
     cpu_reset(mut m.cpu, cgb)
     ppu_reset(mut m.ppu, cgb)
+    m.apu.cgb = cgb
     apu_reset(mut m.apu)
     for i in 0u64..32768 { m.wram[i] = 0 }
     for i in 0u64..128 { m.hram[i] = 0 }
