@@ -137,3 +137,15 @@ test "SM83 reads, writes and read-modify-writes reach TIMA on their own bus cycl
     m.div_cnt = 4
     assert cpu_step(mut m) == 16 && m.tima == 10
 }
+
+test "an interrupt push to IE may change the vector before the low byte write" {
+    let m = machine_with_code([0u8], false)
+    m.cpu.pc = 0x0200
+    m.cpu.sp = 0
+    m.cpu.ime = true
+    m.ie = 3
+    m.if_reg = 3
+    assert cpu_step(mut m) == 20
+    assert m.cpu.pc == 0x48 && m.if_reg == 1
+    assert m.cpu.sp == 0xFFFE && m.ie == 2
+}

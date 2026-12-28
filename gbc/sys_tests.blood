@@ -38,6 +38,8 @@ test "OAM DMA and CGB General-Purpose / HBlank HDMA transfer blocks and cancel c
     assert m.ppu.oam[0] == 0xA0 && m.ppu.oam[1] == 0
     assert mem_read(m, 0xC000) == 0xFF
     sys_advance(mut m, 159 * 4)
+    assert mem_read(m, 0xFE00) == 0xFF
+    sys_advance(mut m, 4)
     assert m.dma_left == 0
     assert m.ppu.oam[0] == 0xA0 && m.ppu.oam[31] == 0xBF
     // General-Purpose HDMA: 2 blocks (32 bytes) from 0xC000 to VRAM bank 1 0x8100
@@ -165,4 +167,18 @@ test "resetting DIV clocks the APU only on a falling divider edge at either spee
         mem_write(mut m, 0xFF04, 0)
         assert m.apu.fs_step == step + 1
     }
+}
+
+test "OAM DMA restarts after one more transfer from the old source" {
+    let m = cgb_machine()
+    m.wram[0] = 11
+    m.wram[1] = 22
+    m.wram[256] = 33
+    mem_write(mut m, 0xFF46, 0xC0)
+    sys_advance(mut m, 8)
+    mem_write(mut m, 0xFF46, 0xC1)
+    sys_advance(mut m, 4)
+    assert m.ppu.oam[0] == 11 && m.ppu.oam[1] == 22
+    sys_advance(mut m, 4)
+    assert m.ppu.oam[0] == 33
 }

@@ -21,6 +21,8 @@ pub struct Machine {
     pub timer_reloaded: bool = false
     pub fetch_cycles: u32 = 0
     pub bus_cycles: u32 = 0
+    pub dma_start: u8 = 0
+    pub dma_src: u8 = 0
     pub dma_left: u32 = 0
     pub tima: u8
     pub tma: u8
@@ -99,6 +101,8 @@ pub fn sys_reset(mut m: Machine) {
     m.timer_reloaded = false
     m.fetch_cycles = 0
     m.bus_cycles = 0
+    m.dma_start = 0
+    m.dma_src = 0
     m.dma_left = 0
     m.apu.fs_timer = 8192 - (m.div_cnt.to_u32() & 8191)
     m.tima = 0
@@ -197,7 +201,7 @@ pub fn sys_tick_base(mut m: Machine, base_cycles: u32) {
 pub fn sys_advance(mut m: Machine, cpu_t: u32) {
     sys_step_timer(mut m, cpu_t)
     if m.serial_rem != 0 { sys_step_serial(mut m, cpu_t) }
-    if m.dma_left != 0 { oam_dma_step(mut m, cpu_t) }
+    if m.dma_left != 0 || m.dma_start != 0 { oam_dma_step(mut m, cpu_t) }
     let base = if m.double_speed { cpu_t >> 1 } else { cpu_t }
     sys_tick_base(mut m, base)
 }

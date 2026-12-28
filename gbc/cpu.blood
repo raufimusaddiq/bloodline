@@ -87,8 +87,8 @@ priv fn set_hl(mut c: Cpu, v: u16) { c.h = (v >> 8).to_u8(); c.l = (v & 0xFF).to
 
 /// A bus access takes place on its own M-cycle. Idle cycles are charged
 /// separately so a read/modify/write can straddle a timer or PPU edge.
-priv fn bus_cycle(mut m: Machine) {
-    let t = m.fetch_cycles + 4
+priv fn clock_bus(mut m: Machine, extra: u32) {
+    let t = m.fetch_cycles + extra
     m.fetch_cycles = 0
     m.bus_cycles += t
     sys_cpu_time(mut m, t)
@@ -98,22 +98,31 @@ priv fn bus_cycle(mut m: Machine) {
 // Never defer across DMA, a peripheral access, or a change of CPU speed.
 priv fn cpu_fetch(mut m: Machine, pc: u16) -> u8 {
     let plain = pc < 0x8000 || (pc >= 0xC000 && pc < 0xFE00) || (pc >= 0xFF80 && pc < 0xFFFF)
-    if plain && m.dma_left == 0 && !m.hdma_active {
+    if plain && m.dma_left == 0 && m.dma_start == 0 && !m.hdma_active {
         m.fetch_cycles += 4
     } else {
-        bus_cycle(mut m)
+        clock_bus(mut m, 4)
     }
     fetch8_at(m, pc)
 }
 
 priv fn cpu_read(mut m: Machine, addr: u16) -> u8 {
-    bus_cycle(mut m)
+    clock_bus(mut m, 4)
     mem_read(m, addr)
 }
 
 priv fn cpu_write(mut m: Machine, addr: u16, v: u8) {
-    bus_cycle(mut m)
-    mem_write(mut m, addr, v)
+    // TAC selects the divider input for the write cycle. A falling edge
+    // on the selector increments TIMA at the end of that same cycle.
+    if addr == 0xFF07 {
+        if m.fetch_cycles != 0 { clock_bus(mut m, 0) }
+        let edge = timer_control(mut m, v)
+        clock_bus(mut m, 4)
+        if edge { timer_inc_tima(mut m) }
+    } else {
+        clock_bus(mut m, 4)
+        mem_write(mut m, addr, v)
+    }
 }
 
 @overflow(wrap)
@@ -133,7 +142,7 @@ priv fn fetch16(mut m: Machine) -> u16 {
 
 @overflow(wrap)
 priv fn push16(mut m: Machine, v: u16) {
-    bus_cycle(mut m)
+    clock_bus(mut m, 4)
     let sp = m.cpu.sp - 1
     cpu_write(mut m, sp, (v >> 8).to_u8())
     sp -= 1
@@ -375,18 +384,28 @@ priv fn exec_cb(mut m: Machine, op: u8) -> u32 {
     }
 }
 
-priv fn service_irq(mut m: Machine, pending: u8) -> u32 {
-    let bit: u8 = 0
-    while bit < 5 && (pending & (1u8 << bit)) == 0 {
-        bit += 1
-    }
-    m.if_reg &= ~(1u8 << bit)
+@overflow(wrap)
+priv fn service_irq(mut m: Machine) -> u32 {
     m.cpu.ime = false
     m.cpu.ime_delay = 0
     m.cpu.halted = false
-    bus_cycle(mut m)
-    push16(mut m, m.cpu.pc)
-    m.cpu.pc = 0x0040 + bit.to_u16() * 8
+    let pc = m.cpu.pc
+    clock_bus(mut m, 8)
+    m.cpu.sp -= 1
+    cpu_write(mut m, m.cpu.sp, (pc >> 8).to_u8())
+    // The interrupt is selected between the stack writes. A high byte
+    // pushed to IE may change its priority or cancel dispatch altogether.
+    let pending = m.ie & m.if_reg & 0x1F
+    let vector: u16 = 0
+    if pending != 0 {
+        let bit: u8 = 0
+        while (pending & (1u8 << bit)) == 0 { bit += 1 }
+        m.if_reg &= ~(1u8 << bit)
+        vector = 0x40 + bit.to_u16() * 8
+    }
+    m.cpu.sp -= 1
+    cpu_write(mut m, m.cpu.sp, (pc & 0xFF).to_u8())
+    m.cpu.pc = vector
     20
 }
 
@@ -405,7 +424,7 @@ priv fn execute(mut m: Machine) -> u32 {
         m.cpu.halted = false
         m.cpu.stopped = false
         if m.cpu.ime {
-            return service_irq(mut m, pending)
+            return service_irq(mut m)
         }
     }
     if m.cpu.halted {
@@ -422,8 +441,7 @@ priv fn execute(mut m: Machine) -> u32 {
     let pc = m.cpu.pc
     let op = cpu_fetch(mut m, pc)
     if (op == 0x76 || op == 0x10) && m.fetch_cycles != 0 {
-        m.fetch_cycles = 0
-        bus_cycle(mut m)
+        clock_bus(mut m, 0)
     }
     if m.cpu.halt_bug {
         m.cpu.halt_bug = false
@@ -582,7 +600,7 @@ priv fn execute(mut m: Machine) -> u32 {
             4
         }
         0xC0 | 0xC8 | 0xD0 | 0xD8 => {
-            if cond(m.cpu, (op >> 3) & 3) { bus_cycle(mut m); m.cpu.pc = pop16(mut m); 20 } else { 8 }
+            if cond(m.cpu, (op >> 3) & 3) { clock_bus(mut m, 4); m.cpu.pc = pop16(mut m); 20 } else { 8 }
         }
         0xC1 => { let v = pop16(mut m); set_bc(mut m.cpu, v); 12 }
         0xC2 | 0xCA | 0xD2 | 0xDA => {

@@ -37,8 +37,14 @@ priv fn timer_sig(div_cnt: u16, tac: u8) -> bool {
     (div_cnt & bit) != 0
 }
 
-@overflow(wrap)
-priv fn timer_inc_tima(mut m: Machine) {
+/// Returns the falling edge caused by changing the timer's input.
+pub fn timer_control(mut m: Machine, val: u8) -> bool {
+    let old = timer_sig(m.div_cnt, m.tac)
+    m.tac = val & 7
+    return old && !timer_sig(m.div_cnt, m.tac) && (!m.cart.cgb || (val & 4) != 0)
+}
+
+pub fn timer_inc_tima(mut m: Machine) {
     let next = m.tima.to_u16() + 1
     if next >= 256 {
         m.tima = 0
@@ -57,28 +63,37 @@ pub fn reset_divider(mut m: Machine) {
     m.div_cnt = 0
 }
 
-/// OAM DMA starts after one M-cycle, then transfers one byte per M-cycle.
+/// The first byte owns the bus two M-cycles after FF46 is written. A
+/// restart leaves the old transfer running during the intervening cycle.
 pub fn oam_dma_step(mut m: Machine, cpu_t: u32) {
-    let steps = std.num.min(cpu_t / 4, m.dma_left)
-    let page = m.dma_page.to_u16() << 8
-    for _ in 0..steps {
+    for _ in 0..(cpu_t / 4) {
+        if m.dma_start != 0 {
+            m.dma_start -= 1
+            if m.dma_start == 0 {
+                let page = m.dma_page
+                m.dma_src = if !m.cart.cgb && page >= 0xE0 { page - 0x20 } else { page }
+                m.dma_left = 161
+            }
+        }
+        if m.dma_left == 0 { continue }
         m.dma_left -= 1
-        if m.dma_left == 160 { continue }
-        let i = 159 - m.dma_left
-        let v = bus_read(m, page + i.to_u16())
+        if m.dma_left == 0 { break }
+        let i = 160 - m.dma_left
+        let src = (m.dma_src.to_u16() << 8) + i.to_u16()
+        let v = bus_read(m, src)
         m.ppu.oam[i.to_u64()] = v
     }
 }
 
-priv fn dma_bus(page: u8) -> u8 {
-    if page < 0x80 { 0 } else if page < 0xA0 { 1 } else if page < 0xC0 { 0 } else { 2 }
+// VRAM has its own bus. Only CGB also separates WRAM from the cartridge.
+priv fn dma_bus(page: u8, cgb: bool) -> u8 {
+    if page >= 0x80 && page < 0xA0 { 1 } else if cgb && page >= 0xC0 { 2 } else { 0 }
 }
 
 priv fn dma_blocked(m: Machine, addr: u16) -> bool {
-    if m.dma_left == 0 || m.dma_left > 160 || addr >= 0xFF80 || addr == 0xFF46 { return false }
-    if !m.cart.cgb { return true }
-    if addr >= 0xFE00 { return addr < 0xFF00 }
-    dma_bus(m.dma_page) == dma_bus((addr >> 8).to_u8())
+    if m.dma_left == 0 || addr >= 0xFF00 { return false }
+    if addr >= 0xFE00 { return true }
+    dma_bus(m.dma_src, m.cart.cgb) == dma_bus((addr >> 8).to_u8(), m.cart.cgb)
 }
 
 @overflow(wrap)
@@ -184,11 +199,7 @@ priv fn io_write(mut m: Machine, addr: u16, val: u8) {
             m.tma = val
             if m.timer_reloaded { m.tima = val }
         }
-        0xFF07 => {
-            let prev = timer_sig(m.div_cnt, m.tac)
-            m.tac = val & 0x07
-            if prev && !timer_sig(m.div_cnt, m.tac) && (!m.cart.cgb || (val & 4) != 0) { timer_inc_tima(mut m) }
-        }
+        0xFF07 => { if timer_control(mut m, val) { timer_inc_tima(mut m) } }
         0xFF0F => { m.if_reg = val & 0x1F }
         0xFF40 => {
             let irq = ppu_write_lcdc(mut m.ppu, val)
@@ -209,7 +220,7 @@ priv fn io_write(mut m: Machine, addr: u16, val: u8) {
         }
         0xFF46 => {
             m.dma_page = val
-            m.dma_left = 161
+            m.dma_start = 2
         }
         0xFF47 => { ppu_write_bgp(mut m.ppu, val) }
         0xFF48 => { ppu_write_obp0(mut m.ppu, val) }
