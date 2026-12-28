@@ -1,0 +1,161 @@
+/// Types, colors, and fixed-size state for the Bloody Poker Wasm renderer.
+namespace poker
+
+pub const MAX_PIXELS: u64 = 4200000
+pub const FONT_CAP: u64 = 600000
+pub const MAX_SEATS: u64 = 6
+pub const CARD_NONE: u8 = 255
+pub const TEXT_SMALL: u64 = 32
+
+pub const F_SOUND: u32 = 1
+pub const F_REDUCED: u32 = 2
+
+// Street constants matching server JSON strings.
+pub const ST_LOBBY: u8 = 0
+pub const ST_PREFLOP: u8 = 1
+pub const ST_FLOP: u8 = 2
+pub const ST_TURN: u8 = 3
+pub const ST_RIVER: u8 = 4
+pub const ST_SHOWDOWN: u8 = 5
+
+// Bloodline monochrome stone + single crimson palette (0xAABBGGRR, matches menu/).
+pub const C_BG: u32 = 0xFF0D0D0D
+pub const C_DEEP: u32 = 0xFF101010
+pub const C_INK1: u32 = 0xFF3C3C3C
+pub const C_INK2: u32 = 0xFF868788
+pub const C_INK3: u32 = 0xFFE6E8EA
+pub const C_EDGE: u32 = 0xFF333333
+pub const C_SILVER: u32 = 0xFFBEBEBE
+pub const C_WHITE: u32 = 0xFFF2F2F2
+pub const C_GREY: u32 = 0xFF8C8C8C
+pub const C_DIM: u32 = 0xFF555555
+pub const C_LINE: u32 = 0xFF4A4A4A
+pub const C_RED: u32 = 0xFF3A21D7
+pub const C_RED_HI: u32 = 0xFF9C8CFF
+pub const C_RED_DK: u32 = 0xFF22107A
+pub const C_RED_BLK: u32 = 0xFF150A42
+pub const C_BONE: u32 = 0xFFDFE6E9
+pub const C_BONE_SH: u32 = 0xFFC5C9CC
+pub const C_INK: u32 = 0xFF0D0D0D
+
+@derive(Copy)
+pub struct FixedText {
+    pub data: [u8; 32] = [0; 32]
+    pub len: u8 = 0
+}
+
+pub fn FixedText.from_bytes(src: [u8]) -> FixedText {
+    let out = FixedText {}
+    let n = std.num.min(src.len(), TEXT_SMALL)
+    for i in 0..n {
+        out.data[i] = src[i]
+    }
+    out.len = n.to_u8()
+    out
+}
+
+pub fn FixedText.from_str(s: str) -> FixedText {
+    let b: [u8] = s
+    FixedText.from_bytes(b)
+}
+
+pub fn FixedText.slice(t: FixedText) -> [u8] {
+    t.data[0..t.len.to_u64()]
+}
+
+pub const ANIM_BUF_CAP: u64 = 262_144
+
+@derive(Copy)
+pub struct AnimPatch {
+    pub kind: u8 = 0
+    pub seat: u64 = 0
+    pub rel: u64 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+    pub off: u64 = 0
+}
+
+pub struct SeatView {
+    pub occupied: bool = false
+    pub is_cpu: bool = false
+    pub name: FixedText = FixedText {}
+    pub stack: u64 = 0
+    pub bet: u64 = 0
+    pub folded: bool = false
+    pub all_in: bool = false
+    pub busted: bool = false
+    pub has_cards: bool = false
+    pub revealed: bool = false
+    pub hole0: u8 = CARD_NONE
+    pub hole1: u8 = CARD_NONE
+    pub last_action: FixedText = FixedText {}
+    pub won: u64 = 0
+    pub hand_name: FixedText = FixedText {}
+}
+
+pub struct TableState {
+    pub loaded: bool = false
+    pub code: FixedText = FixedText {}
+    pub viewer_seat: u8 = 0
+    pub max_seats: u8 = 6
+    pub starting_stack: u64 = 1000
+    pub hand_no: u64 = 0
+    pub rev: u64 = 0
+    pub street: u8 = ST_LOBBY
+    pub dealer: u8 = 0
+    pub turn: i32 = -1
+    pub pot: u64 = 0
+    pub awaiting_bandar: bool = false
+    pub awaiting_cpu: bool = false
+    pub awaiting_actor: FixedText = FixedText {}
+    pub community: [u8; 5] = [CARD_NONE; 5]
+    pub community_len: u64 = 0
+    pub best5: [u8; 5] = [CARD_NONE; 5]
+    pub best5_len: u64 = 0
+    pub winners: [u8; 6] = [0; 6]
+    pub winner_hand: FixedText = FixedText {}
+    pub last_jev_summary: FixedText = FixedText {}
+    pub last_jev_conf: u64 = 0
+    pub seats: [SeatView; 6] = [SeatView {}, SeatView {}, SeatView {}, SeatView {}, SeatView {}, SeatView {}]
+}
+
+pub fn TableState.new() -> TableState {
+    TableState {}
+}
+
+@overflow(wrap)
+pub fn hash2(a: i32, b: i32) -> i32 {
+    let v = (a.to_u32() * 0x9E3779B9) ^ (b.to_u32() * 0x7FEB352D)
+    let w = (v ^ (v >> 15)) * 0x2C1B3C6D
+    ((w ^ (w >> 13)) % 1024).to_i32()
+}
+
+pub fn card_from_ascii(b: [u8]) -> u8 {
+    if b.len() != 2 { return CARD_NONE }
+    let rank: u8 = match b[0] {
+        '2' => 0
+        '3' => 1
+        '4' => 2
+        '5' => 3
+        '6' => 4
+        '7' => 5
+        '8' => 6
+        '9' => 7
+        'T' | 't' => 8
+        'J' | 'j' => 9
+        'Q' | 'q' => 10
+        'K' | 'k' => 11
+        'A' | 'a' => 12
+        _ => return CARD_NONE,
+    }
+    let suit: u8 = match b[1] {
+        's' | 'S' => 0
+        'h' | 'H' => 1
+        'd' | 'D' => 2
+        'c' | 'C' => 3
+        _ => return CARD_NONE,
+    }
+    suit * 13 + rank
+}

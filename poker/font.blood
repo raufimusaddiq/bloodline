@@ -1,0 +1,167 @@
+/// BSDF distance-field font renderer (shares web/text.sdf with menu.wasm).
+namespace poker
+
+pub struct Font {
+    pub data: Vec<u8>
+    pub ok: bool = false
+    pub count: i32 = 0
+    pub cw: i32 = 0
+    pub ch: i32 = 0
+    pub base: i32 = 0
+    pub adv: f32 = 24.0
+    pub spread: f32 = 6.0
+}
+
+pub fn Font.new() -> Font { Font { data: Vec.filled(FONT_CAP, 0) } }
+
+priv fn le16(b: [u8], at: u64) -> i32 {
+    b[at].to_i32() + b[at + 1].to_i32() * 256
+}
+
+pub fn Font.load(mut f: Font, b: [u8]) -> bool {
+    if b.len() < 24 || b.len() > FONT_CAP { return false }
+    if b[0] != 'B' || b[1] != 'S' || b[2] != 'D' || b[3] != 'F' { return false }
+    let first = le16(b, 4)
+    let count = le16(b, 6)
+    let cw = le16(b, 8)
+    let ch = le16(b, 10)
+    let em = le16(b, 12)
+    let base = le16(b, 14)
+    let adv = le16(b, 16)
+    let spread = le16(b, 18)
+    if first != 32 || count < 1 || count > 128 || em != 48 { return false }
+    if cw < 2 || cw > 128 || ch < 2 || ch > 128 || base < 0 || base > ch { return false }
+    if adv < 256 || adv > 25600 || spread < 1 || spread > 32 { return false }
+    if b.len() != 24 + (count * cw * ch).to_u64() { return false }
+    let _ = std.slice.copy_from(mut f.data.items.slice_mut(0, b.len()), b)
+    f.count = count
+    f.cw = cw
+    f.ch = ch
+    f.base = base
+    f.adv = adv.to_f32() / 256.0
+    f.spread = spread.to_f32()
+    f.ok = true
+    true
+}
+
+pub fn glyph_count(s: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s[i] < 0x80 || s[i] >= 0xC0 { n += 1 } }
+    n
+}
+
+pub fn Font.width(f: Font, chars: u64, px: f32) -> f32 {
+    if chars == 0 { return 0.0 }
+    chars.to_u32().to_f32() * (f.adv * px / 48.0)
+}
+
+priv fn draw_glyph(mut c: Canvas, f: Font, g: i32, pen: f32, baseline: i32, px: f32, col: u32, weight: f32) {
+    let k = px / 48.0
+    let inv_k = 48.0 / px
+    let left = pen - f.spread * k
+    let top = baseline.to_f32() - f.base.to_f32() * k
+    let cw = f.cw
+    let ch = f.ch
+    let x0 = std.num.max(std.f32.floor(left).to_i32(), 0)
+    let x1 = std.num.min(std.f32.ceil(left + cw.to_f32() * k).to_i32(), c.w)
+    let y0 = std.num.max(std.f32.floor(top).to_i32(), 0)
+    let y1 = std.num.min(std.f32.ceil(top + ch.to_f32() * k).to_i32(), c.h)
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let glyph_off = 24 + g * ch * cw
+    let scale_s = (f.spread / 127.0) * k
+    let bias = (-128.0 / 127.0 * f.spread + weight) * k + 0.5
+    let stride = c.w.to_u64()
+    let u0 = (x0.to_f32() + 0.5 - left) * inv_k - 0.5
+    let y = y0
+    while y < y1 {
+        let v = (y.to_f32() + 0.5 - top) * inv_k - 0.5
+        let vy = std.f32.floor(v)
+        let fy = v - vy
+        let inv_fy = 1.0 - fy
+        let iy = vy.to_i32()
+        let r0_ok = iy >= 0 && iy < ch
+        let r1_ok = iy + 1 >= 0 && iy + 1 < ch
+        let r0_off = glyph_off + iy * cw
+        let r1_off = r0_off + cw
+        let dst_row = y.to_u64() * stride
+        let u = u0
+        let x = x0
+        while x < x1 {
+            let ux = std.f32.floor(u)
+            let fx = u - ux
+            let inv_fx = 1.0 - fx
+            let ix = ux.to_i32()
+            let c0_ok = ix >= 0 && ix < cw
+            let c1_ok = ix + 1 >= 0 && ix + 1 < cw
+            let s: f32 = 0.0
+            if r0_ok {
+                let t00: f32 = if c0_ok { f.data[(r0_off + ix).to_u64()].to_f32() } else { 0.0 }
+                let t10: f32 = if c1_ok { f.data[(r0_off + ix + 1).to_u64()].to_f32() } else { 0.0 }
+                s += (t00 * inv_fx + t10 * fx) * inv_fy
+            }
+            if r1_ok {
+                let t01: f32 = if c0_ok { f.data[(r1_off + ix).to_u64()].to_f32() } else { 0.0 }
+                let t11: f32 = if c1_ok { f.data[(r1_off + ix + 1).to_u64()].to_f32() } else { 0.0 }
+                s += (t01 * inv_fx + t11 * fx) * fy
+            }
+            let alpha = s * scale_s + bias
+            if alpha > 0.0 {
+                let ai = (std.f32.min(alpha, 1.0) * 256.0).to_i32()
+                let idx = dst_row + x.to_u64()
+                if ai >= 256 {
+                    c.px[idx] = col
+                } else if ai > 0 {
+                    c.px[idx] = mix(c.px[idx], col, ai.to_u32())
+                }
+            }
+            u += inv_k
+            x += 1
+        }
+        y += 1
+    }
+}
+
+pub fn draw_text(mut c: Canvas, f: Font, s: [u8], x: f32, baseline: i32, px: f32, col: u32, weight: f32) {
+    if !(px >= 1.0 && px <= 256.0) { return }
+    let step = f.adv * px / 48.0
+    let pen = x
+    for i in 0..s.len() {
+        let raw = s[i]
+        if raw >= 0x80 && raw < 0xC0 { continue }
+        let b = if raw >= 127 { '?' } else if raw < 32 { ' ' } else { raw }
+        let g = b.to_i32() - 32
+        if b != ' ' && pen + step + f.spread * (px / 48.0) > 0.0 {
+            if f.ok && g < f.count {
+                draw_glyph(mut c, f, g, pen, baseline, px, col, weight)
+            } else {
+                c.rect(pen.to_i32(), baseline - (px * 0.35).to_i32(), std.num.max((step * 0.72).to_i32(), 1), std.num.max((px * 0.14).to_i32(), 1), col)
+            }
+        }
+        pen += step
+        if pen >= c.w.to_f32() { return }
+    }
+}
+
+pub fn draw_text_center(mut c: Canvas, f: Font, s: [u8], cx: f32, baseline: i32, px: f32, col: u32, weight: f32) {
+    draw_text(mut c, f, s, cx - f.width(glyph_count(s), px) * 0.5, baseline, px, col, weight)
+}
+
+pub fn format_u64(val: u64, mut out: [u8; 24]) -> u64 {
+    if val == 0 {
+        out[0] = '0'
+        return 1
+    }
+    let tmp: [u8; 24] = [0; 24]
+    let n: u64 = 0
+    let v = val
+    while v > 0 && n < 24 {
+        tmp[n] = (48u64 + (v % 10)).to_u8()
+        v /= 10
+        n += 1
+    }
+    for i in 0..n {
+        out[i] = tmp[n - 1 - i]
+    }
+    n
+}

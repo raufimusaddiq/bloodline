@@ -65,7 +65,7 @@ pub fn exp_key(handle: u64, code: u32) {
 pub fn exp_focus(handle: u64, i: u32) {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
     defer { std.hot.box_put(handle, move s) }
-    set_focus(mut s, i.to_u64(), false)
+    set_focus(mut s, i.to_u64(), true)
 }
 
 @export("tick")
@@ -180,4 +180,3 @@ pub fn exp_read_sound(handle: u64, mut out: [f32]) -> u32 {
     defer { std.hot.box_put(handle, move s) }
     take_sound(mut s, mut out).to_u32()
 }
-

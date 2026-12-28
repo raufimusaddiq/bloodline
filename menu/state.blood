@@ -47,6 +47,7 @@ pub struct State {
     pub flow3: f32 = 0.0
     pub flow4: f32 = 0.0
     pub flow5: f32 = 0.0
+    pub flow6: f32 = 0.0
     pub step: i32 = 0
 }
 
@@ -110,7 +111,7 @@ pub fn set_font(mut s: State, slot: u32, bytes: [u8]) -> bool {
 }
 
 pub fn show(mut s: State, screen: u32) {
-    if screen < HOME || screen > GBC { return }
+    if screen < HOME || screen > BOARD { return }
     if screen == s.at {
         if screen == LOADING {
             s.since = 0.0
@@ -126,6 +127,7 @@ pub fn show(mut s: State, screen: u32) {
     if screen == NES { s.console = 3 }
     if screen == SNES { s.console = 4 }
     if screen == GBC { s.console = 5 }
+    if screen == BOARD { s.console = 6 }
     let from = s.at
     s.at = screen
     s.since = 0.0
@@ -153,6 +155,7 @@ pub fn show(mut s: State, screen: u32) {
         s.flow3 = if c == 3 { 1.0 } else { 0.0 }
         s.flow4 = if c == 4 { 1.0 } else { 0.0 }
         s.flow5 = if c == 5 { 1.0 } else { 0.0 }
+        s.flow6 = if c == 6 { 1.0 } else { 0.0 }
     }
     repaint(mut s)
     if screen == MESSAGE { s.play(S_ALERT) }
@@ -161,6 +164,7 @@ pub fn show(mut s: State, screen: u32) {
 pub fn set_flags(mut s: State, bits: u32) {
     if bits == s.flags { return }
     s.flags = bits
+    if (bits & F_SOUND) == 0 { s.sounds.pending = NO_SOUND }
     if s.reduced() { s.pour.stop() }
     let focus = s.focus
     plan_layout(mut s)
@@ -214,6 +218,9 @@ pub fn activate(mut s: State, i: u64) {
     else if a == A_NES { show(mut s, NES) }
     else if a == A_SNES { show(mut s, SNES) }
     else if a == A_GBC { show(mut s, GBC) }
+    else if a == A_EMULATORS { show(mut s, HOME) }
+    else if a == A_BOARD_GAMES { show(mut s, BOARD) }
+    else if a == A_POKER { s.console = 6 }
     else if a == A_SAVES { show(mut s, SAVES) }
     else if a == A_BACK {
         let to = if s.at == SAVES { s.saves_from } else { HOME }
@@ -222,7 +229,7 @@ pub fn activate(mut s: State, i: u64) {
         let to = s.message_from
         show(mut s, to)
     } else if a == A_QUIT {
-        let to = match s.console { 2 => GBA, 3 => NES, 4 => SNES, 5 => GBC, _ => PS1 }
+        let to = match s.console { 2 => GBA, 3 => NES, 4 => SNES, 5 => GBC, 6 => BOARD, _ => PS1 }
         show(mut s, to)
     }
 }
@@ -234,7 +241,7 @@ pub fn key(mut s: State, code: u32) {
         return
     }
     if code == K_BACK {
-        let want = if s.at == PAUSE { A_RESUME } else if s.at == MESSAGE { A_OK } else { A_BACK }
+        let want = if s.at == PAUSE { A_RESUME } else if s.at == MESSAGE { A_OK } else if s.at == BOARD { A_EMULATORS } else { A_BACK }
         for i in 0..n {
             if s.items[i].action == want {
                 activate(mut s, i)
@@ -247,25 +254,30 @@ pub fn key(mut s: State, code: u32) {
     let cols = std.num.max(s.plan.cols, 1)
     let back = code == K_UP || code == K_LEFT
     if s.at == HOME {
+        let gn: u64 = 5
         let vertical = code == K_UP || code == K_DOWN
-        if vertical && cols == n { return }
+        if s.focus >= gn {
+            set_focus(mut s, 0, true)
+            return
+        }
+        if vertical && cols == gn { return }
         let next = if vertical {
             if code == K_DOWN {
-                if s.focus + cols < n { s.focus + cols }
-                else if (s.focus / cols) < ((n - 1) / cols) { n - 1 }
+                if s.focus + cols < gn { s.focus + cols }
+                else if (s.focus / cols) < ((gn - 1) / cols) { gn - 1 }
                 else { s.focus % cols }
             } else {
                 if s.focus >= cols { s.focus - cols }
                 else {
-                    let last_row = ((n - 1) / cols) * cols
-                    std.num.min(last_row + (s.focus % cols), n - 1)
+                    let last_row = ((gn - 1) / cols) * cols
+                    std.num.min(last_row + (s.focus % cols), gn - 1)
                 }
             }
         } else {
             let row = (s.focus / cols) * cols
-            let row_len = std.num.min(cols, n - row)
+            let row_len = std.num.min(cols, gn - row)
             if row_len <= 1 {
-                (s.focus + (if back { n - 1 } else { 1 })) % n
+                (s.focus + (if back { gn - 1 } else { 1 })) % gn
             } else {
                 row + (s.focus - row + (if back { row_len - 1 } else { 1 })) % row_len
             }

@@ -3,12 +3,12 @@
 (() => {
 "use strict";
 const base = new URL(".", document.currentScript.src);
-const SCREENS = { home: 1, psx: 2, gba: 3, pause: 4, saves: 5, message: 6, loading: 7, nes: 8, snes: 9, gbc: 10 };
+const SCREENS = { home: 1, psx: 2, gba: 3, pause: 4, saves: 5, message: 6, loading: 7, nes: 8, snes: 9, gbc: 10, board: 11 };
 const FLAGS = { bios: 1, sound: 2, fullscreen: 4, still: 8, resume: 16, sticks: 32, analog: 64, disc: 128, picture: 256, twice: 512, four: 1024 };
 const SLOTS = { message: 0, game: 1 };
 const KEYS = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Escape: 6 };
 const ACTIONS = [null, "psx", "gba", "open", "biosLoad", "biosRemove", "saves", "back", "resume", "reset", "sound",
-  "fullscreen", "home", "export", "import", "ok", "analog", "disc", "picture", "nes", "snes", "gbc"];
+  "fullscreen", "home", "export", "import", "ok", "analog", "disc", "picture", "nes", "snes", "gbc", "emulators", "board", "poker"];
 // font(slot, bytes), once at start: slot 0 is the one font the menu uses.
 const FONTS = ["text.sdf"];
 const SOUND_FRAMES = 48000;
@@ -104,7 +104,7 @@ function show(name, state) {
     if (changed || opening) x.show(h, SCREENS[name]);
     frame(0);
     // Blood may have switched screens while handling the action, ahead of show().
-    const heading = { home: "Bloodline: choose a console", pause: "Paused", saves: "Saves",
+    const heading = { home: "Bloodline: choose a console", board: "Bloodline: board games", pause: "Paused", saves: "Saves",
       loading: "Loading", message: state.message }[name] || name.toUpperCase();
     const moved = title.textContent !== heading;
     if (moved) title.textContent = heading;

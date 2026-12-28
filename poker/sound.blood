@@ -1,0 +1,114 @@
+/// Synthesised 48 kHz stereo SFX for Bloody Poker cards, chips, Bandar pulse, and showdown.
+namespace poker
+
+pub const SFX_DEAL: u64 = 0
+pub const SFX_CHIP: u64 = 1
+pub const SFX_CHECK: u64 = 2
+pub const SFX_FOLD: u64 = 3
+pub const SFX_ALLIN: u64 = 4
+pub const SFX_WIN: u64 = 5
+pub const SFX_BANDAR: u64 = 6
+pub const SFX_NONE: u64 = 7
+pub const SFX_MAX_FRAMES: u64 = 24000
+
+priv const SFX_FRAMES: [u64; 7] = [3600, 4800, 2600, 5200, 20000, 24000, 11000]
+priv const SFX_STARTS: [u64; 7] = [0, 3600, 8400, 11000, 16200, 36200, 60200]
+
+pub struct Sounds {
+    pub data: Vec<f32>
+    pub pending: u64 = 7
+}
+
+@derive(Copy)
+priv struct Voice {
+    from: f32
+    to: f32
+    level: f32
+    noise: f32
+    fall: f32
+    start: u64
+    len: u64
+}
+
+@overflow(wrap)
+priv fn step_seed(s: u32) -> u32 { s * 1664525 + 1013904223 }
+
+priv fn add_voice(mut data: Vec<f32>, clip: u64, v: Voice) {
+    let total = SFX_FRAMES[clip]
+    let base = SFX_STARTS[clip]
+    let len_f = v.len.to_f32()
+    let inv_len = 1.0 / len_f
+    let step_decay = std.f32.exp(-v.fall * inv_len)
+    let decay: f32 = 1.0
+    let hz_span = v.to - v.from
+    let dry = (1.0 - v.noise) * v.level
+    let wet = 2.0 * v.noise * v.level
+    let phase: f32 = 0.0
+    let low: f32 = 0.0
+    let seed: u32 = 0x51A79E1 + clip.to_u32() * 991 + v.start.to_u32()
+    let k: f32 = 0.0
+    for i in 0..v.len {
+        let at = v.start + i
+        if at >= total { return }
+        let hz = v.from + hz_span * k
+        phase += hz * (1.0 / 48000.0)
+        if phase >= 1.0 { phase -= 1.0 }
+        seed = step_seed(seed)
+        let white = (seed >> 16).to_f32() * (1.0 / 32768.0) - 1.0
+        low += (white - low) * 0.22
+        let fade = std.f32.min(i.to_f32() * (1.0 / 72.0), 1.0) * std.f32.min((v.len - i).to_f32() * (1.0 / 180.0), 1.0)
+        let env = decay * fade
+        let tone = std.f32.sin(phase * 6.2831853)
+        let y = (tone * dry + low * wet) * env
+        let idx = (base + at) * 2
+        data[idx] += y
+        data[idx + 1] += y
+        decay *= step_decay
+        k += inv_len
+    }
+}
+
+pub fn Sounds.new() -> Sounds {
+    let data: Vec<f32> = Vec.filled(144000, 0.0)
+    // Crisp card flick.
+    add_voice(mut data, SFX_DEAL, Voice { from: 980.0, to: 320.0, level: 0.24, noise: 0.85, fall: 6.5, start: 0, len: 3400 })
+    // Ceramic chip clink.
+    add_voice(mut data, SFX_CHIP, Voice { from: 2100.0, to: 1850.0, level: 0.22, noise: 0.25, fall: 8.0, start: 0, len: 2200 })
+    add_voice(mut data, SFX_CHIP, Voice { from: 2650.0, to: 2300.0, level: 0.16, noise: 0.2, fall: 7.0, start: 1300, len: 2800 })
+    // Stone check knock.
+    add_voice(mut data, SFX_CHECK, Voice { from: 190.0, to: 110.0, level: 0.35, noise: 0.4, fall: 7.0, start: 0, len: 2400 })
+    // Muted fold drop.
+    add_voice(mut data, SFX_FOLD, Voice { from: 240.0, to: 90.0, level: 0.24, noise: 0.65, fall: 5.5, start: 0, len: 4800 })
+    // Deep crimson all-in gong.
+    add_voice(mut data, SFX_ALLIN, Voice { from: 92.0, to: 48.0, level: 0.6, noise: 0.2, fall: 3.6, start: 0, len: 19500 })
+    add_voice(mut data, SFX_ALLIN, Voice { from: 184.0, to: 140.0, level: 0.25, noise: 0.15, fall: 4.0, start: 0, len: 14000 })
+    // Dark blood win chord.
+    add_voice(mut data, SFX_WIN, Voice { from: 220.0, to: 220.0, level: 0.3, noise: 0.0, fall: 3.0, start: 0, len: 22000 })
+    add_voice(mut data, SFX_WIN, Voice { from: 277.0, to: 277.0, level: 0.24, noise: 0.0, fall: 3.2, start: 1800, len: 20000 })
+    add_voice(mut data, SFX_WIN, Voice { from: 440.0, to: 440.0, level: 0.2, noise: 0.0, fall: 3.5, start: 3600, len: 18000 })
+    // Blind Bandar pulse.
+    add_voice(mut data, SFX_BANDAR, Voice { from: 138.0, to: 104.0, level: 0.3, noise: 0.3, fall: 4.2, start: 0, len: 10500 })
+    for i in 0u64..144000 {
+        let v = data[i]
+        if v > 1.0 { data[i] = 1.0 } else if v < -1.0 { data[i] = -1.0 }
+    }
+    Sounds { data }
+}
+
+pub fn play_sfx(mut s: State, clip: u64) {
+    if (s.flags & F_SOUND) == 0 || clip >= SFX_NONE { return }
+    s.sounds.pending = clip
+}
+
+pub fn take_sound(mut s: State, mut out: [f32]) -> u64 {
+    let clip = s.sounds.pending
+    if clip >= SFX_NONE { return 0 }
+    let frames = SFX_FRAMES[clip]
+    let need = frames * 2
+    if out.len() < need { return 0 }
+    s.sounds.pending = SFX_NONE
+    if (s.flags & F_SOUND) == 0 { return 0 }
+    let base = SFX_STARTS[clip] * 2
+    let _ = std.slice.copy_from(mut out[0..need], s.sounds.data.view_of()[base..(base + need)])
+    frames
+}

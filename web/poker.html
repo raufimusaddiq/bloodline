@@ -1,0 +1,186 @@
+<div id="pk-shell">
+  <header id="pk-top">
+    <button type="button" id="pk-exit" class="pk-btn compact">← Board</button>
+    <span class="pk-title">Bloody Poker</span>
+    <span id="pk-room-pill" class="pk-badge" hidden></span>
+    <span id="pk-jev-pill" class="pk-badge hide-sm">Jev · Bandar</span>
+    <span class="pk-grow"></span>
+    <button type="button" id="pk-ledger-btn" class="pk-btn compact">Log</button>
+    <button type="button" id="pk-mute" class="pk-btn compact">Sound</button>
+  </header>
+  <div id="pk-alert" role="alert" hidden>
+    <span id="pk-alert-text"></span>
+    <button type="button" id="pk-retry" class="pk-btn compact primary">Retry Jev</button>
+  </div>
+  <div id="pk-stage">
+    <canvas id="pk-canvas" role="img" aria-label="Bloody Poker table"></canvas>
+    <aside id="pk-ledger" hidden>
+      <h3>Chip Ledger</h3>
+      <p id="pk-jev-stats" hidden></p>
+      <ul id="pk-ledger-list"></ul>
+    </aside>
+    <div id="pk-lobby">
+      <div class="pk-panel" id="pk-lobby-setup">
+        <h2>Bloody Poker</h2>
+        <p class="pk-sub">Texas Hold’em with play chips. Jev plays the bots and picks the board from shuffled cards. The dealer can’t see your hand.</p>
+        <div class="pk-modes" role="tablist">
+          <button type="button" class="pk-mode on" id="pk-mode-cpu" role="tab" aria-selected="true">Vs Jev</button>
+          <button type="button" class="pk-mode" id="pk-mode-online" role="tab" aria-selected="false">Host Room</button>
+          <button type="button" class="pk-mode" id="pk-mode-join" role="tab" aria-selected="false">Join Room</button>
+        </div>
+        <div class="pk-grid">
+          <label class="pk-field full">Your name
+            <input id="pk-name" type="text" maxlength="20" value="Bloodline" placeholder="Your table name">
+          </label>
+        </div>
+        <div id="pk-create-box">
+          <div class="pk-grid">
+            <label class="pk-field" id="pk-cpu-wrap">Jev CPU opponents
+              <select id="pk-cpus">
+                <option value="1">1 CPU (Heads-Up)</option>
+                <option value="2">2 CPUs</option>
+                <option value="3" selected>3 CPUs (4-max)</option>
+                <option value="4">4 CPUs (5-max)</option>
+                <option value="5">5 CPUs (6-max)</option>
+              </select>
+            </label>
+            <label class="pk-field" id="pk-max-wrap" hidden>Max seats
+              <select id="pk-max">
+                <option value="2">2 Seats</option>
+                <option value="3">3 Seats</option>
+                <option value="4">4 Seats</option>
+                <option value="5">5 Seats</option>
+                <option value="6" selected>6 Seats</option>
+              </select>
+            </label>
+            <label class="pk-check" id="pk-humans-only-wrap" hidden>
+              <input id="pk-humans-only" type="checkbox" checked>
+              <span>Humans only</span>
+            </label>
+            <label class="pk-field" id="pk-online-cpus-wrap" hidden>Bot seats to fill
+              <select id="pk-online-cpus">
+                <option value="0" selected>0 Bots (Humans)</option>
+                <option value="1">1 Jev CPU</option>
+                <option value="2">2 Jev CPUs</option>
+                <option value="3">3 Jev CPUs</option>
+                <option value="4">4 Jev CPUs</option>
+              </select>
+            </label>
+            <label class="pk-check" id="pk-require-approval-wrap" hidden>
+              <input id="pk-require-approval" type="checkbox" checked>
+              <span>Host approval</span>
+            </label>
+            <label class="pk-field full" id="pk-online-password-wrap" hidden>Room password (optional)
+              <input id="pk-online-password" type="password" maxlength="128" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="Leave blank for no password">
+            </label>
+            <label class="pk-field">Starting chips
+              <select id="pk-stack">
+                <option value="500">500 chips</option>
+                <option value="1000" selected>1000 chips</option>
+                <option value="2500">2500 chips</option>
+                <option value="5000">5000 chips</option>
+              </select>
+            </label>
+            <label class="pk-field">Blinds
+              <select id="pk-blinds">
+                <option value="5/10">5 / 10 chips</option>
+                <option value="10/20" selected>10 / 20 chips</option>
+                <option value="25/50">25 / 50 chips</option>
+                <option value="50/100">50 / 100 chips</option>
+              </select>
+            </label>
+          </div>
+          <div class="pk-actions-row">
+            <button type="button" id="pk-create-btn" class="pk-btn primary">Deal Hand</button>
+          </div>
+        </div>
+        <div id="pk-join-box" hidden>
+          <div class="pk-grid">
+            <label class="pk-field full">Room code
+              <input id="pk-join-code" type="text" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="ABC123">
+            </label>
+            <label class="pk-field full" id="pk-join-password-wrap">Room password (if set)
+              <input id="pk-join-password" type="password" maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave blank if none">
+            </label>
+          </div>
+          <div class="pk-actions-row">
+            <button type="button" id="pk-join-btn" class="pk-btn primary">Join Room</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pk-panel" id="pk-lobby-pending" hidden>
+        <h2>Awaiting Approval</h2>
+        <div class="pk-room-hero">
+          <span class="pk-room-code" id="pk-pending-code">------</span>
+        </div>
+        <p class="pk-sub" id="pk-pending-note">Keep this tab open. You’ll take a seat when the host approves your request.</p>
+        <div class="pk-actions-row">
+          <button type="button" id="pk-pending-cancel" class="pk-btn danger">Cancel Request</button>
+        </div>
+      </div>
+
+      <div class="pk-panel" id="pk-lobby-wait" hidden>
+        <h2>Waiting Room</h2>
+        <div class="pk-room-hero">
+          <span class="pk-room-code" id="pk-wait-code">------</span>
+          <button type="button" id="pk-copy-link" class="pk-btn compact">Copy Invite</button>
+        </div>
+        <div class="pk-lobby-flags" id="pk-wait-flags" hidden></div>
+        <p class="pk-sub" id="pk-wait-note">Share the room code or invite link so players can take seats.</p>
+        <section class="pk-requests" id="pk-requests-wrap" hidden>
+          <h3 class="pk-section-title" id="pk-requests-title">Join Requests</h3>
+          <div class="pk-request-list" id="pk-requests-list" tabindex="-1"></div>
+        </section>
+        <div class="pk-seat-list" id="pk-wait-seats" tabindex="-1"></div>
+        <div class="pk-actions-row">
+          <button type="button" id="pk-ready-btn" class="pk-btn primary" aria-pressed="false" hidden>Ready</button>
+          <button type="button" id="pk-lock-btn" class="pk-btn" aria-pressed="false" hidden>Lock Room</button>
+          <button type="button" id="pk-start-btn" class="pk-btn primary">Start Hand</button>
+          <button type="button" id="pk-start-fill-btn" class="pk-btn">Fill w/ Jev CPUs</button>
+          <button type="button" id="pk-leave-wait-btn" class="pk-btn danger">Leave</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <footer id="pk-dock">
+    <div class="pk-status-line">
+      <span id="pk-status">Ready to deal.</span>
+      <span id="pk-hand-info"></span>
+    </div>
+    <div class="pk-raise-bar" id="pk-raise-bar" hidden>
+      <input type="range" id="pk-raise-slider" min="20" max="1000" step="1" value="40" aria-label="Play chip wager total">
+      <button type="button" class="pk-preset" data-preset="minRaiseTo">MIN</button>
+      <button type="button" class="pk-preset" data-preset="halfPotTo">1/2 POT</button>
+      <button type="button" class="pk-preset" data-preset="potTo">POT</button>
+      <button type="button" class="pk-preset" data-preset="maxBetTo">ALL-IN</button>
+    </div>
+    <div class="pk-controls" id="pk-controls">
+      <button type="button" id="pk-fold" class="pk-btn danger" disabled>Fold (F)</button>
+      <button type="button" id="pk-call" class="pk-btn" disabled>Check (C)</button>
+      <button type="button" id="pk-raise" class="pk-btn primary" disabled>Raise (R)</button>
+      <button type="button" id="pk-allin" class="pk-btn" disabled>All-In (A)</button>
+    </div>
+    <div class="pk-controls" id="pk-next-bar" hidden>
+      <button type="button" id="pk-next" class="pk-btn primary">Next Hand (Enter)</button>
+      <button type="button" id="pk-rebuy" class="pk-btn" hidden>Top Up Chips</button>
+      <button type="button" id="pk-new-table" class="pk-btn danger">Leave Table</button>
+    </div>
+  </footer>
+</div>
+<template id="pk-seat-template">
+  <div class="pk-seat-row">
+    <span class="pk-seat-who"></span>
+    <span class="pk-seat-side">
+      <span class="pk-tag"></span>
+      <button type="button" class="pk-btn compact danger pk-kick" data-action="kick">Kick</button>
+    </span>
+  </div>
+</template>
+<template id="pk-request-template">
+  <div class="pk-request-row">
+    <span class="pk-request-name"></span>
+    <button type="button" class="pk-btn compact primary" data-action="approve">Approve</button>
+    <button type="button" class="pk-btn compact danger" data-action="reject">Reject</button>
+  </div>
+</template>

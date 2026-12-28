@@ -1,0 +1,142 @@
+/// Room-store, lobby, rebuy revision and polling safety tests.
+namespace server
+
+priv fn rt_field(body: str, key: str) -> str {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return "" }
+    json_str(doc.root(), key, "")
+}
+
+priv fn rt_u64(body: str, key: str) -> u64 {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return 0 }
+    json_u64(doc.root(), key, 0)
+}
+
+priv fn rt_state_rev(body: str) -> u64 {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return 0 }
+    let .Some(state) = doc.root().get("state") else { return 0 }
+    json_u64(state, "rev", 0)
+}
+
+priv fn rt_seat_stack(body: str, seat: u64) -> u64 {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return 0 }
+    let .Some(state) = doc.root().get("state") else { return 0 }
+    let .Some(seats) = state.get("seats") else { return 0 }
+    let .Some(seat_node) = seats.at(seat) else { return 0 }
+    match seat_node.get("stack") {
+        .Some(v) => v.as_u64() ?? 0,
+        .None => 0,
+    }
+}
+
+priv fn ready_guest(code: str, token: str, joined: str) needs { http.App } {
+    let rev = rt_state_rev(joined)
+    let body = "{\"roomCode\":\"${code}\",\"action\":\"ready\",\"ready\":true,\"expectedRev\":${rev}}"
+    assert http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${token}", body).status == 200
+}
+
+test "non-host rebuy bumps table revision and is visible to polling" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let c = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"requireApproval\":false,\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":2}")
+        assert c.status == 201
+        let cbody = test_resp_str(c)
+        let code = rt_field(cbody, "roomCode")
+        let tok_a = rt_field(cbody, "seatToken")
+        let j = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Bob\"}")
+        assert j.status == 200
+        let jbody = test_resp_str(j)
+        let tok_b = rt_field(jbody, "seatToken")
+        ready_guest(code, tok_b, jbody)
+        let seat_b = rt_u64(jbody, "seat")
+        assert http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}").status == 200
+
+        let rev_before: u64 = rooms.with_mutex({ mut store =>
+            let .Some(ri) = store_find_mut(store, code) else { return 0 }
+            store.rooms[ri].street = ST_SHOWDOWN
+            store.rooms[ri].seats[seat_b].stack = 0
+            store.rooms[ri].seats[seat_b].busted = true
+            store.rooms[ri].rev
+        })
+        let poll_before = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}&rev=${rev_before}", "X-Seat-Token: ${tok_b}")
+        assert poll_before.status == 200
+        assert test_resp_str(poll_before).contains("\"unchanged\":true")
+
+        let rebuy = http.call(http.Method.Post, "/api/poker/rooms/next", "X-Seat-Token: ${tok_b}", "{\"roomCode\":\"${code}\",\"rebuy\":true}")
+        assert rebuy.status == 200
+        let rbody = test_resp_str(rebuy)
+        assert rt_state_rev(rbody) == rev_before + 1
+        assert rt_seat_stack(rbody, seat_b) == 1000
+
+        let poll_after = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}&rev=${rev_before}", "X-Seat-Token: ${tok_b}")
+        assert poll_after.status == 200
+        assert !test_resp_str(poll_after).contains("\"unchanged\":true")
+        assert rt_state_rev(test_resp_str(poll_after)) == rev_before + 1
+    }
+}
+
+test "room cap is kept and active tables are not evicted on the 65th room" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let now = now_ms()
+        rooms.with_mutex({ mut store =>
+            for i in 0..MAX_ROOMS {
+                let code = "ACT${i}"
+                let t = poker_new_table(code, "online", 2, 10, 20, 1000, now)
+                let _ = table_add_human(mut t, "A", "ta${i}")
+                let _ = table_add_human(mut t, "B", "tb${i}")
+                let _ = table_start_hand(mut t)
+                store.rooms.push(move t)
+            }
+        })
+        let full = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Late\",\"maxSeats\":2}")
+        assert full.status == 503
+        assert rt_field(test_resp_str(full), "code") == "server_full"
+        rooms.with_mutex({ mut store =>
+            assert store.rooms.len() == MAX_ROOMS
+            assert store_find_mut(store, "ACT0") is .Some(_)
+            assert store_find_mut(store, "ACT63") is .Some(_)
+        })
+    }
+}
+
+test "polling does not mutate on bad token and ignores ahead revision" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let c = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":2}")
+        let cbody = test_resp_str(c)
+        let code = rt_field(cbody, "roomCode")
+        let tok = rt_field(cbody, "seatToken")
+        let rev = rt_state_rev(cbody)
+        assert rev > 0
+        let marker: u64 = 424242
+        rooms.with_mutex({ mut store =>
+            let .Some(ri) = store_find_mut(store, code) else { return }
+            store.rooms[ri].last_touched_ms = marker
+        })
+        let bad = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}&rev=${rev}", "X-Seat-Token: wrong")
+        assert bad.status == 401
+        rooms.with_mutex({ mut store =>
+            let .Some(ri) = store_find_mut(store, code) else { return }
+            assert store.rooms[ri].last_touched_ms == marker
+        })
+        let ahead = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}&rev=${rev + 5}", "X-Seat-Token: ${tok}")
+        assert ahead.status == 200
+        assert test_resp_str(ahead).contains("\"unchanged\":true")
+        assert !test_resp_str(ahead).contains("\"state\"")
+        let stale = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}&rev=0", "X-Seat-Token: ${tok}")
+        assert stale.status == 200
+        assert !test_resp_str(stale).contains("\"unchanged\":true")
+        assert rt_state_rev(test_resp_str(stale)) == rev
+    }
+}
+
+test "table_add_human truncates non-ASCII names without splitting UTF-8" {
+    let t = poker_new_table("UTF888", "online", 2, 10, 20, 1000, 0)
+    assert table_add_human(mut t, "日本語日本語日本語日本語", "tok") is .Ok(_)
+    let name = t.seats[0].name
+    assert name.len() <= 20
+    assert name == "日本語日本語"
+}

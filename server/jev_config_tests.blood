@@ -1,0 +1,118 @@
+/// Configuration, secret-redaction, and client-wiring tests for the System One client.
+namespace server
+
+priv fn jev_cfg_test_request() -> JevRequest {
+    JevRequest {
+        role: "cpu",
+        actor: "The Butcher",
+        question_key: "action",
+        instructions: "Pick a move",
+        state_json: "{\"pot\":40}",
+        choices: [JevChoice { key: "fold", desc: "Fold" }, JevChoice { key: "call", desc: "Call" }],
+    }
+}
+
+test "Jev URL policy accepts exact LiteRouter and loopback stubs only" {
+    assert JEV_DEFAULT_URL == "http://literouter:20128/v1/systemone"
+    assert JEV_MODEL == "jev-latest"
+    assert jev_url_allowed(JEV_DEFAULT_URL)
+    assert jev_url_allowed("http://127.0.0.1:18080/v1/systemone")
+    assert jev_url_allowed("http://localhost:18080/v1/systemone")
+    assert jev_url_allowed("http://[::1]:18080/v1/systemone")
+
+    let refused: Vec<str> = [
+        "http://literouter:20129/v1/systemone",
+        "https://literouter:20128/v1/systemone",
+        "http://literouter.evil:20128/v1/systemone",
+        "http://evil.test:20128/v1/systemone",
+        "http://127.0.0.1.evil:18080/v1/systemone",
+        "http://127.0.0.1:18080/v1/systemone?x=1",
+        "http://user@127.0.0.1:18080/v1/systemone",
+        "http://@127.0.0.1:18080/v1/systemone",
+        "http://127.0.0.1:18080/v1/systemone/",
+        "http://127.0.0.1:18080/other",
+        "http://127.0.0.1:18080/v1/systemone#frag",
+        "not a url",
+    ]
+    for bad in refused { assert !jev_url_allowed(bad) }
+}
+
+test "Jev errors do not echo transport details, API keys, or disallowed choices" {
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.err(
+            http.Method.Post,
+            http.StubMatch.Any,
+            http.RequestError.Transport { detail: "secret-key leaked by transport" },
+        ))
+    let cfg = JevConfig {
+        url: "http://127.0.0.1:18080/v1/systemone",
+        api_key: "secret-key",
+        model: "jev-latest",
+    }
+    provide { http.Client.Stub(move stub), SystemOne.Http(cfg) } {
+        let detail: str = try {
+            let _ = SystemOne.decide(jev_cfg_test_request())?
+            ""
+        } catch {
+            JevError { detail } => detail,
+        }
+        assert detail == "System One request failed"
+        assert !detail.contains("secret-key")
+        assert !detail.contains("transport")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert (sent[0].headers.get("authorization") ?? "") == "Bearer secret-key"
+    }
+
+    let allowed: Vec<JevChoice> = [
+        JevChoice { key: "fold", desc: "Fold" },
+        JevChoice { key: "call", desc: "Call" },
+    ]
+    let body: Vec<u8> = std.bytes.of_str("{\"model\":\"jev-latest\",\"answers\":{\"action\":{\"choice\":\"secret-key\"}}}")
+    let detail: str = try {
+        let _ = jev_parse_response(body.view_of(), "action", allowed, "jev-latest")?
+        ""
+    } catch {
+        JevError { detail } => detail,
+    }
+    assert detail == "Jev returned disallowed choice"
+    assert !detail.contains("secret-key")
+
+    let ok_body: Vec<u8> = std.bytes.of_str("{\"model\":\"secret-key\",\"answers\":{\"action\":{\"choice\":\"call\",\"confidence\":0.8}}}")
+    let dec = jev_parse_response(ok_body.view_of(), "action", allowed, "jev-latest")?
+    assert dec.choice == "call"
+    assert dec.model == "jev-latest"
+    assert !dec.model.contains("secret-key")
+}
+
+test "SystemOne.Http rejects redirects without following or echoing Location" {
+    let hdrs = http.ClientHeaders.new()
+    hdrs.set("Location", "http://127.0.0.1:18081/steal?key=secret-key")?
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(
+            http.Method.Post,
+            http.StubMatch.Url { url: "http://127.0.0.1:18080/v1/systemone" },
+            302u16,
+            move hdrs,
+            [],
+        ))
+    let cfg = JevConfig {
+        url: "http://127.0.0.1:18080/v1/systemone",
+        api_key: "secret-key",
+        model: "jev-latest",
+    }
+    provide { http.Client.Stub(move stub), SystemOne.Http(cfg) } {
+        let detail: str = try {
+            let _ = SystemOne.decide(jev_cfg_test_request())?
+            ""
+        } catch {
+            JevError { detail } => detail,
+        }
+        assert detail == "System One returned HTTP 302"
+        assert !detail.contains("secret-key")
+        assert !detail.contains("steal")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].url == "http://127.0.0.1:18080/v1/systemone"
+    }
+}

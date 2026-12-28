@@ -51,7 +51,7 @@ priv fn check_screens(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
     resize(mut s, css_w, css_h, dpr)
     assert s.scale <= 2.0
     assert (s.screen.w * s.screen.h).to_u64() <= MAX_PIXELS
-    for screen in HOME..=GBC {
+    for screen in HOME..=BOARD {
         show(mut s, screen)
         tick(mut s, 100.0)
         if screen == HOME {
@@ -87,7 +87,7 @@ test "safe area keeps items inside the insets" {
     resize(mut s, 390.0, 844.0, 3.0)
     safe_area(mut s, 47.0, 20.0, 34.0, 20.0)
     let buf: [i32; 7] = [0; 7]
-    for screen in HOME..=GBC {
+    for screen in HOME..=BOARD {
         show(mut s, screen)
         for i in 0..s.plan.n {
             assert item_info(s, i, mut buf) == 1
@@ -212,7 +212,7 @@ test "fonts are checked before they are used" {
         let _ = set_font(mut s, 0, bad.view_of())
         bad[at] = keep
     }
-    for screen in HOME..=GBC {
+    for screen in HOME..=BOARD {
         show(mut s, screen)
         tick(mut s, 100.0)
     }
@@ -236,7 +236,7 @@ test "hostile input changes nothing it should not" {
     }
     resize(mut s, 390.0, 844.0, 2.0)
     safe_area(mut s, 0.0, 0.0, 0.0, 0.0)
-    let codes: [u32; 4] = [0, 11, 999, 4294967295]
+    let codes: [u32; 4] = [0, 12, 999, 4294967295]
     for c in codes {
         key(mut s, c)
         show(mut s, c)
@@ -251,7 +251,7 @@ test "hostile input changes nothing it should not" {
     set_text(mut s, 0, bad)
     set_text(mut s, 1, long)
     set_text(mut s, 9, bad)
-    for screen in HOME..=GBC {
+    for screen in HOME..=BOARD {
         show(mut s, screen)
         tick(mut s, 1000000.0)
         set_flags(mut s, 4294967295)
@@ -372,7 +372,7 @@ test "reduced motion holds the hall still" {
 
 @budget(max_heap_allocs: 0)
 priv fn run_frames(mut s: State) {
-    for screen in HOME..=GBC {
+    for screen in HOME..=BOARD {
         show(mut s, screen)
         for _ in 0..40 { tick(mut s, 33.0) }
         key(mut s, K_DOWN)
@@ -385,7 +385,7 @@ test "running allocates nothing" {
     resize(mut s, 390.0, 844.0, 2.0)
     set_flags(mut s, F_SOUND | F_RESUME)
     run_frames(mut s)
-    assert s.at == GBC
+    assert s.at == BOARD
 }
 
 test "shared pictures fill their size and take odd game pictures" {
@@ -411,10 +411,25 @@ test "shared pictures fill their size and take odd game pictures" {
     assert icon.w == 200 && icon.h == 200
 }
 
+test "board games section switches cleanly and launches Bloody Poker" {
+    let s = State.new()
+    resize(mut s, 1440.0, 900.0, 1.0)
+    press(mut s, A_BOARD_GAMES)
+    assert s.at == BOARD
+    assert take_action(mut s) == A_BOARD_GAMES
+    assert s.plan.n == 3
+    press(mut s, A_POKER)
+    assert take_action(mut s) == A_POKER
+    assert s.console == 6
+    key(mut s, K_BACK)
+    assert s.at == HOME
+    assert take_action(mut s) == A_EMULATORS
+}
+
 test "NES, SNES, and GBC navigation preserves home focus" {
     let s = State.new()
     resize(mut s, 1440.0, 900.0, 1.0)
-    assert s.plan.n == 5
+    assert s.plan.n == 7
     assert s.plan.cols == 5
     // 5x1 horizontal row cycles cleanly through all five consoles.
     key(mut s, K_RIGHT)
@@ -523,4 +538,29 @@ test "picker rows wrap independently and preserve selection across rotation and 
     check_layout(s, 568.0, 320.0)
     assert s.plan.cols == 1 && s.plan.a.u > 0.0
     assert s.items[3].y + s.items[3].h <= 470
+}
+
+test "moving off a settled altar plays once, and mute discards a pending cue" {
+    let s = State.new()
+    resize(mut s, 960.0, 610.0, 1.0)
+    set_flags(mut s, F_SOUND)
+    show(mut s, HOME)
+    let n = SOUND_MAX_FRAMES * 2
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    for _ in 0..13 { tick(mut s, 100.0) }
+    assert s.flow1 == 1.0
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == 0
+    key(mut s, K_RIGHT)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == CLIP_FRAMES[S_MOVE]
+    assert (for i in 4000u64..8000 { if std.f32.abs(out[i]) > 0.003 { break true } } else { false })
+    for _ in 0..13 { tick(mut s, 100.0) }
+    let target = s.items[0]
+    pointer(mut s, (target.x + 2).to_f32(), (target.y + 2).to_f32(), 0)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == CLIP_FRAMES[S_MOVE]
+    pointer(mut s, (target.x + 2).to_f32(), (target.y + 2).to_f32(), 0)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == 0
+    key(mut s, K_RIGHT)
+    set_flags(mut s, 0)
+    set_flags(mut s, F_SOUND)
+    assert take_sound(mut s, mut out.items.slice_mut(0, n)) == 0
 }

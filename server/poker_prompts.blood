@@ -1,0 +1,352 @@
+namespace server
+
+/// Public, name-free action tokens for the current-hand history.
+pub const HE_SB: u8 = 1
+pub const HE_BB: u8 = 2
+pub const HE_FOLD: u8 = 3
+pub const HE_CHECK: u8 = 4
+pub const HE_CALL: u8 = 5
+pub const HE_BET: u8 = 6
+pub const HE_RAISE: u8 = 7
+pub const HE_ALLIN: u8 = 8
+pub const HE_DEAL: u8 = 9
+pub const HE_WIN: u8 = 10
+pub const HE_LEAVE: u8 = 11
+
+/// One compact public event in the current hand. Seat is the anonymous id.
+@derive(Copy)
+pub struct HandEvent {
+    pub seq: u64 = 0
+    pub street: u8 = 0
+    pub seat: u8 = NO_SEAT
+    pub kind: u8 = 0
+    pub amount: u64 = 0
+    pub to: u64 = 0
+}
+
+/// Single public recorder for betting, settlement and leave paths.
+/// Appends one compact, name-free event to the current hand; reset by table_start_hand_with_deck.
+pub fn record_hand_event(mut t: PokerTable, seat_idx: u8, kind: u8, amount: u64, to: u64) {
+    let seat: u8 = if seat_idx.to_u64() < MAX_SEATS { seat_idx } else { NO_SEAT }
+    t.hand_events.push(HandEvent {
+        seq: t.hand_events.len() + 1,
+        street: t.street,
+        seat: seat,
+        kind: kind,
+        amount: amount,
+        to: to,
+    })
+}
+
+priv fn hand_event_action(kind: u8) -> str {
+    match kind {
+        HE_SB => "sb"
+        HE_BB => "bb"
+        HE_FOLD => "fold"
+        HE_CHECK => "check"
+        HE_CALL => "call"
+        HE_BET => "bet"
+        HE_RAISE => "raise"
+        HE_ALLIN => "allin"
+        HE_DEAL => "deal"
+        HE_WIN => "win"
+        HE_LEAVE => "leave"
+        _ => "unknown"
+    }
+}
+
+/// Emits fixed action tokens and numeric fields only; never includes log or display text.
+priv fn push_hand_history_json(mut out: std.bytes.Bytes, t: PokerTable) {
+    out.push_byte('[')
+    for i in 0..t.hand_events.len() {
+        if i > 0 { out.push_byte(',') }
+        let e = t.hand_events[i]
+        out.push_str("{\"seq\":")
+        out.push_u64(e.seq)
+        out.push_str(",\"street\":")
+        std.json.push_str(mut out, street_name(e.street))
+        out.push_str(",\"seat\":")
+        if e.seat == NO_SEAT {
+            out.push_str("null")
+        } else {
+            out.push_u64(e.seat.to_u64())
+        }
+        out.push_str(",\"action\":")
+        std.json.push_str(mut out, hand_event_action(e.kind))
+        out.push_str(",\"amount\":")
+        out.push_u64(e.amount)
+        out.push_str(",\"to\":")
+        out.push_u64(e.to)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+/// Computes position labels for all 6 seats in one pass, including seats that folded or left.
+priv fn compute_seat_positions(t: PokerTable) -> [str; 6] {
+    let ranks: [u64; 6] = [0; 6]
+    let n: u64 = 0
+    for step in 0..MAX_SEATS {
+        let i = (t.dealer.to_u64() + step) % MAX_SEATS
+        if t.seats[i].busted || (!t.seats[i].occupied && !t.seats[i].folded) { continue }
+        ranks[i] = n
+        n += 1
+    }
+    let out: [str; 6] = ["MP", "MP", "MP", "MP", "MP", "MP"]
+    for i in 0..MAX_SEATS {
+        let rank = ranks[i]
+        out[i] = if n == 2 {
+            if rank == 0 { "BTN/SB" } else { "BB" }
+        } else {
+            match rank {
+                0 => "BTN"
+                1 => "SB"
+                2 => "BB"
+                3 => "UTG"
+                _ => if rank + 1 == n { "CO" } else { "MP" }
+            }
+        }
+    }
+    out
+}
+
+priv fn push_bandar_players_json(mut out: std.bytes.Bytes, t: PokerTable) {
+    let positions = compute_seat_positions(t)
+    let actions: [u64; 6] = [0; 6]
+    let aggressive: [u64; 6] = [0; 6]
+    let street_contrib: [u64; 6] = [0; 6]
+    for k in 0..t.hand_events.len() {
+        let e = t.hand_events[k]
+        let si = e.seat.to_u64()
+        if si >= MAX_SEATS { continue }
+        match e.kind {
+            HE_FOLD | HE_CHECK | HE_CALL => actions[si] += 1
+            HE_BET | HE_RAISE | HE_ALLIN => {
+                actions[si] += 1
+                aggressive[si] += 1
+            }
+            HE_LEAVE => actions[si] += 1
+            _ => ()
+        }
+        if e.street == t.street {
+            match e.kind {
+                HE_SB | HE_BB | HE_CALL | HE_BET | HE_RAISE | HE_ALLIN => street_contrib[si] += e.amount
+                _ => ()
+            }
+        }
+    }
+    out.push_byte('[')
+    let wrote = false
+    for i in 0..t.seats.len() {
+        let s = t.seats[i]
+        if !s.occupied || s.busted { continue }
+        if wrote { out.push_byte(',') }
+        wrote = true
+        out.push_str("{\"id\":\"seat_")
+        out.push_u64(i)
+        out.push_str("\",\"position\":")
+        std.json.push_str(mut out, positions[i])
+        out.push_str(",\"stack\":")
+        out.push_u64(s.stack)
+        out.push_str(",\"street_contribution\":")
+        out.push_u64(street_contrib[i])
+        out.push_str(",\"hand_contribution\":")
+        out.push_u64(s.total_bet)
+        out.push_str(",\"folded\":")
+        push_bool(mut out, s.folded)
+        out.push_str(",\"all_in\":")
+        push_bool(mut out, s.all_in)
+        out.push_str(",\"aggression\":")
+        out.push_u64(aggressive[i])
+        out.push_str(",\"actions\":")
+        out.push_u64(actions[i])
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+/// Builds a strictly isolated `/v1/systemone` Jev request for ONE CPU seat.
+/// Reads ONLY `t.seats[seat_idx].hole` plus public table state.
+pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
+    let s = t.seats[seat_idx.to_u64()]
+    let legal = seat_legal_actions(t, seat_idx)
+    let positions = compute_seat_positions(t)
+    let c0 = s.hole[0]
+    let c1 = s.hole[1]
+    let state: std.bytes.Bytes = std.bytes.Bytes.new()
+    let is_cpu = s.is_cpu
+    let persona: str = if is_cpu { s.name.clone() } else { "CPU" }
+    state.push_str("{\"role\":\"player\",\"id\":\"seat_")
+    state.push_u64(seat_idx.to_u64())
+    state.push_str("\"")
+    if is_cpu {
+        state.push_str(",\"name\":")
+        std.json.push_str(mut state, s.name)
+        state.push_str(",\"style\":")
+        std.json.push_str(mut state, s.archetype)
+    }
+    state.push_str(",\"street\":")
+    std.json.push_str(mut state, street_name(t.street))
+    state.push_str(",\"hand_no\":")
+    state.push_u64(t.hand_no)
+    state.push_str(",\"your_hole_cards\":[")
+    push_card_quoted(mut state, c0)
+    state.push_byte(',')
+    push_card_quoted(mut state, c1)
+    state.push_str("],\"your_hand_hint\":")
+    if t.community.len() >= 3 {
+        let pool: [u8; 7] = [c0, c1, 0, 0, 0, 0, 0]
+        let pn: u64 = 2
+        for cc in t.community {
+            if pn < 7 {
+                pool[pn] = cc
+                pn += 1
+            }
+        }
+        std.json.push_str(mut state, hand_category_name(eval_best(pool[0..pn])))
+    } else {
+        std.json.push_str(mut state, preflop_hint(c0, c1))
+    }
+    state.push_str(",\"community_cards\":[")
+    for i in 0..t.community.len() {
+        if i > 0 { state.push_byte(',') }
+        push_card_quoted(mut state, t.community[i])
+    }
+    state.push_str("],\"pot\":")
+    state.push_u64(t.pot)
+    state.push_str(",\"your_stack\":")
+    state.push_u64(s.stack)
+    state.push_str(",\"your_current_bet\":")
+    state.push_u64(s.bet)
+    state.push_str(",\"your_hand_contribution\":")
+    state.push_u64(s.total_bet)
+    state.push_str(",\"your_position\":")
+    std.json.push_str(mut state, positions[seat_idx.to_u64()])
+    state.push_str(",\"to_call\":")
+    state.push_u64(legal.to_call)
+    state.push_str(",\"big_blind\":")
+    state.push_u64(t.big_blind)
+    state.push_str(",\"opponents\":[")
+    let wrote_opp = false
+    for i in 0..t.seats.len() {
+        if i == seat_idx.to_u64() || !t.seats[i].occupied || t.seats[i].busted { continue }
+        if wrote_opp { state.push_byte(',') }
+        wrote_opp = true
+        // Public metadata only; opponent hole cards and names are never accessed here.
+        state.push_str("{\"id\":\"seat_")
+        state.push_u64(i)
+        state.push_str("\",\"position\":")
+        std.json.push_str(mut state, positions[i])
+        state.push_str(",\"stack\":")
+        state.push_u64(t.seats[i].stack)
+        state.push_str(",\"street_contribution\":")
+        state.push_u64(t.seats[i].bet)
+        state.push_str(",\"hand_contribution\":")
+        state.push_u64(t.seats[i].total_bet)
+        state.push_str(",\"folded\":")
+        push_bool(mut state, t.seats[i].folded)
+        state.push_str(",\"all_in\":")
+        push_bool(mut state, t.seats[i].all_in)
+        state.push_byte('}')
+    }
+    state.push_str("],\"hand_history\":")
+    push_hand_history_json(mut state, t)
+    state.push_byte('}')
+
+    let choices: Vec<JevChoice> = []
+    if legal.can_fold {
+        choices.push(JevChoice { key: "fold", desc: "Surrender your hand and forfeit any play chips already in the pot." })
+    }
+    if legal.can_check {
+        choices.push(JevChoice { key: "check", desc: "Pass the action with no additional play chips required." })
+    } else if legal.to_call > 0 {
+        choices.push(JevChoice { key: "call", desc: "Call ${legal.to_call} play chips to stay in the hand." })
+    }
+    if legal.can_raise {
+        let min_r = legal.min_raise_to
+        let pot_r = pot_raise_to(t, legal, false)
+        if t.current_bet == 0 {
+            choices.push(JevChoice { key: "bet_small", desc: "Lead out with a minimum play chip bet of ${min_r}." })
+            if pot_r > min_r && pot_r < legal.max_bet_to {
+                choices.push(JevChoice { key: "bet_pot", desc: "Fire a strong pot-sized play chip bet of ${pot_r}." })
+            }
+        } else {
+            choices.push(JevChoice { key: "raise_min", desc: "Apply pressure with a play chip raise to ${min_r}." })
+            if pot_r > min_r && pot_r < legal.max_bet_to {
+                choices.push(JevChoice { key: "raise_pot", desc: "Make a heavy pot-sized play chip raise to ${pot_r}." })
+            }
+        }
+        choices.push(JevChoice { key: "all_in", desc: "Shove all remaining play chips in (${legal.max_bet_to} total this street)." })
+    }
+
+    JevRequest {
+        role: "cpu",
+        actor: persona.clone(),
+        question_key: "action",
+        instructions: "You are playing No-Limit Texas Hold'em in Bloody Poker as ${persona}. Decide your optimal next action using only your own 2 hole cards and the public table state. Stay true to your style.",
+        state_json: state.into_str_lossy(),
+        choices,
+    }
+}
+
+/// Builds a strictly BLIND `/v1/systemone` Jev request for the Bandar (Dealer).
+/// Physically NEVER reads any player's or CPU's hole cards.
+pub fn build_bandar_jev_request(t: PokerTable, pb: PendingBandar) -> JevRequest {
+    let state: std.bytes.Bytes = std.bytes.Bytes.new()
+    state.push_str("{\"role\":\"bandar_dealer\",\"drawing_street\":")
+    std.json.push_str(mut state, street_name(pb.target_street))
+    state.push_str(",\"hand_no\":")
+    state.push_u64(t.hand_no)
+    state.push_str(",\"public_board_so_far\":[")
+    for i in 0..t.community.len() {
+        if i > 0 { state.push_byte(',') }
+        push_card_quoted(mut state, t.community[i])
+    }
+    state.push_str("],\"pot\":")
+    state.push_u64(t.pot)
+    state.push_str(",\"active_players\":")
+    state.push_u64(in_hand_count(t))
+    state.push_str(",\"all_in_players\":")
+    let all_in_n: u64 = 0
+    for i in 0..t.seats.len() {
+        if t.seats[i].occupied && !t.seats[i].busted && !t.seats[i].folded && t.seats[i].all_in {
+            all_in_n += 1
+        }
+    }
+    state.push_u64(all_in_n)
+    state.push_str(",\"street\":")
+    std.json.push_str(mut state, street_name(t.street))
+    state.push_str(",\"players\":")
+    push_bandar_players_json(mut state, t)
+    state.push_str(",\"hand_history\":")
+    push_hand_history_json(mut state, t)
+    state.push_byte('}')
+
+    let choices: Vec<JevChoice> = []
+    for i in 0..pb.spreads.len() {
+        let sp = pb.spreads[i]
+        let desc: std.bytes.Bytes = std.bytes.Bytes.new()
+        for k in 0..sp.cards.len() {
+            if k > 0 { desc.push_str(", ") }
+            push_card_code(mut desc, sp.cards[k])
+            desc.push_str(" (")
+            desc.push_str(card_label(sp.cards[k]))
+            desc.push_byte(')')
+        }
+        let key: str = if pb.target_street == ST_FLOP {
+            if i < 6 { BANDAR_SPREAD_KEYS[i] } else { "spread_${i}" }
+        } else {
+            if i < 8 { BANDAR_CARD_KEYS[i] } else { "card_${i}" }
+        }
+        choices.push(JevChoice { key, desc: desc.into_str_lossy() })
+    }
+
+    JevRequest {
+        role: "bandar",
+        actor: "Bandar (Dealer)",
+        question_key: "deal",
+        instructions: "You are the blind Bandar (dealer) in Bloody Poker. You cannot see any player's or CPU's hole cards. Based purely on the public pot, street tension, and public board texture, choose which unseen candidate ${if pb.target_street == ST_FLOP { "3-card flop spread" } else { "next community card" }} to lay onto the table.",
+        state_json: state.into_str_lossy(),
+        choices,
+    }
+}

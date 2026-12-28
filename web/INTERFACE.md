@@ -305,3 +305,95 @@ small one.
 `core_reset` restarts the game and keeps the media, the BIOS and the saves. `core_last_error` copies
 UTF-8 text into `out` (512 bytes) and returns its length. These texts are shown to the player, so
 write them plainly. A Wasm trap ends the session with a crash message.
+
+## Board games: Bloody Poker (`poker.wasm`, on demand)
+
+`poker.wasm`, `poker.html`, `poker.js`, and `poker.css` are **not** referenced by `index.html`. They are fetched
+lazily from `/v/<version>/` only when the user opens **Board games → Bloody Poker** (or visits
+`/?poker=<CODE>`). `poker.wasm` instantiates with `{}` (zero imports).
+
+Exports in `poker/surface.blood`:
+
+```blood
+poker_create() -> u64
+poker_resize(handle: u64, css_w: f32, css_h: f32, dpr: f32)
+poker_font(handle: u64, bytes: [u8]) -> u32
+poker_flags(handle: u64, bits: u32)          // 1 sound on, 2 reduced motion
+poker_set_state(handle: u64, json: [u8]) -> u32
+poker_tick(handle: u64, ms: f32)
+poker_width(handle: u64) -> u32
+poker_height(handle: u64) -> u32
+poker_css_scale(handle: u64) -> f32
+poker_read_pixels(handle: u64, mut out: [u32]) -> u32
+poker_read_sound(handle: u64, mut out: [f32]) -> u32
+```
+
+Authoritative room endpoints in `server/poker_api.blood` (all responses enforce `server_secure`
+CSP headers and `Cache-Control: no-store`):
+
+- `POST /api/poker/rooms` — create Vs CPU or Online room
+- `POST /api/poker/rooms/join` — join an online room by `roomCode` and optional `password`
+- `POST /api/poker/rooms/lobby` — manage requests, seats, readiness and admission
+- `POST /api/poker/rooms/start` — host starts hand (optional `fillCpus`)
+- `POST /api/poker/rooms/action` — submit human action (`fold`/`check`/`call`/`bet`/`raise`/`allin`)
+- `POST /api/poker/rooms/step` — request one CPU decision or one Bandar draw
+- `POST /api/poker/rooms/next` — deal next hand (optional `rebuy`)
+- `GET /api/poker/rooms/state?code=<code>&rev=<rev>` — seat-scoped table view (`hole: null` for every other seat until showdown; folded seats stay hidden)
+- `POST /api/poker/rooms/leave` — release a seat and transfer host duties if necessary. Leaving folds a live hand; an all-in hand remains eligible until settlement.
+
+### Private rooms
+
+Online lobbies start with `requireApproval: true` and `humansOnly: true` by default.
+An explicit nonzero `cpuCount` opts into bots unless `humansOnly: true` is also set, which
+is rejected. In humans-only mode `fillCpus` is refused, and a solo host cannot start a game.
+The host is ready by starting; each seated guest must choose Ready. The host can explicitly
+fill open seats in rooms that allow bots.
+
+Room passwords are optional, nonblank UTF-8 text up to 128 bytes when set. The server
+stores only a salted Argon2id verifier in memory. It runs up to two password jobs at
+a time and allows six failed joins per room in a 30-second window. Blood’s standard
+cryptography is pre-alpha and unaudited. Use a unique game password and HTTPS outside localhost. The room code
+is the only part of an invitation that goes into a URL. Passwords go only in the create/join
+POST body. Never put the password or the seat token in a log, invite, or Jev request.
+
+`/join` returns a normal seat with HTTP 200, or HTTP 202 with `seat: 255` and `state.pending`
+while waiting for host approval. Pending players see only the waiting status; poll `/state`
+with the returned `X-Seat-Token` to receive the assigned seat on approval. `/leave` cancels
+a pending request. A revoked token can no longer read state or act. Reloading the same tab
+resumes the existing request or seat without resending the password.
+
+`POST /api/poker/rooms/lobby` requires `roomCode`, `expectedRev`, and `action`. Only the host
+sees the pending `requests` list. Each entry contains a display name and `id`, never a token.
+Use `requestId` for `approve` or `reject`, `seat` for `kick`, or `lock` / `unlock` for new
+admissions. Guests use `action: "ready"` with a boolean `ready`. Guests can confirm from the same lobby snapshot.
+Host actions require the latest revision or return 409; refresh before repeating them. Lobby changes stop when the host deals.
+All wagers, stacks and pots are integer chip counts. Blood supplies `legal.canAllIn` and,
+when raising is legal, `legal.halfPotTo` and `legal.potTo`. These are total bets for the street.
+The host sees `canFillCpus` only in a lobby with open seats and bots enabled.
+The browser binds these values to the controls in `poker.html`.
+
+### Jev and room state
+
+Use `X-Seat-Token` from the create/join response for a seat’s private view. The invite contains
+only the room code. A player can return to a live room in the same browser tab. The server is
+authoritative for every move and settlement. A bet or raise amount is the total wager for that
+street. An uncalled excess goes back to its owner and does not count as a win.
+
+Each `POST /api/poker/rooms/step` carries `{roomCode, expectedRev}`. The browser normally steps
+from the solo player or online host. The server reserves one decision per table revision and
+calls LiteRouter outside the table lock. A stale request returns the current view. A second request
+while the same decision is in progress returns `202` with the current view. A result for an old
+hand or revision cannot change play. On a failed decision, `503 jev_unavailable` includes the
+unchanged hand; a manual retry sends `retry: true` with that revision. A retry uses the same
+candidate cards. The server never substitutes an automatic bet or deal.
+
+`state.jevStats` records `requests`, `failures`, `lastMs`, `totalMs`, `inFlight` and `retryRequired`.
+A request counts when the decision starts, including a retry. Only the hand’s timing and request
+metadata change on a failed call. These counters reset at the next deal.
+
+The server sends a System One `choice` question with either the `action` or `deal` key. It
+accepts only a key in the supplied criteria. The dealer sees the candidate card identities, board,
+pot, seat positions, wagers, stacks and the current hand’s public action history. No private human
+cards, human display names or seat tokens are sent to Jev. In an `action` question, only the acting CPU’s
+own private cards are included. Because Jev decides which board to show, this is an AI-directed
+variant even with zero CPU players.

@@ -1,0 +1,140 @@
+/// Tests for player departures: uncontested settlement, free-check folds, host handoff.
+namespace server
+
+priv fn leave_deal(mut t: PokerTable) {
+    let deck = poker_fresh_deck()
+    assert table_start_hand_with_deck(mut t, move deck) is .Ok(_)
+}
+
+test "leaving the lobby frees the seat and transfers host" {
+    let t = poker_new_table("LV0001", "online", 3, 10, 20, 1000, 0)
+    assert table_add_human(mut t, "Host", "h1") is .Ok(_)
+    assert table_add_human(mut t, "Guest", "g1") is .Ok(_)
+    t.host_seat = 0
+    assert table_leave(mut t, 0) is .Ok(_)
+    assert !t.seats[0].occupied && t.seats[0].token.len() == 0
+    assert t.host_seat == 1
+    assert table_find_seat_by_token(t, "h1") is .None
+    let seat = match table_add_human(mut t, "New", "n1") {
+        .Ok(v) => v,
+        .Err(_) => 9,
+    }
+    assert seat == 0 && t.seats[0].name == "New" && t.seats[0].token == "n1"
+}
+
+test "heads-up big blind exit settles uncontested off turn" {
+    let t = bet_make(2)
+    t.host_seat = 1
+    leave_deal(mut t)
+    assert t.turn == 0 && t.current_bet == 20
+    assert table_leave(mut t, 1) is .Ok(_)
+    assert t.street == ST_SHOWDOWN && t.pot == 0 && t.turn == NO_SEAT
+    assert t.seats[0].stack == 1020
+    assert t.winners.len() == 1 && t.winners[0] == 0
+    assert !t.seats[1].occupied && t.seats[1].token.len() == 0
+    assert t.host_seat == 0
+}
+
+test "explicit leave folds a free check while regular fold rejects it" {
+    let t = bet_make(2)
+    leave_deal(mut t)
+    assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+    assert t.turn == 1
+    let legal = seat_legal_actions(t, 1)
+    assert !legal.can_fold && legal.can_check
+    assert table_apply_action(mut t, 1, "fold", 0) is .Err(_)
+    assert !t.seats[1].folded && t.turn == 1
+    assert table_leave(mut t, 1) is .Ok(_)
+    assert t.street == ST_SHOWDOWN && t.pot == 0
+    assert t.seats[0].stack == 1020 && t.winners[0] == 0
+    assert !t.seats[1].occupied
+}
+
+test "turn exit advances past dead seats and host handoff follows" {
+    let t = bet_make(4)
+    leave_deal(mut t)
+    assert t.turn == 3
+    // Seat 0 leaves off turn: turn stays on seat 3, host moves to seat 1.
+    assert table_leave(mut t, 0) is .Ok(_)
+    assert t.turn == 3 && t.host_seat == 1
+    assert !t.seats[0].occupied && t.seats[0].token.len() == 0
+    // Seat 3 leaves on turn: next actor skips dead seat 0 and lands on seat 1.
+    assert table_leave(mut t, 3) is .Ok(_)
+    assert t.turn == 1 && t.street == ST_PREFLOP
+    assert !t.seats[3].occupied && t.seats[3].token.len() == 0
+}
+
+test "leave during pending Bandar settles uncontested immediately" {
+    let t = bet_make(2)
+    leave_deal(mut t)
+    assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 1, "check", 0) is .Ok(_)
+    assert t.pending_bandar is .Some(pb) && pb.target_street == ST_FLOP
+    assert table_leave(mut t, 1) is .Ok(_)
+    assert t.pending_bandar is .None && t.street == ST_SHOWDOWN && t.pot == 0
+    assert t.seats[0].stack == 1020 && t.winners.len() == 1 && t.winners[0] == 0
+    assert !t.seats[1].occupied
+}
+
+test "all-in leaver keeps showdown entitlement and seat clears after settlement" {
+    let t = bet_make(2)
+    t.host_seat = 0
+    leave_deal(mut t)
+    assert table_apply_action(mut t, 0, "allin", 0) is .Ok(_)
+    assert t.seats[0].all_in && t.seats[0].stack == 0
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert t.pending_bandar is .Some(pb) && pb.target_street == ST_FLOP
+    // Leaving while all-in during a pending Bandar keeps the hand live.
+    assert table_leave(mut t, 0) is .Ok(_)
+    assert t.pending_bandar is .Some(_) && t.street == ST_PREFLOP
+    assert t.seats[0].occupied && !t.seats[0].folded
+    assert t.seats[0].token.len() == 0 && t.host_seat == 1
+    // Force a deterministic board where the departed all-in aces win showdown.
+    t.seats[0].hole = [12, 25]
+    t.seats[1].hole = [13, 26]
+    t.community = [1, 15, 29, 44, 7]
+    table_settle_showdown(mut t)
+    assert t.street == ST_SHOWDOWN && t.pot == 0
+    assert t.winners.len() == 1 && t.winners[0] == 0
+    assert !t.seats[0].occupied && t.seats[0].token.len() == 0
+    assert t.seats[0].won == 2000 && t.seats[0].stack == 2000
+    // Vacated seat is clean for a later join (no ghost state).
+    let seat = match table_add_human(mut t, "New", "n4") {
+        .Ok(v) => v,
+        .Err(_) => 9,
+    }
+    assert seat == 0 && t.seats[0].name == "New" && t.seats[0].stack == 1000
+}
+
+test "HTTP leave folds active host and transfers host to survivor" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let created = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"requireApproval\":false,\"mode\":\"online\",\"name\":\"Host\",\"maxSeats\":2}")
+        assert created.status == 201
+        let cbody = test_resp_str(created)
+        let code = json_extract_code(cbody)
+        let tok_a = json_extract_token(cbody)
+        let joined = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Guest\"}")
+        assert joined.status == 200
+        let jbody = test_resp_str(joined)
+        let tok_b = json_extract_token(jbody)
+        ready_guest(code, tok_b, jbody)
+        let started = http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+        assert started.status == 200
+        let left = http.call(http.Method.Post, "/api/poker/rooms/leave", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+        assert left.status == 200
+        let state_res = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tok_b}")
+        assert state_res.status == 200
+        let doc = std.json.Doc.parse(test_resp_str(state_res))?
+        let .Some(st) = doc.root().get("state") else { assert false; return }
+        assert json_str(st, "street", "") == "showdown"
+        assert json_u64(st, "pot", 99) == 0
+        assert json_u64(st, "hostSeat", 99) == 1
+        let .Some(seats) = st.get("seats") else { assert false; return }
+        let .Some(seat0) = seats.at(0) else { assert false; return }
+        assert !json_bool(seat0, "occupied", true)
+        let .Some(seat1) = seats.at(1) else { assert false; return }
+        assert json_bool(seat1, "occupied", false)
+    }
+}

@@ -1,0 +1,192 @@
+/// Private party lobby state and host moderation for online rooms.
+namespace server
+
+priv const MAX_PENDING: u64 = 16
+
+pub struct JoinRequest {
+    pub id: u64
+    pub name: str
+    pub token: str
+}
+
+pub struct Lobby {
+    pub require_approval: bool = true
+    pub humans_only: bool = true
+    pub locked: bool = false
+    pub password: RoomPassword = RoomPassword {}
+    pub pending: Vec<JoinRequest> = []
+    pub next_id: u64 = 1
+}
+
+priv fn lobby_clean_name(name: str) -> str {
+    let clean: str = name.trim()
+    if clean.len() == 0 {
+        return "Player"
+    }
+    if clean.len() > 20 {
+        return clean[0..clean.floor_char_boundary(20)].clone()
+    }
+    clean.clone()
+}
+
+priv fn lobby_has_free_seat(t: PokerTable) -> bool {
+    for i in 0..t.max_seats.to_u64() {
+        if i < t.seats.len() && !t.seats[i].occupied {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lobby_find_request_id(t: PokerTable, request_id: u64) -> Option<u64> {
+    for i in 0..t.lobby.pending.len() {
+        if t.lobby.pending[i].id == request_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Register a join. Requests needing approval are queued without occupying a seat.
+pub fn lobby_request(mut t: PokerTable, name: str, token: str) -> Result<u8, str> {
+    if t.mode != "online" {
+        return .Err("Not an online room")
+    }
+    if t.street != ST_LOBBY {
+        return .Err("Game has already started")
+    }
+    if t.lobby.locked {
+        return .Err("Room is locked")
+    }
+    if !lobby_has_free_seat(t) {
+        return .Err("Table is full")
+    }
+    if !t.lobby.require_approval {
+        return table_add_human(mut t, name, token)
+    }
+    if t.lobby.pending.len() >= MAX_PENDING {
+        return .Err("Too many pending join requests")
+    }
+    let display = lobby_clean_name(name)
+    let id = t.lobby.next_id
+    t.lobby.next_id += 1
+    t.lobby.pending.push(JoinRequest { id, name: display, token: token.clone() })
+    t.rev += 1
+    .Ok(NO_SEAT)
+}
+
+/// Index of a pending request matching the private poll token.
+pub fn pending_request(t: PokerTable, token: str) -> Option<u64> {
+    if token.len() == 0 {
+        return .None
+    }
+    for i in 0..t.lobby.pending.len() {
+        if t.lobby.pending[i].token == token {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Cancel a pending join request. Returns true only when one was removed.
+pub fn cancel_request(mut t: PokerTable, token: str) -> bool {
+    if t.mode != "online" || t.street != ST_LOBBY {
+        return false
+    }
+    if token.len() == 0 {
+        return false
+    }
+    let idx = match pending_request(t, token) {
+        .Some(i) => i,
+        .None => return false,
+    }
+    let _ = t.lobby.pending.remove(idx) ?? JoinRequest { id: 0, name: "", token: "" }
+    t.rev += 1
+    true
+}
+
+/// Apply one host-moderated lobby action. HTTP auth and revision checks stay in the API.
+pub fn lobby_change(mut t: PokerTable, actor: u8, action: str, request_id: u64, target: u64, ready: bool) -> Result<(), str> {
+    if t.mode != "online" {
+        return .Err("Not an online room")
+    }
+    if t.street != ST_LOBBY {
+        return .Err("Game has already started")
+    }
+    if actor.to_u64() >= t.seats.len() || !t.seats[actor.to_u64()].occupied || t.seats[actor.to_u64()].is_cpu || t.seats[actor.to_u64()].token.len() == 0 {
+        return .Err("Not seated at this table")
+    }
+
+    let act = action.trim()
+    if act == "ready" {
+        if actor == t.host_seat {
+            return .Err("Host is automatically ready")
+        }
+        let ai = actor.to_u64()
+        if t.seats[ai].ready != ready {
+            t.seats[ai].ready = ready
+            t.rev += 1
+        }
+        return .Ok(())
+    }
+
+    if act != "approve" && act != "reject" && act != "kick" && act != "lock" && act != "unlock" {
+        return .Err("Unknown lobby action")
+    }
+    if actor != t.host_seat {
+        return .Err("Only the room host can do that")
+    }
+
+    if act == "approve" {
+        let idx = match lobby_find_request_id(t, request_id) {
+            .Some(i) => i,
+            .None => return .Err("Join request not found"),
+        }
+        let req_name = t.lobby.pending[idx].name.clone()
+        let req_token = t.lobby.pending[idx].token.clone()
+        if table_add_human(mut t, req_name, req_token) is .Err(e) {
+            return .Err(e)
+        }
+        let _ = t.lobby.pending.remove(idx) ?? JoinRequest { id: 0, name: "", token: "" }
+        return .Ok(())
+    }
+
+    if act == "reject" {
+        let idx = match lobby_find_request_id(t, request_id) {
+            .Some(i) => i,
+            .None => return .Err("Join request not found"),
+        }
+        let _ = t.lobby.pending.remove(idx) ?? JoinRequest { id: 0, name: "", token: "" }
+        t.rev += 1
+        return .Ok(())
+    }
+
+    if act == "kick" {
+        if target >= t.seats.len() {
+            return .Err("No such seat")
+        }
+        let ti = target
+        if !t.seats[ti].occupied || t.seats[ti].is_cpu {
+            return .Err("No such seat")
+        }
+        if target == actor.to_u64() {
+            return .Err("Cannot kick yourself")
+        }
+        return table_leave(mut t, target.to_u8())
+    }
+
+    if act == "lock" {
+        if !t.lobby.locked {
+            t.lobby.locked = true
+            t.rev += 1
+        }
+        return .Ok(())
+    }
+
+    // unlock
+    if t.lobby.locked {
+        t.lobby.locked = false
+        t.rev += 1
+    }
+    return .Ok(())
+}

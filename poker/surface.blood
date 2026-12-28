@@ -1,0 +1,80 @@
+/// Exported C-ABI surface for Bloody Poker (`dist/poker.wasm`, 0 imports).
+namespace poker
+
+@export("poker_create")
+pub fn exp_create() -> u64 {
+    std.hot.box_new(State.new())
+}
+
+@export("poker_resize")
+pub fn exp_resize(handle: u64, css_w: f32, css_h: f32, dpr: f32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    resize(mut s, css_w, css_h, dpr)
+}
+
+@export("poker_font")
+pub fn exp_font(handle: u64, bytes: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    if set_font(mut s, bytes) { 1 } else { 0 }
+}
+
+@export("poker_flags")
+pub fn exp_flags(handle: u64, bits: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    set_flags(mut s, bits)
+}
+
+@export("poker_set_state")
+pub fn exp_set_state(handle: u64, json_bytes: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    if set_state_json(mut s, json_bytes) { 1 } else { 0 }
+}
+
+@export("poker_tick")
+pub fn exp_tick(handle: u64, ms: f32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put(handle, move s) }
+    tick(mut s, ms)
+}
+
+@export("poker_width")
+pub fn exp_width(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.screen.w.to_u32()
+}
+
+@export("poker_height")
+pub fn exp_height(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    s.screen.h.to_u32()
+}
+
+@export("poker_css_scale")
+pub fn exp_css_scale(handle: u64) -> f32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 1.0 }
+    defer { std.hot.box_put(handle, move s) }
+    1.0 / s.scale
+}
+
+@export("poker_read_pixels")
+pub fn exp_read_pixels(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    let n = (s.screen.w * s.screen.h).to_u64()
+    if out.len() < n { return 0 }
+    let _ = std.slice.copy_from(mut out[0..n], s.screen.px.view_of()[0..n])
+    n.to_u32()
+}
+
+@export("poker_read_sound")
+pub fn exp_read_sound(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put(handle, move s) }
+    take_sound(mut s, mut out).to_u32()
+}

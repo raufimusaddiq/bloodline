@@ -1,0 +1,127 @@
+/// Focused betting-rule tests for No-Limit Hold'em.
+namespace server
+
+priv fn bet_make(n: u8) -> PokerTable {
+    let t = poker_new_table("BETS", "online", n, 10, 20, 1000, 0)
+    for i in 0..n.to_u64() {
+        assert table_add_human(mut t, "P${i}", "tok${i}") is .Ok(_)
+    }
+    t
+}
+
+test "betting heads-up short big blind gives live call decision" {
+    let t = bet_make(2)
+    t.seats[1].stack = 15
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.seats[1].all_in && t.seats[1].total_bet == 15
+    assert t.pending_bandar is .None && t.turn == 0
+    let a = seat_legal_actions(t, 0)
+    assert a.to_call == 5 && a.can_fold && !a.can_check && !a.can_raise
+    assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+    assert t.pending_bandar is .Some(_) && t.turn == NO_SEAT
+}
+
+test "betting short all-in does not reopen raising" {
+    let t = bet_make(3)
+    t.seats[2].stack = 130
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert table_apply_action(mut t, 0, "raise", 100) is .Ok(_)
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 2, "allin", 0) is .Ok(_)
+    assert t.turn == 0 && t.current_bet == 130 && t.min_raise == 80
+    let a = seat_legal_actions(t, 0)
+    assert a.to_call == 30 && a.can_fold && !a.can_check && !a.can_raise
+    assert table_apply_action(mut t, 0, "raise", 200) is .Err(_)
+    assert table_apply_action(mut t, 0, "allin", 0) is .Err(_)
+}
+
+test "betting cumulative short all-ins reopen after a full raise" {
+    let t = bet_make(4)
+    t.seats[0].stack = 140
+    t.seats[2].stack = 180
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.turn == 3
+    assert table_apply_action(mut t, 3, "raise", 100) is .Ok(_)
+    assert table_apply_action(mut t, 0, "allin", 0) is .Ok(_)
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 2, "allin", 0) is .Ok(_)
+    assert t.current_bet == 180 && t.min_raise == 80 && t.turn == 3
+    let a = seat_legal_actions(t, 3)
+    assert a.to_call == 80 && a.can_raise && a.min_raise_to == 260
+    assert table_apply_action(mut t, 3, "call", 0) is .Ok(_)
+    assert t.turn == 1
+    let b = seat_legal_actions(t, 1)
+    assert b.to_call == 40 && b.can_fold && !b.can_raise
+}
+
+test "betting full raise and min-raise sizes" {
+    let t = bet_make(2)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert table_apply_action(mut t, 0, "raise", 60) is .Ok(_)
+    assert t.current_bet == 60 && t.min_raise == 40
+    let b = seat_legal_actions(t, 1)
+    assert b.to_call == 40 && b.can_raise && b.min_raise_to == 100
+    assert table_apply_action(mut t, 1, "raise", 0) is .Ok(_)
+    assert t.current_bet == 100 && t.min_raise == 40
+    let sb = seat_legal_actions(t, 0)
+    assert sb.to_call == 40 && sb.can_raise && sb.min_raise_to == 140
+}
+
+test "betting short all-in opening bet after check does not reopen" {
+    let t = bet_make(2)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 1, "check", 0) is .Ok(_)
+    let dec = JevDecision { choice: "spread_0", confidence: 1.0, model: "test" }
+    provide { std.sys.Random.Fixed } { assert apply_bandar_jev_choice(mut t, dec) is .Ok(_) }
+    assert t.street == ST_FLOP && t.turn == 1
+    t.seats[0].stack = 10
+    assert table_apply_action(mut t, 1, "check", 0) is .Ok(_)
+    assert table_apply_action(mut t, 0, "bet", 0) is .Ok(_)
+    assert t.seats[0].all_in && t.current_bet == 10 && t.min_raise == 20
+    assert t.turn == 1
+    let bb = seat_legal_actions(t, 1)
+    assert bb.to_call == 10 && bb.can_fold && !bb.can_check && !bb.can_raise
+}
+
+test "betting multiway opening and big blind option" {
+    let t = bet_make(3)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.turn == 0
+    assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+    assert t.turn == 1
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert t.turn == 2
+    let bb = seat_legal_actions(t, 2)
+    assert bb.to_call == 0 && bb.can_check && bb.can_raise
+    assert table_apply_action(mut t, 2, "check", 0) is .Ok(_)
+    assert t.pending_bandar is .Some(_)
+}
+
+test "a short blind keeps the full bring-in until only one caller remains" {
+    let t = bet_make(3)
+    t.seats[2].stack = 15
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert seat_legal_actions(t, 0).to_call == 20
+    assert table_apply_action(mut t, 0, "fold", 0) is .Ok(_)
+    let sb = seat_legal_actions(t, 1)
+    assert sb.to_call == 5 && !sb.can_raise
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert t.pot == 30 && t.pending_bandar is .Some(_)
+}
+
+test "chip presets include the call, round odd chips up, and respect short stacks" {
+    let t = bet_make(2)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    let a = seat_legal_actions(t, 0)
+    assert pot_raise_to(t, a, false) == 60
+    assert pot_raise_to(t, a, true) == 40
+    assert table_view_json(t, 0).contains("\"potTo\":60")
+    assert !table_view_json(t, 1).contains("\"potTo\"")
+    t.pot += 1
+    assert pot_raise_to(t, a, true) == 41
+    t.seats[0].stack = 25
+    let short = seat_legal_actions(t, 0)
+    assert pot_raise_to(t, short, false) == 35
+    assert pot_raise_to(t, short, true) == 35
+}

@@ -1,0 +1,277 @@
+/// Exact 5-to-7-card Texas Hold'em hand evaluator.
+namespace server
+
+@derive(Copy)
+pub struct HandEval {
+    pub score: u32 = 0
+    pub category: u8 = 0
+    pub best5: [u8; 5] = [CARD_NONE; 5]
+}
+
+priv fn pack_score(cat: u8, r0: u8, r1: u8, r2: u8, r3: u8, r4: u8) -> u32 {
+    (cat.to_u32() << 20)
+        | (r0.to_u32() << 16)
+        | (r1.to_u32() << 12)
+        | (r2.to_u32() << 8)
+        | (r3.to_u32() << 4)
+        | r4.to_u32()
+}
+
+/// Returns the high rank of a straight present in `mask` (bit `r` set for rank `r`),
+/// or 255 if none. Wheel A-2-3-4-5 returns 3 (5-high).
+priv fn straight_high(mask: u16) -> u8 {
+    let runs: u16 = mask & (mask >> 1) & (mask >> 2) & (mask >> 3) & (mask >> 4)
+    if runs != 0 {
+        if (runs >> 8) != 0 { return 12 }
+        let hi: u8 = 4
+        let r = runs
+        if (r >> 4) != 0 { hi += 4; r = r >> 4 }
+        if (r >> 2) != 0 { hi += 2; r = r >> 2 }
+        if (r >> 1) != 0 { hi += 1 }
+        return hi
+    }
+    // Wheel: A (bit 12), 2 (bit 0), 3 (bit 1), 4 (bit 2), 5 (bit 3).
+    if (mask & 0x100Fu16) == 0x100Fu16 {
+        return 3
+    }
+    255
+}
+
+priv fn fill_rank_cards(cards: [u8], target_rank: u8, need: u64, mut best5: [u8; 5], pos: u64) -> u64 {
+    let wrote: u64 = 0
+    for i in 0..cards.len() {
+        let c = cards[i]
+        if card_rank(c) == target_rank {
+            best5[pos + wrote] = c
+            wrote += 1
+            if wrote >= need { return pos + wrote }
+        }
+    }
+    pos + wrote
+}
+
+priv fn highest_kicker(counts: [u8; 13], exclude1: u8, exclude2: u8) -> u8 {
+    let r: i32 = 12
+    while r >= 0 {
+        let ru = r.to_u8()
+        if ru != exclude1 && ru != exclude2 && counts[r.to_u64()] > 0 {
+            return ru
+        }
+        r -= 1
+    }
+    0
+}
+
+/// Direct single-pass O(n) evaluator for 5-to-7+ card Texas Hold'em hands.
+pub fn eval_best(cards: [u8]) -> HandEval {
+    let n = cards.len()
+    if n < 5 {
+        return HandEval {}
+    }
+    let counts: [u8; 13] = [0; 13]
+    let suit_counts: [u8; 4] = [0; 4]
+    let suit_masks: [u16; 4] = [0; 4]
+    let rank_mask: u16 = 0
+    for i in 0..n {
+        let c = cards[i]
+        let r = card_rank(c)
+        let s = card_suit(c).to_u64()
+        let bit: u16 = 1u16 << r.to_u16()
+        counts[r.to_u64()] += 1
+        suit_counts[s] += 1
+        suit_masks[s] = suit_masks[s] | bit
+        rank_mask = rank_mask | bit
+    }
+
+    // Check straight flush across any suit with at least 5 cards.
+    let sf_hi: u8 = 255
+    let sf_suit: u8 = 0
+    for s in 0u64..4 {
+        if suit_counts[s] >= 5 {
+            let hi = straight_high(suit_masks[s])
+            if hi != 255 && (sf_hi == 255 || hi > sf_hi) {
+                sf_hi = hi
+                sf_suit = s.to_u8()
+            }
+        }
+    }
+    if sf_hi != 255 {
+        let base: u8 = sf_suit * 13
+        let best5: [u8; 5] = if sf_hi == 3 {
+            [base + 3, base + 2, base + 1, base, base + 12]
+        } else {
+            [base + sf_hi, base + sf_hi - 1, base + sf_hi - 2, base + sf_hi - 3, base + sf_hi - 4]
+        }
+        return HandEval { score: pack_score(8, sf_hi, 0, 0, 0, 0), category: 8, best5 }
+    }
+
+    let quads: u8 = 255
+    let trips1: u8 = 255
+    let trips2: u8 = 255
+    let pair1: u8 = 255
+    let pair2: u8 = 255
+    let singles: [u8; 7] = [0; 7]
+    let sn: u64 = 0
+
+    let r: i32 = 12
+    while r >= 0 {
+        let cnt = counts[r.to_u64()]
+        if cnt == 4 {
+            if quads == 255 { quads = r.to_u8() }
+        } else if cnt == 3 {
+            if trips1 == 255 { trips1 = r.to_u8() } else if trips2 == 255 { trips2 = r.to_u8() }
+        } else if cnt == 2 {
+            if pair1 == 255 { pair1 = r.to_u8() } else if pair2 == 255 { pair2 = r.to_u8() }
+        } else if cnt == 1 && sn < 7 {
+            singles[sn] = r.to_u8()
+            sn += 1
+        }
+        r -= 1
+    }
+
+    if quads != 255 {
+        let kicker = highest_kicker(counts, quads, 255)
+        let best5: [u8; 5] = [CARD_NONE; 5]
+        let pos = fill_rank_cards(cards, quads, 4, mut best5, 0)
+        let _ = fill_rank_cards(cards, kicker, 1, mut best5, pos)
+        return HandEval { score: pack_score(7, quads, kicker, 0, 0, 0), category: 7, best5 }
+    }
+
+    if trips1 != 255 && (trips2 != 255 || pair1 != 255) {
+        let fh_pair: u8 = if trips2 != 255 && (pair1 == 255 || trips2 > pair1) { trips2 } else { pair1 }
+        let best5: [u8; 5] = [CARD_NONE; 5]
+        let pos = fill_rank_cards(cards, trips1, 3, mut best5, 0)
+        let _ = fill_rank_cards(cards, fh_pair, 2, mut best5, pos)
+        return HandEval { score: pack_score(6, trips1, fh_pair, 0, 0, 0), category: 6, best5 }
+    }
+
+    let best_flush_score: u32 = 0
+    let best_flush_suit: u8 = 255
+    let best_flush_ranks: [u8; 5] = [0; 5]
+    for s in 0u64..4 {
+        if suit_counts[s] >= 5 {
+            let sm = suit_masks[s]
+            let fr: [u8; 5] = [0; 5]
+            let fn_cnt: u64 = 0
+            let rr: i32 = 12
+            while rr >= 0 && fn_cnt < 5 {
+                if (sm & (1u16 << rr.to_u16())) != 0 {
+                    fr[fn_cnt] = rr.to_u8()
+                    fn_cnt += 1
+                }
+                rr -= 1
+            }
+            let sc = pack_score(5, fr[0], fr[1], fr[2], fr[3], fr[4])
+            if best_flush_suit == 255 || sc > best_flush_score {
+                best_flush_suit = s.to_u8()
+                best_flush_score = sc
+                best_flush_ranks = fr
+            }
+        }
+    }
+    if best_flush_suit != 255 {
+        let base: u8 = best_flush_suit * 13
+        let best5: [u8; 5] = [
+            base + best_flush_ranks[0],
+            base + best_flush_ranks[1],
+            base + best_flush_ranks[2],
+            base + best_flush_ranks[3],
+            base + best_flush_ranks[4],
+        ]
+        return HandEval { score: best_flush_score, category: 5, best5 }
+    }
+
+    let st_hi = straight_high(rank_mask)
+    if st_hi != 255 {
+        let best5: [u8; 5] = [CARD_NONE; 5]
+        let pos: u64 = 0
+        if st_hi == 3 {
+            pos = fill_rank_cards(cards, 3, 1, mut best5, pos)
+            pos = fill_rank_cards(cards, 2, 1, mut best5, pos)
+            pos = fill_rank_cards(cards, 1, 1, mut best5, pos)
+            pos = fill_rank_cards(cards, 0, 1, mut best5, pos)
+            let _ = fill_rank_cards(cards, 12, 1, mut best5, pos)
+        } else {
+            for off in 0u8..5 {
+                pos = fill_rank_cards(cards, st_hi - off, 1, mut best5, pos)
+            }
+        }
+        return HandEval { score: pack_score(4, st_hi, 0, 0, 0, 0), category: 4, best5 }
+    }
+
+    if trips1 != 255 {
+        let best5: [u8; 5] = [CARD_NONE; 5]
+        let pos = fill_rank_cards(cards, trips1, 3, mut best5, 0)
+        pos = fill_rank_cards(cards, singles[0], 1, mut best5, pos)
+        let _ = fill_rank_cards(cards, singles[1], 1, mut best5, pos)
+        return HandEval { score: pack_score(3, trips1, singles[0], singles[1], 0, 0), category: 3, best5 }
+    }
+
+    if pair1 != 255 && pair2 != 255 {
+        let kicker = highest_kicker(counts, pair1, pair2)
+        let best5: [u8; 5] = [CARD_NONE; 5]
+        let pos = fill_rank_cards(cards, pair1, 2, mut best5, 0)
+        pos = fill_rank_cards(cards, pair2, 2, mut best5, pos)
+        let _ = fill_rank_cards(cards, kicker, 1, mut best5, pos)
+        return HandEval { score: pack_score(2, pair1, pair2, kicker, 0, 0), category: 2, best5 }
+    }
+
+    if pair1 != 255 {
+        let best5: [u8; 5] = [CARD_NONE; 5]
+        let pos = fill_rank_cards(cards, pair1, 2, mut best5, 0)
+        pos = fill_rank_cards(cards, singles[0], 1, mut best5, pos)
+        pos = fill_rank_cards(cards, singles[1], 1, mut best5, pos)
+        let _ = fill_rank_cards(cards, singles[2], 1, mut best5, pos)
+        return HandEval { score: pack_score(1, pair1, singles[0], singles[1], singles[2], 0), category: 1, best5 }
+    }
+
+    let best5: [u8; 5] = [CARD_NONE; 5]
+    let pos: u64 = 0
+    for k in 0..5u64 {
+        pos = fill_rank_cards(cards, singles[k], 1, mut best5, pos)
+    }
+    HandEval { score: pack_score(0, singles[0], singles[1], singles[2], singles[3], singles[4]), category: 0, best5 }
+}
+
+pub fn hand_category_name(ev: HandEval) -> str {
+    let r0 = (ev.score >> 16) & 0x0F
+    match ev.category {
+        8 => if r0 == 12 { "Royal Flush" } else { "Straight Flush" }
+        7 => "Four of a Kind"
+        6 => "Full House"
+        5 => "Flush"
+        4 => "Straight"
+        3 => "Three of a Kind"
+        2 => "Two Pair"
+        1 => "One Pair"
+        _ => "High Card"
+    }
+}
+
+/// Concise strategic label derived solely from a single seat's own 2 hole cards.
+pub fn preflop_hint(c0: u8, c1: u8) -> str {
+    if c0 >= 52 || c1 >= 52 { return "Unknown" }
+    let r0 = card_rank(c0)
+    let r1 = card_rank(c1)
+    let hi = if r0 >= r1 { r0 } else { r1 }
+    let lo = if r0 >= r1 { r1 } else { r0 }
+    let suited = card_suit(c0) == card_suit(c1)
+    if hi == lo {
+        if hi >= 10 { return "Premium Pocket Pair" }
+        if hi >= 6 { return "Medium Pocket Pair" }
+        return "Small Pocket Pair"
+    }
+    let gap = hi - lo
+    if hi >= 9 && lo >= 8 {
+        return if suited { "Suited Broadways" } else { "Offsuit Broadways" }
+    }
+    if hi == 12 {
+        return if suited { "Suited Ace" } else { "Offsuit Ace" }
+    }
+    if suited && gap == 1 { return "Suited Connectors" }
+    if suited && gap <= 3 { return "Suited Gapper" }
+    if gap == 1 { return "Connectors" }
+    if suited { return "Suited Hand" }
+    if hi >= 10 { return "High Card Hand" }
+    "Speculative Offsuit"
+}

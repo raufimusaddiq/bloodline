@@ -1,0 +1,354 @@
+/// Bloodline 4-ink halftone engraving, metal plates, torn crimson strips, crimson puddles, and engraved play chips.
+namespace poker
+
+pub const BAYER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+pub const COARSE: [i32; 4] = [0, 2, 3, 1]
+
+@derive(Copy)
+pub struct Light {
+    pub base: i32 = 0
+    pub across: i32 = 0
+    pub down: i32 = 0
+    pub grain: i32 = 12
+}
+
+@derive(Copy)
+pub struct Pen {
+    pub cell: i32 = 2
+    pub gain: i32 = 256
+}
+
+priv fn ink(level: i32) -> u32 {
+    match level {
+        0 => C_DEEP
+        1 => C_INK1
+        2 => C_INK2
+        _ => C_INK3
+    }
+}
+
+priv fn cell_at(mut c: Canvas, p: Pen, gx: i32, gy: i32, value: i32) {
+    let v = std.num.clamp(value * p.gain / 256, 0, 255)
+    let seg = v * 3 / 256
+    let frac = (v * 3 % 256) * 16 / 256
+    let pick = BAYER[(((gy & 3) << 2) | (gx & 3)).to_u64()]
+    let col = ink(if frac > pick { seg + 1 } else { seg })
+    let size = std.num.max(p.cell, 1)
+    let x = gx * size
+    let y = gy * size
+    if size == 1 {
+        if x >= 0 && x < c.w && y >= 0 && y < c.h {
+            c.px[(y * c.w + x).to_u64()] = col
+        }
+        return
+    }
+    let dot = if size >= 3 { size - 1 } else { size }
+    if dot < size { c.rect(x, y, size, size, C_DEEP) }
+    c.rect(x, y, dot, dot, col)
+}
+
+priv fn shade(l: Light, tx: f32, ty: f32, gx: i32, gy: i32) -> i32 {
+    let n = if l.grain > 0 { hash2(gx, gy) % (l.grain * 2 + 1) - l.grain } else { 0 }
+    l.base + (l.across.to_f32() * tx).to_i32() + (l.down.to_f32() * ty).to_i32() + n
+}
+
+/// A four-sided stone face with level top and bottom edges.
+pub fn engrave_trap(mut c: Canvas, p: Pen, y0: f32, y1: f32, top_l: f32, top_r: f32, bot_l: f32, bot_r: f32, l: Light) {
+    let size = std.num.max(p.cell, 1)
+    let size_f = size.to_f32()
+    let inv_size = 1.0 / size_f
+    let half = size_f * 0.5
+    let gy = std.num.max((y0 * inv_size).to_i32(), 0)
+    let end = std.num.min((y1 * inv_size).to_i32(), c.h / size)
+    let inv_tall = 1.0 / std.f32.max(y1 - y0, 1.0)
+    let dl = bot_l - top_l
+    let dr = bot_r - top_r
+    while gy <= end {
+        let cy = (gy * size).to_f32() + half
+        if cy >= y0 && cy < y1 {
+            let t = (cy - y0) * inv_tall
+            let left = top_l + dl * t
+            let right = top_r + dr * t
+            let gx = std.num.max((left * inv_size).to_i32(), 0)
+            let gx1 = std.num.min((right * inv_size).to_i32(), c.w / size)
+            let inv_wide = 1.0 / std.f32.max(right - left, 1.0)
+            while gx <= gx1 {
+                let cx = (gx * size).to_f32() + half
+                if cx >= left && cx < right {
+                    cell_at(mut c, p, gx, gy, shade(l, (cx - left) * inv_wide, t, gx, gy))
+                }
+                gx += 1
+            }
+        }
+        gy += 1
+    }
+}
+
+pub fn engrave_rect(mut c: Canvas, p: Pen, x: f32, y: f32, w: f32, h: f32, l: Light) {
+    engrave_trap(mut c, p, y, y + h, x, x + w, x, x + w, l)
+}
+
+/// A rounded engraved stone rectangle shaded as one continuous surface.
+pub fn engrave_round(mut c: Canvas, p: Pen, x: f32, y: f32, w: f32, h: f32, r: f32, l: Light) {
+    if w < 1.0 || h < 1.0 { return }
+    let size = std.num.max(p.cell, 1)
+    let size_f = size.to_f32()
+    let inv_size = 1.0 / size_f
+    let half = size_f * 0.5
+    let rad = std.f32.clamp(r, 0.0, std.f32.min(w, h) * 0.5)
+    let rad2 = rad * rad
+    let inv_w = 1.0 / w
+    let inv_h = 1.0 / h
+    let x_end = x + w
+    let y_end = y + h
+    let x_in_l = x + rad
+    let x_in_r = x_end - rad
+    let y_in_t = y + rad
+    let y_in_b = y_end - rad
+    let gy = std.num.max((y * inv_size).to_i32(), 0)
+    let end = std.num.min((y_end * inv_size).to_i32(), c.h / size)
+    while gy <= end {
+        let cy = (gy * size).to_f32() + half
+        if cy >= y && cy < y_end {
+            let ty = (cy - y) * inv_h
+            let dy = std.f32.max(std.f32.max(y_in_t - cy, cy - y_in_b), 0.0)
+            let dy2 = dy * dy
+            let gx = std.num.max((x * inv_size).to_i32(), 0)
+            let gx1 = std.num.min((x_end * inv_size).to_i32(), c.w / size)
+            while gx <= gx1 {
+                let cx = (gx * size).to_f32() + half
+                if cx >= x && cx < x_end {
+                    let dx = std.f32.max(std.f32.max(x_in_l - cx, cx - x_in_r), 0.0)
+                    if dx * dx + dy2 <= rad2 {
+                        cell_at(mut c, p, gx, gy, shade(l, (cx - x) * inv_w, ty, gx, gy))
+                    }
+                }
+                gx += 1
+            }
+        }
+        gy += 1
+    }
+}
+
+priv fn plate_threshold(gx: i32, gy: i32) -> f32 {
+    let fine = BAYER[(((gy & 3) << 2) | (gx & 3)).to_u64()]
+    let coarse = COARSE[((((gy >> 2) & 1) << 1) | ((gx >> 2) & 1)).to_u64()]
+    ((fine * 4 + coarse).to_f32() + 0.5) * (1.0 / 64.0)
+}
+
+/// Beveled halftone metal/stone plate matching menu/sign.blood.
+pub fn draw_plate(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, dot: i32, lit: bool) {
+    let s = std.num.max(dot, 1)
+    let d = s.to_f32()
+    let hw = w.to_f32() * 0.5
+    let hh = h.to_f32() * 0.5
+    if hw < d * 3.0 || hh < d * 3.0 { return }
+    let mx = x.to_f32() + hw
+    let my = y.to_f32() + hh
+    let round = std.f32.min(d * 3.5, std.f32.min(hw, hh) * 0.45)
+    let inset = d * 4.0
+    let inv_hw = 0.1 / hw
+    let inv_hh = 0.13 / hh
+    let inv_8d = 1.0 / (d * 8.0)
+    let y_end = std.num.min(y + h, c.h)
+    let x_end = std.num.min(x + w, c.w)
+    let gy = std.num.max(y, 0) / s
+    let gx0 = std.num.max(x, 0) / s
+    let stride = c.w.to_u64()
+    let rim_hi: u32 = if lit { C_WHITE } else { C_GREY }
+    let inner_hi: u32 = if lit { C_SILVER } else { C_DIM }
+    while gy * s < y_end {
+        let py = gy * s
+        let dy = py.to_f32() + d * 0.5 - my
+        let qy = std.f32.abs(dy) - hh + round
+        let dy_term = 0.19 - dy * inv_hh
+        let row = py.to_u64() * stride
+        let gx = gx0
+        while gx * s < x_end {
+            let px = gx * s
+            let dx = px.to_f32() + d * 0.5 - mx
+            let qx = std.f32.abs(dx) - hw + round
+            let corner = qx > 0.0 && qy > 0.0
+            let deep = round - (if corner { std.f32.sqrt(qx * qx + qy * qy) } else { std.f32.max(qx, qy) })
+            if deep > 0.0 {
+                let light = if corner { dx + dy < 0.0 && (dx < 0.0 || dy < 0.0) } else if qx > qy { dx < 0.0 } else { dy < 0.0 }
+                let col: u32 = if deep <= d {
+                    if light { rim_hi } else { C_EDGE }
+                } else if deep > inset && deep <= inset + d && light && (gx + gy) % 2 == 0 {
+                    inner_hi
+                } else {
+                    let near = std.f32.max(1.0 - deep * inv_8d, 0.0)
+                    let tone = dy_term - dx * inv_hw + (if light { near * 0.28 } else { near * -0.06 })
+                    let v = std.f32.clamp(if lit { tone } else { tone * 0.65 }, 0.0, 0.99) * 3.0
+                    let level = std.f32.floor(v)
+                    let up = v - level > plate_threshold(gx, gy)
+                    let at = level.to_i32() + (if up { 1 } else { 0 })
+                    if at <= 0 { C_DEEP } else if at == 1 { C_DIM } else if at == 2 { C_GREY } else { C_SILVER }
+                }
+                if s == 1 {
+                    if px >= 0 && px < c.w && py >= 0 && py < c.h {
+                        c.px[row + px.to_u64()] = col
+                    }
+                } else {
+                    c.rect(px, py, s, s, col)
+                }
+            }
+            gx += 1
+        }
+        gy += 1
+    }
+}
+
+/// Two vertical dashed grey hanging wires from the top of the frame down to a sign.
+pub fn draw_wires(mut c: Canvas, x: i32, y: i32, w: i32, scale: f32) {
+    let k = std.num.max((scale + 0.5).to_i32(), 1)
+    let at: [i32; 2] = [x + w * 17 / 100, x + w * 83 / 100]
+    for wx in at {
+        let yy: i32 = 0
+        while yy < y {
+            c.rect(wx, yy, k, std.num.min(k * 2, y - yy), C_GREY)
+            yy += k * 3
+        }
+    }
+}
+
+/// Flat crimson strip with jittered torn edges, matching menu/draw.blood.
+pub fn draw_strip(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, k: i32) {
+    if w <= 0 || h <= 0 { return }
+    let kk = std.num.max(k, 1)
+    let step = kk * 3
+    let at = x
+    while at < x + w {
+        let top = y + hash2(at, y) % (kk * 2)
+        let bottom = y + h - hash2(y, at) % (kk * 2)
+        if bottom > top {
+            c.rect(at, top, std.num.min(step, x + w - at), bottom - top, C_RED)
+        }
+        at += step
+    }
+    let row = y + kk
+    while row < y + h - kk {
+        let l = hash2(row, x) % (kk * 3)
+        let r = hash2(x, row) % (kk * 3)
+        c.rect(x - l, row, l, kk * 2, C_RED)
+        c.rect(x + w, row, r, kk * 2, C_RED)
+        row += kk * 2
+    }
+}
+
+/// Ragged-rim dark crimson puddle with halftoned lit side and wet specular gloss.
+pub fn draw_puddle(mut c: Canvas, cx: f32, cy: f32, rx: f32, ry: f32, cell: i32, seed: i32) {
+    if rx < 1.5 || ry < 1.0 { return }
+    let s = std.num.max(cell, 1)
+    let band_div = std.num.max(s * 2, 1)
+    let inv_rx = 1.0 / rx
+    let inv_ry = 1.0 / ry
+    let y = std.num.max((cy - ry * 1.25).to_i32(), 0)
+    let y1 = std.num.min((cy + ry * 1.25).to_i32(), c.h - 1)
+    let stride = c.w.to_u64()
+    while y <= y1 {
+        let dy = (y.to_f32() + 0.5 - cy) * inv_ry
+        let dy2 = dy * dy
+        let band = y / band_div
+        let wob = 1.0 + (hash2(band, seed) % 100 - 50).to_f32() * (1.0 / 680.0)
+        let q = 1.0 - dy2 / (wob * wob)
+        if q > 0.0 {
+            let half = std.f32.sqrt(q) * rx * wob
+            let x = std.num.max((cx - half).to_i32(), 0)
+            let x1 = std.num.min((cx + half).to_i32(), c.w - 1)
+            let y_lit = dy > 0.12
+            let y_cell = y / s
+            let row = y.to_u64() * stride
+            let dx = (x.to_f32() + 0.5 - cx) * inv_rx
+            while x <= x1 {
+                let r = dx * dx + dy2
+                let lit = y_lit && r > 0.42 && (((x / s) ^ y_cell) & 1) == 0
+                c.px[row + x.to_u64()] = if lit { C_RED } else if r > 0.82 { C_RED_BLK } else { C_RED_DK }
+                dx += inv_rx
+                x += 1
+            }
+        }
+        y += 1
+    }
+    c.line(cx - rx * 0.6, cy - ry * 0.25, cx - rx * 0.18, cy - ry * 0.52, std.f32.max(ry * 0.12, 1.0), C_RED_HI, 175)
+    c.line(cx + rx * 0.32, cy + ry * 0.42, cx + rx * 0.5, cy + ry * 0.34, std.f32.max(ry * 0.09, 1.0), C_RED_HI, 115)
+}
+
+/// Vertical dripping blood stream over the front face of a carved stone slab.
+pub fn draw_blood_stream(mut c: Canvas, x: f32, top: f32, len: f32, wide: f32, floor: f32, run: f32) {
+    if len < 1.0 { return }
+    let end = std.f32.min(top + len, floor)
+    c.line(x, top, x, end, wide, C_RED_DK, 256)
+    c.line(x - wide * 0.14, top, x - wide * 0.14, end, wide * 0.55, C_RED, 256)
+    c.line(x - wide * 0.24, top, x - wide * 0.24, std.f32.max(end - wide, top), std.f32.max(wide * 0.14, 1.0), C_RED_HI, 110)
+    c.oval(x, top, wide * 1.1, wide * 0.52, C_RED, 256)
+    if top + len >= floor {
+        c.oval(x, floor, wide * 2.0, wide * 0.55, C_RED, 256)
+    } else {
+        c.oval(x, end, wide * 0.82, wide * 1.0, C_RED_DK, 256)
+        c.oval(x - wide * 0.1, end - wide * 0.1, wide * 0.62, wide * 0.72, C_RED, 256)
+        c.oval(x - wide * 0.28, end - wide * 0.34, wide * 0.16, wide * 0.24, C_RED_HI, 230)
+    }
+    if run >= 0.0 {
+        let y = top + run * (end - top)
+        c.line(x - wide * 0.2, y, x - wide * 0.2, std.f32.min(y + wide * 1.5, end), std.f32.max(wide * 0.22, 1.0), C_RED_HI, 190)
+    }
+}
+
+priv const CHIP_DXS: [f32; 8] = [1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071]
+priv const CHIP_DYS: [f32; 8] = [0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071]
+
+/// Crimson or ivory clay poker chip with dark rim stripe inlays, engraved highlights, and a milled edge.
+pub fn draw_poker_chip(mut c: Canvas, cx: f32, cy: f32, rx: f32, ivory: bool) {
+    if rx < 1.4 { return }
+    let ry = rx * 0.62
+    let wall = std.f32.max(rx * 0.26, 1.0)
+    // Contact shadow and two-tone milled edge give the chip its slight stacked depth.
+    c.oval(cx + rx * 0.10, cy + wall + ry * 0.30, rx * 1.04, ry * 0.70, C_DEEP, 155)
+    c.oval(cx, cy + wall, rx, ry, C_RED_BLK, 256)
+    c.oval(cx, cy + wall * 0.52, rx, ry, if ivory { C_INK1 } else { C_RED_DK }, 256)
+    // Ivory clay rim carrying eight dark stripe inlays.
+    c.oval(cx, cy, rx, ry, C_BONE, 256)
+    let stripe = std.f32.max(rx * 0.17, 1.0)
+    for i in 0..8u64 {
+        c.line(
+            cx + CHIP_DXS[i] * rx * 0.94,
+            cy + CHIP_DYS[i] * ry * 0.94,
+            cx + CHIP_DXS[i] * rx * 0.73,
+            cy + CHIP_DYS[i] * ry * 0.73,
+            stripe,
+            C_INK,
+            240,
+        )
+    }
+    // Engraved crimson or ivory face with a concentric medallion.
+    c.oval(cx, cy, rx * 0.72, ry * 0.70, if ivory { C_BONE_SH } else { C_RED_DK }, 256)
+    c.oval(cx, cy - ry * 0.06, rx * 0.66, ry * 0.64, if ivory { C_WHITE } else { C_RED }, 256)
+    if ivory {
+        c.oval(cx, cy - ry * 0.06, rx * 0.44, ry * 0.42, C_RED_DK, 256)
+        c.oval(cx, cy - ry * 0.08, rx * 0.38, ry * 0.36, C_RED, 256)
+        c.oval(cx, cy - ry * 0.08, rx * 0.18, ry * 0.17, C_BONE, 256)
+        c.oval(cx, cy - ry * 0.08, rx * 0.09, ry * 0.09, C_DEEP, 256)
+        c.line(cx - rx * 0.46, cy - ry * 0.30, cx - rx * 0.24, cy - ry * 0.44, std.f32.max(rx * 0.08, 1.0), C_INK, 145)
+    } else {
+        c.oval(cx, cy - ry * 0.08, rx * 0.40, ry * 0.38, C_BONE_SH, 256)
+        c.oval(cx, cy - ry * 0.12, rx * 0.35, ry * 0.33, C_BONE, 256)
+        c.oval(cx, cy - ry * 0.12, rx * 0.18, ry * 0.17, C_RED_DK, 256)
+        c.oval(cx, cy - ry * 0.14, rx * 0.10, ry * 0.09, C_RED_HI, 230)
+        c.line(cx - rx * 0.40, cy - ry * 0.34, cx - rx * 0.16, cy - ry * 0.48, std.f32.max(rx * 0.09, 1.0), C_RED_HI, 185)
+    }
+    // Engraved catch-light along the upper-left rim and a dark cut on the lower-right edge.
+    c.line(cx - rx * 0.84, cy - ry * 0.16, cx - rx * 0.34, cy - ry * 0.78, std.f32.max(rx * 0.10, 1.0), C_WHITE, 210)
+    c.line(cx + rx * 0.40, cy + ry * 0.62, cx + rx * 0.80, cy + ry * 0.20, std.f32.max(rx * 0.08, 1.0), C_DEEP, 120)
+}
+
+/// Slight-depth stack of alternating crimson and ivory chips, centered on (cx, cy).
+pub fn draw_chip_stack(mut c: Canvas, cx: f32, cy: f32, rx: f32, count: i32) {
+    let n = std.num.clamp(count, 1, 5)
+    let step = std.f32.max(rx * 0.36, 1.0)
+    let y0 = cy + ((n - 1).to_f32() * step) * 0.5 - rx * 0.10
+    for i in 0..n {
+        let ivory = i % 2 == 1
+        draw_poker_chip(mut c, cx, y0 - i.to_f32() * step, rx, ivory)
+    }
+}

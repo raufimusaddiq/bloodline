@@ -8,8 +8,8 @@ pub const S_ALERT: u64 = 4
 pub const NO_SOUND: u64 = 5
 pub const SOUND_MAX_FRAMES: u64 = 28800
 
-pub const CLIP_FRAMES: [u64; 5] = [2160, 11520, 8160, 28800, 15360]
-pub const CLIP_STARTS: [u64; 5] = [0, 2160, 13680, 21840, 50640]
+pub const CLIP_FRAMES: [u64; 5] = [4800, 11520, 8160, 28800, 15360]
+pub const CLIP_STARTS: [u64; 5] = [0, 4800, 16320, 24480, 53280]
 
 /// The short clips, synthesised once, and the one waiting for the host.
 pub struct Sounds {
@@ -58,8 +58,8 @@ priv fn add_voice(mut data: Vec<f32>, clip: u64, v: Voice) {
 priv fn step_seed(s: u32) -> u32 { s * 1664525 + 1013904223 }
 
 pub fn Sounds.new() -> Sounds {
-    let data: Vec<f32> = Vec.filled(132000, 0.0)
-    add_voice(mut data, S_MOVE, Voice { from: 320.0, to: 190.0, level: 0.22, noise: 0.45, fall: 6.0, start: 0, len: 2160 })
+    let data: Vec<f32> = Vec.filled((CLIP_STARTS[S_ALERT] + CLIP_FRAMES[S_ALERT]) * 2, 0.0)
+    add_voice(mut data, S_MOVE, Voice { from: 320.0, to: 190.0, level: 0.30, noise: 0.36, fall: 4.5, start: 0, len: CLIP_FRAMES[S_MOVE] })
     // A stone set down, then a wet note.
     add_voice(mut data, S_SELECT, Voice { from: 140.0, to: 55.0, level: 0.55, noise: 0.25, fall: 5.0, start: 0, len: 7000 })
     add_voice(mut data, S_SELECT, Voice { from: 520.0, to: 880.0, level: 0.18, noise: 0.0, fall: 4.0, start: 3600, len: 5200 })

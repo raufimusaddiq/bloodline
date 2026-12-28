@@ -1,21 +1,69 @@
 <p align="center">
-  <a href="https://games.musaddiqr.com"><img src=".github/bloodline.png" alt="A PSX and a GBA on two bleeding stone altars" width="100%"></a>
+  <a href="https://games.musaddiqr.com"><img src=".github/bloodline.png" alt="A crimson controller, playing cards and chip stacks on Bloodline’s stone altars" width="100%"></a>
 </p>
 
 <h1 align="center"><img src=".github/pad.svg" alt="" width="114"><br>Bloodline</h1>
 
 <p align="center">
-  <b>Old consoles, resurrected in your browser.</b><br>
-  The PSX, Game Boy Advance, NES, Super Nintendo and Game Boy Color have risen. More will follow. All written in <a href="https://blood-lang.org">Blood</a>.
+  <b>Five consoles and a poker table in your browser.</b><br>
+  Emulators (PSX, GBA, NES, SNES, GBC) stay local on your device. Board games load on demand — starting with <b>Bloody Poker</b>. Game engines, rendering, audio and the server are written in <a href="https://blood-lang.org">Blood</a>.
 </p>
 
 <p align="center"><a href="https://games.musaddiqr.com"><b>Enter the crypt → games.musaddiqr.com</b></a></p>
 
 ---
 
-Lay your own game file on the altar and play. **It never leaves your device:** the server only sends
-the page, and your phone or computer does all the work. No games and no console makers' BIOS files
-are included or linked.
+Choose **Emulators** to open a local game, or **Board games** to play Bloody Poker.
+The browser downloads the poker table, controls and Wasm module when you open poker.
+
+## <img src=".github/pad.svg" alt="" height="16"> Bloody Poker
+
+Play solo against Jev, or choose **Host Room** for two to six players. Blinds, bets
+and balances use play chips. Chips have no cash value.
+
+### Playing with friends
+
+1. Create an online room. **Host approval** and **Humans only** are on by default. You can
+   also set a room password. Use a unique password for the game. Turn off **Humans only** to allow bots.
+2. Use **Copy Invite** to share the room link, or send the six-character room code.
+   Guests can open the link or enter the code under **Join Room**. Share any password separately.
+3. Approve the guests you recognise and decline the rest. You can remove a seated player
+   before the game starts. **Lock room** stops new joins and leaves existing requests for review.
+4. Each guest confirms they're ready. The host starts the hand once all requests are resolved
+   and at least two players are seated. Starting counts as the host's confirmation.
+
+If you disable approval, anyone with the room code and any required password can take an open
+seat before the room locks. Removing someone revokes their seat; lock the room to stop them from
+applying again. To reconnect, reload the same tab. The game remembers your seat there while
+the room is still in memory. Leaving explicitly releases it. Rooms do not survive a server restart.
+
+### How the deal works
+
+This is an **AI-directed variant of No-Limit Texas Hold’em**. The Blood server shuffles one
+52-card deck, deals two private cards per player, validates bets, scores hands and splits pots.
+Jev makes two kinds of decisions:
+
+- **CPU player:** choose a legal move using that bot’s two cards, its playing style and the public table.
+- **Bandar (dealer):** choose one of six three-card flops, then one of eight candidates for each of
+  the turn and river. Bandar sees the candidates and public betting history. It never receives hole
+  cards. The server returns unselected cards to the deck and shuffles before drawing again.
+
+The board depends on Jev’s choices, even at an all-human table. Players can see one another’s names
+in the room. The server uses seat identifiers for humans in Jev requests. LiteRouter can forward
+these requests to TypeSafe, including the acting bot’s cards in each CPU request.
+
+**Hosting:** keep the LiteRouter key on the server. The default Docker target is
+`http://literouter:20128/v1/systemone` on the shared private network. Set `SYSTEMONE_API_KEY`
+using the host’s secret store, with access limited to `typesafe/jev-latest`. The default
+`SYSTEMONE_MODEL` is `jev-latest`. Keep secrets out of the checkout, web assets and invite links.
+
+If Jev is unavailable the hand waits. Choose **Retry Jev** to retry the same decision.
+The log shows request counts and latency for the hand.
+
+## <img src=".github/pad.svg" alt="" height="16"> Emulators
+
+Your game files and saves stay on your device. The browser runs the emulator locally.
+No game files or console makers’ BIOS files are included.
 
 - **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
 - **Two can play.** A second controller is player 2 on PSX, NES and SNES.
@@ -61,19 +109,20 @@ An `.m3u` is picked together with the discs it lists. A game on several discs st
 | [`nes/`](nes) | The NES: 6502 processor, 2C02 PPU, 2A03 APU, and common mappers (0, 1, 2, 3, 4, 7, 9, 10, 11, 66, 71) |
 | [`snes/`](snes) | The SNES: 65C816 processor, S-PPU1/2 (Modes 0–7), SPC700 with IPL boot ROM, S-DSP, DMA/HDMA |
 | [`gbc/`](gbc) | The Game Boy Color: Sharp SM83 processor, DMG/CGB scanline PPU (double-speed, HDMA, dual VRAM), 4-channel stereo APU, ROM/MBC1/MBC2/MBC3+RTC/MBC5 |
+| [`poker/`](poker) | Bloody Poker canvas renderer, procedural gothic cards, blood-drip showdown FX, and 48 kHz SFX (loaded `poker.wasm`, 0 imports) |
 | [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
-| [`menu/`](menu) | Draws the altars, the signs, the blood and the share pictures |
-| [`server/`](server) | The small web server |
-| [`web/`](web) | The thin skin of HTML, CSS and JavaScript. [`INTERFACE.md`](web/INTERFACE.md) is the pact every console follows, the next ones too |
+| [`menu/`](menu) | Draws the two sections (Emulators & Board games), altars, signs, blood and share pictures |
+| [`server/`](server) | The web server, authoritative Bloody Poker room engine, and `/v1/systemone` Jev client |
+| [`web/`](web) | The thin skin of HTML, CSS and JavaScript (`poker.html`/`poker.js`/`poker.css` load on demand). [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
 
-The emulators, unpacker and menu are built to WebAssembly. The server is a native program.
+The emulators, Bloody Poker renderer, unpacker and menu are built to WebAssembly. The server is a native program.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Blood test
 
 Draw a sample from every package:
 
 ```sh
-for p in psx gba nes snes gbc unpack menu server; do (cd $p && blood test && blood check) || break; done
+for p in psx gba nes snes gbc poker unpack menu server; do (cd $p && blood test && blood check) || break; done
 ```
 
 `blood test` runs the tests. `blood check` verifies types and ownership.
@@ -99,6 +148,8 @@ change that to your own.
 | **Buttons** | Z cross, X circle, A square, S triangle | X A, Z B | X A, Z B | Z B, X A, A Y, S X | X A, Z B |
 | **Shoulders** | W L1, E R1, Q L2, R R2 | A L, S R | — | Q L, W R | — |
 | **Start, Select** | Enter, Backspace | Enter, Backspace | Enter, Backspace | Enter, Backspace | Enter, Backspace |
+
+Sound starts with a click, tap or keypress. The menu’s Sound button remembers mute on this device.
 
 These are the keys to start with; you can change them. P or Esc pauses, M mutes, F is full screen. On a controller, hold Select and Start to pause.
 

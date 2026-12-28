@@ -23,7 +23,7 @@ priv struct Site {
 priv fn server_names() -> Vec<str> {
     ["index.html", "app.css", "app.js", "menu.js", "worker.js", "worklet.js", "unpack.js", "psx.wasm", "gba.wasm", "nes.wasm", "snes.wasm", "gbc.wasm", "unpack.wasm", "menu.wasm",
         "OpenMonoKinky-Regular.woff2", "OpenMono-CondensedMedium.woff2", "OpenMono-Bold.woff2",
-        "OFL.txt", "text.sdf", "icon.png", "touch.png", "gl.js", "og.png"]
+        "OFL.txt", "text.sdf", "icon.png", "touch.png", "gl.js", "poker.css", "poker.js", "poker.wasm", "poker.html", "og.png"]
 }
 
 priv fn server_type(name: str) -> str {
@@ -80,8 +80,9 @@ priv fn server_load(dir: str) -> Site needs { std.sys.Fs } fails { std.sys.IoErr
     let files: Vec<Vec<u8>> = []
     for name in server_names() {
         let path: str = std.path.join(dir, name)
-        // Without menu.wasm the page uses its own plain screens.
-        let body: Vec<u8> = if name == "menu.wasm" && !std.sys.Fs.exists(path)? { [] } else { std.sys.Fs.read(path)? }
+        // Without menu.wasm or poker.wasm the page falls back cleanly.
+        let optional = name == "menu.wasm" || name == "poker.wasm"
+        let body: Vec<u8> = if optional && !std.sys.Fs.exists(path)? { [] } else { std.sys.Fs.read(path)? }
         files.push(move body)
     }
     server_site(move files)
@@ -137,12 +138,22 @@ priv fn server_file(asset: Asset, etag: str, cache: str, req: http.Request) -> h
         .with_header("ETag", tag))
 }
 
-priv layer StaticSite(move site: Site): http.App {
+priv layer StaticSite(move site: Site, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>): http.App
+    needs { SystemOne, std.sys.Random, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(http.Method.Get, "/", 0u32)?
         b.add(http.Method.Get, "/healthz", 100u32)?
         // The link preview keeps one address: apps ask for it long after a new version is out.
         b.add(http.Method.Get, "/og.png", 101u32)?
+        b.add_with_plan(http.Method.Post, "/api/poker/rooms", 200u32, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Post, "/api/poker/rooms/join", 201u32, http.BodyPlan.Worker {})?
+        b.add(http.Method.Post, "/api/poker/rooms/lobby", 208u32)?
+        b.add(http.Method.Post, "/api/poker/rooms/start", 202u32)?
+        b.add(http.Method.Post, "/api/poker/rooms/action", 203u32)?
+        b.add_with_plan(http.Method.Post, "/api/poker/rooms/step", 204u32, http.BodyPlan.Worker {})?
+        b.add(http.Method.Post, "/api/poker/rooms/next", 205u32)?
+        b.add(http.Method.Get, "/api/poker/rooms/state", 206u32)?
+        b.add(http.Method.Post, "/api/poker/rooms/leave", 207u32)?
         for i in 1..site.assets.len() {
             if site.assets[i].plain.len() == 0 { continue }
             b.add(http.Method.Get, "/v/${site.version}/${site.assets[i].name}", i.to_u32())?
@@ -154,6 +165,9 @@ priv layer StaticSite(move site: Site): http.App {
             return server_secure(move response)
         }
         let id = req.route_id().to_u64()
+        if id >= 200 {
+            return handle_poker_route(id.to_u32(), req, rooms)
+        }
         if id == 100 {
             return server_secure(http.Response.ok("ok")
                 .with_header("Content-Type", "text/plain; charset=utf-8")
@@ -166,6 +180,25 @@ priv layer StaticSite(move site: Site): http.App {
         let cache: str = if id == 0 { "no-cache" } else { FOREVER }
         server_file(site.assets[id], site.version, cache, req)
     }
+}
+
+priv layer PokerWorker(cfg: JevConfig, rooms: std.sync.Shared<std.sync.Mutex<RoomStore>>): http.WorkerHandler
+    needs { http.Client, std.sys.Random, std.sys.Clock } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let worker_cfg = JevConfig { url: cfg.url.clone(), api_key: cfg.api_key.clone(), model: cfg.model.clone() }
+        http.Outcome.Reply(provide { SystemOne.Http(worker_cfg) } {
+            handle_poker_route(meta.route_id, req, rooms)
+        })
+    }
+}
+
+priv fn server_serve(move srv: http.BoundServer, signals: std.sys.SignalWatcher) -> Result<(), str>
+    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
+    http.BoundServer.run_on_signals(move srv, signals) catch {
+        std.sys.IoError { .. } => return .Err("server: failed while serving"),
+        _ => return .Err("server: route conflict"),
+    }
+    .Ok(())
 }
 
 priv fn server_check(port: u16) -> bool needs { std.sys.Net } {
@@ -196,31 +229,62 @@ priv fn server_port(text: str) -> Option<u16> {
 }
 
 priv fn server_run(dir: str, port: u16) -> Result<(), str>
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Env, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     let site: Site = server_load(dir) catch {
         std.sys.IoError { .. } => return .Err("server: cannot read the site files in $dir"),
     }
-    let listener: std.os.Fd = http.listen_on(http.ANY_ADDR, port) catch {
-        std.sys.IoError { .. } => return .Err("server: cannot listen on port ${port}"),
-    }
-    defer { std.sys.Net.close_quiet(move listener) }
     let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch {
         std.sys.IoError { .. } => return .Err("server: cannot watch signals"),
     }
     defer signals.close() ?? ()
-    provide { StaticSite(move site) } {
-        http.serve_on_signals(listener, signals, http.ServeOptions { max_conns: 512, config: http.Config { max_body: 1024 } }, |_ms: u64| -> http.TickAction {
-            http.TickAction.Continue
-        }) catch {
-            std.sys.IoError { .. } => return .Err("server: failed while serving"),
-            _ => return .Err("server: route conflict"),
+    let jev_cfg = jev_config_from_env()
+    let worker_cfg = JevConfig { url: jev_cfg.url.clone(), api_key: jev_cfg.api_key.clone(), model: jev_cfg.model.clone() }
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    // Password checks and Jev steps use this bounded pool. Keep the HTTP reactor available for games and polling.
+    let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: 8u64 },
+        max_response_bytes: 65536,
+    }) catch {
+        http.WorkerLimitExceeded { .. } => return .Err("server: cannot start the worker pool"),
+    }
+    defer pool.release()
+    let (srv, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(http.ServerConfig {
+        addr: http.ANY_ADDR,
+        port,
+        config: http.Config { max_body: 16384 },
+        max_conns: 512,
+    }) catch {
+        std.sys.IoError { .. } => return .Err("server: cannot listen on port ${port}"),
+    }
+    defer handle.release()
+    provide {
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        SystemOne.Http(jev_cfg),
+        http.SseHub.None,
+        http.Ticker.None,
+        http.PipeLane.None,
+        PokerWorker(worker_cfg, rooms),
+    } {
+        scope {
+            let t_pool = fork { pool.run() }
+            let outcome: Result<(), str> = provide {
+                http.Exchange.FromApp,
+                http.WorkerLane.FromPool(pool),
+                StaticSite(move site, rooms),
+            } {
+                server_serve(move srv, signals)
+            }
+            pool.close()
+            std.tasks.Task.join_ok<()>(move t_pool)
+            outcome
         }
     }
-    .Ok(())
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host } {
         let usage: str = "usage: server <site-dir> [port] | server --check [port]"
         let args: Vec<str> = std.os.args()
         if args.len() == 0u64 {

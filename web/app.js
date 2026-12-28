@@ -95,6 +95,18 @@ const ui = window.MenuGlue;
 let message = "";          // shown on menu.wasm's message screen
 let saving = false;        // on menu.wasm's saves screen
 let biosLoaded = false;
+let section = "emulators"; // "emulators" | "board"
+let pokerActive = false, pokerReady = false;
+let pokerLoading = null;
+function applySectionDom() {
+  for (const t of all(".sec-tab")) {
+    const on = t.dataset.section === section;
+    t.classList.toggle("on", on);
+    t.setAttribute("aria-selected", String(on));
+  }
+  $("emu-choices").hidden = section !== "emulators";
+  $("board-choices").hidden = section !== "board";
+}
 function sync() {
   const s = session;
   if (s) {
@@ -106,39 +118,122 @@ function sync() {
   }
   if (!ui || !ui.on) return;
   let name;
-  if (s && !s.ready) name = "loading";
+  if (pokerActive) name = null;
+  else if (pokerLoading) name = "loading";
+  else if (s && !s.ready) name = "loading";
   else if (s && !s.paused) name = null;
   else if (message) name = "message";
   else if (saving) name = "saves";
-  else name = s ? "pause" : document.body.dataset.screen === "home" ? "home" : kind;
+  else name = s ? "pause" : document.body.dataset.screen === "home" ? (section === "board" ? "board" : "home") : kind;
   // The menu lies over the game's own buttons.
   $("bar").inert = $("pads").inert = !!name;
   ui.show(name, {
-    game: picked ? picked.label : "",
+    game: pokerLoading ? "Bloody Poker" : (picked ? picked.label : ""),
     message,
     flags: { bios: biosLoaded, sound: !muted, fullscreen: canFull, still: window.matchMedia("(prefers-reduced-motion: reduce)").matches, resume: !!s,
       sticks: withSticks(), analog: !!s && s.analog[0], disc: !!s && onDisc(s),
       picture: !!s && s.kind === "psx", twice: !!s && s.sharp === 2, four: !!s && s.sharp === 4 },
   });
   placeCredit();
-  $("keys-float").hidden = !name || !(hasKeyboard.matches || keyed);
-  $("share-float").hidden = !name || name === "loading";
+  $("keys-float").hidden = pokerActive || !name || !(hasKeyboard.matches || keyed);
+  $("sound-float").hidden = name !== "home" && name !== "board";
+  $("share-float").hidden = pokerActive || !name || name === "loading";
 }
 const menuActions = {
   psx: () => openConsole("psx"), gba: () => openConsole("gba"),
   nes: () => openConsole("nes"), snes: () => openConsole("snes"), gbc: () => openConsole("gbc"),
+  emulators: () => openEmulators(),
+  board: () => openBoardGames(),
+  poker: () => { unlockAudio(); openBloodyPoker(""); },
   back: () => { if (!saving) return goHome(); saving = false; sync(); },
   // The menu has no Play item: the tap on Open unlocks sound, and picking the file starts the game.
   open: () => { unlockAudio(); $("open").click(); },
   analog: () => $("analog").click(), disc: () => $("disc").click(), picture: () => $("picture").click(),
   resume, reset: () => $("reset").click(), home: () => $("quit").click(),
-  sound: () => { unlockAudio(); setMuted(!muted); sync(); }, fullscreen: toggleFull,
+  sound: () => { setMuted(!muted); sync(); }, fullscreen: toggleFull,
   saves: () => { saving = true; sync(); },
   // The menu has one Export and one Import: export every card, ask which card to import into.
   export: exportAll, import: menuImport,
   biosLoad: () => $("bios-load").click(), biosRemove: () => $("bios-remove").click(),
   ok: () => { if (message) message = ""; else saving = false; sync(); },
 };
+function openEmulators() {
+  section = "emulators";
+  applySectionDom();
+  show("home");
+}
+function openBoardGames() {
+  section = "board";
+  applySectionDom();
+  show("home");
+}
+function loadAssetStyle(href) {
+  return new Promise((ok, no) => {
+    const existing = document.querySelector(`link[href="${href}"]`);
+    if (existing) return ok();
+    const l = document.createElement("link");
+    l.rel = "stylesheet"; l.href = href;
+    l.onload = ok; l.onerror = () => { l.remove(); no(new Error("Could not load " + href)); };
+    document.head.append(l);
+  });
+}
+function loadAssetScript(src) {
+  return new Promise((ok, no) => {
+    if (window.BloodyPoker) return ok();
+    const s = document.createElement("script");
+    s.src = src; s.async = true;
+    s.onload = ok; s.onerror = () => no(new Error("Could not load " + src));
+    document.head.append(s);
+  });
+}
+async function openBloodyPoker(joinCode) {
+  section = "board";
+  applySectionDom();
+  if (!pokerReady) {
+    if (!pokerLoading) {
+      pokerLoading = (async () => {
+        await Promise.all([
+          loadAssetStyle(new URL("poker.css", base).toString()),
+          loadAssetScript(new URL("poker.js", base).toString()),
+        ]);
+        await window.BloodyPoker.init({
+          base,
+          mount: $("poker"),
+          playSound: menuSound,
+          isMuted: () => muted,
+          onMuteToggle: () => { setMuted(!muted); },
+          onExit: exitBloodyPoker,
+        });
+        pokerReady = true;
+      })();
+      sync();
+    }
+    try {
+      await pokerLoading;
+    } catch (e) {
+      pokerLoading = null;
+      say("Could not download Bloody Poker. Check your connection and try again.");
+      return;
+    }
+    pokerLoading = null;
+  }
+  pokerActive = true;
+  $("home").hidden = true;
+  $("setup").hidden = true;
+  $("play").hidden = true;
+  $("poker").hidden = false;
+  document.body.dataset.screen = "poker";
+  sync();
+  window.BloodyPoker.open(joinCode || "");
+}
+function exitBloodyPoker() {
+  pokerActive = false;
+  $("poker").hidden = true;
+  section = "board";
+  applySectionDom();
+  show("home");
+  freshen();
+}
 async function exportAll() {
   let any = false;
   for (let card = 0; card < saveKeys().length; card++) any = await exportSave(card, true) || any;
@@ -155,10 +250,10 @@ function menuImport() {
   if (saveKeys().length > 1) $("ask").showModal();
   else askImport(0);
 }
-let menuSoundAt = 0;
+// Menu and table cues are immediate feedback. A suspended tab must not build a playlist.
+const cues = new Set();
 function menuSound(samples, frames) {
-  unlockAudio();
-  if (!audio || muted) return;
+  if (muted || !audio || audio.state !== "running") return;
   const buf = audio.createBuffer(2, frames, 48000);
   for (let ch = 0; ch < 2; ch++) {
     const out = buf.getChannelData(ch);
@@ -166,9 +261,14 @@ function menuSound(samples, frames) {
   }
   const src = audio.createBufferSource();
   src.buffer = buf; src.connect(gain);
-  menuSoundAt = Math.max(menuSoundAt, audio.currentTime);
-  src.start(menuSoundAt);
-  menuSoundAt += frames / 48000;
+  if (cues.size >= 4) {
+    const oldest = cues.values().next().value;
+    oldest.stop();
+    cues.delete(oldest);
+  }
+  cues.add(src);
+  src.onended = () => { cues.delete(src); src.disconnect(); };
+  src.start();
 }
 let toastTimer = 0;
 function toast(text, stay) {
@@ -183,6 +283,7 @@ function show(screen) {
   $("home").hidden = screen !== "home";
   $("setup").hidden = screen !== "setup";
   $("play").hidden = screen !== "play";
+  if ($("poker")) $("poker").hidden = screen !== "poker";
   placeCredit();
   window.scrollTo(0, 0);
   sync();
@@ -634,6 +735,7 @@ async function loadBios(file) {
 /* ---------- sound ---------- */
 let audio = null, gain = null, node = null, moduleReady = null;
 let muted = false;
+try { muted = localStorage.getItem("muted") === "true"; } catch {}
 function unlockAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
@@ -651,8 +753,9 @@ function unlockAudio() {
 // Touch browsers let sound start or come back only when a finger lifts, not when it goes down.
 // iOS stops it for the file window, a call or another app, and can leave it "running" but still.
 let soundAt = -1, still = 0, hinted = false;
-function wakeAudio() {
-  if (!audio) return;
+function wakeAudio(event) {
+  if (muted || !event.isTrusted || event.target.closest?.("[data-mute], #pk-mute, [data-action=sound]")) return;
+  if (!audio) return unlockAudio();
   if (audio.state === "running" && still > 3) { still = 0; audio.suspend().then(() => audio.resume()).catch(() => {}); }
   else if (audio.state !== "running") audio.resume().catch(() => {});
 }
@@ -686,7 +789,17 @@ async function connectAudio(link) {
 function setMuted(v) {
   muted = v;
   soundKind();
+  try { localStorage.setItem("muted", String(v)); } catch {}
+  if (v) {
+    for (const src of cues) src.stop();
+    cues.clear();
+  } else {
+    unlockAudio();
+  }
   if (gain) gain.gain.value = v ? 0 : 1;
+  showMute(v);
+}
+function showMute(v) {
   for (const b of all("[data-mute]")) {
     b.setAttribute("aria-pressed", String(v));
     b.textContent = v ? "Muted" : "Sound";
@@ -1091,7 +1204,14 @@ $("play").addEventListener("contextmenu", e => e.preventDefault());
 
 window.addEventListener("keydown", e => {
   const s = session;
-  if (!s || e.ctrlKey || e.metaKey || e.altKey || openDialog()) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || openDialog()) return;
+  if (!s) {
+    if (e.code === "KeyM" && !e.repeat && !$("sound-float").hidden) {
+      setMuted(!muted);
+      sync();
+    }
+    return;
+  }
   const name = binds[s.kind][e.code];
   if (name === "pause" || (e.code === "Escape" && !s.paused)) {
     e.preventDefault();
@@ -1368,7 +1488,7 @@ const versionIn = text => (text.match(/\/v\/([0-9a-f]{16})\//) || [])[1];
 const version = versionIn(base.href);
 const updated = kept("updated"); // { to, screen, kind, failed }: why this page was reloaded, if it was
 let picking = false, opening = 0, checking = false;
-const idle = () => !session && !picking && !opening && !waiting && !openDialog();
+const idle = () => !session && !pokerActive && !pokerLoading && !picking && !opening && !waiting && !openDialog();
 async function freshen(failed) {
   // A file that is picked but not played yet would be lost, unless it could not be played anyway.
   const free = () => idle() && (!picked || failed === true);
@@ -1456,7 +1576,12 @@ for (const id of ["help", "menu"]) $(id).addEventListener("close", stopWaiting);
 // After a click on the bar, keys belong to the game again, not to the clicked button.
 $("bar").addEventListener("click", e => { if (e.detail && session && !session.paused) $("screen").focus({ preventScroll: true }); });
 window.addEventListener("keydown", () => { if (!keyed) { keyed = true; sync(); } });
-for (const b of all(".choice")) b.addEventListener("click", () => openConsole(b.dataset.console));
+for (const b of all(".choice[data-console]")) b.addEventListener("click", () => openConsole(b.dataset.console));
+for (const t of all(".sec-tab")) t.addEventListener("click", () => {
+  if (t.dataset.section === "board") openBoardGames();
+  else openEmulators();
+});
+for (const b of all("[data-board=\"poker\"]")) b.addEventListener("click", () => { unlockAudio(); openBloodyPoker(""); });
 $("back").addEventListener("click", goHome);
 $("open").addEventListener("click", () => {
   $("file").value = ""; $("file").click(); });
@@ -1488,7 +1613,8 @@ $("quit").addEventListener("click", async () => {
   freshen();
 });
 $("menu").addEventListener("cancel", e => { e.preventDefault(); resume(); });
-for (const b of all("[data-mute]")) b.addEventListener("click", () => { unlockAudio(); setMuted(!muted); sync(); });
+showMute(muted);
+for (const b of all("[data-mute]")) b.addEventListener("click", () => { setMuted(!muted); sync(); });
 for (const b of all("[data-full]")) { b.hidden = !canFull; b.addEventListener("click", toggleFull); }
 for (const b of all("[data-keys]")) b.addEventListener("click", () => {
   const dl = $(b.getAttribute("aria-controls"));
@@ -1545,7 +1671,15 @@ window.addEventListener("touchstart", e => {
 }, { passive: true });
 
 sweepScratch();
-if (updated && updated.to === version && updated.screen !== "home" && CONSOLES[updated.kind]) openConsole(updated.kind);
+const inviteRoom = (new URLSearchParams(window.location.search).get("poker") || "").trim().toUpperCase();
+const savedPoker = kept("pokerSeat");
+const hasSavedPoker = !!(savedPoker && typeof savedPoker.roomCode === "string" && savedPoker.roomCode &&
+  typeof savedPoker.seatToken === "string" && savedPoker.seatToken);
+if (inviteRoom) {
+  openBloodyPoker(inviteRoom);
+} else if (hasSavedPoker) {
+  openBloodyPoker("");
+} else if (updated && updated.to === version && updated.screen !== "home" && CONSOLES[updated.kind]) openConsole(updated.kind);
 else show("home");
 if (updated && updated.to === version) toast("Bloodline was updated." + (updated.failed ? " Open your game again." : ""));
 if (ui) {

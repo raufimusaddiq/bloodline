@@ -1,0 +1,234 @@
+/// Procedural Blood-ed gothic playing cards and suit pips for Bloody Poker Wasm.
+namespace poker
+
+priv const RANK_GLYPHS: [u8; 13] = b"23456789TJQKA"
+
+priv fn rank_glyph(rank: u8) -> u8 {
+    if rank < 13 { RANK_GLYPHS[rank.to_u64()] } else { '?' }
+}
+
+priv fn draw_heart(mut c: Canvas, cx: f32, cy: f32, r: f32, col: u32) {
+    c.oval(cx - r * 0.44, cy - r * 0.25, r * 0.52, r * 0.52, col, 256)
+    c.oval(cx + r * 0.44, cy - r * 0.25, r * 0.52, r * 0.52, col, 256)
+    let y0 = (cy - r * 0.08).to_i32()
+    let y1 = (cy + r * 1.05).to_i32()
+    let span = std.num.max(y1 - y0, 1).to_f32()
+    let ya = std.num.max(y0, 0)
+    let yb = std.num.min(y1, c.h - 1)
+    let y = ya
+    while y <= yb {
+        let t = (y - y0).to_f32() / span
+        let hw = r * 0.94 * (1.0 - t)
+        c.rect((cx - hw).to_i32(), y, std.num.max((hw * 2.0).to_i32(), 1), 1, col)
+        y += 1
+    }
+}
+
+priv fn draw_diamond(mut c: Canvas, cx: f32, cy: f32, r: f32, col: u32) {
+    let ry = r * 1.1
+    let ya = std.num.max((cy - ry).to_i32(), 0)
+    let yb = std.num.min((cy + ry).to_i32(), c.h - 1)
+    let y = ya
+    while y <= yb {
+        let dy = std.f32.abs(y.to_f32() + 0.5 - cy) / ry
+        if dy <= 1.0 {
+            let hw = r * 0.86 * (1.0 - dy)
+            c.rect((cx - hw).to_i32(), y, std.num.max((hw * 2.0).to_i32(), 1), 1, col)
+        }
+        y += 1
+    }
+}
+
+priv fn draw_spade(mut c: Canvas, cx: f32, cy: f32, r: f32, col: u32) {
+    let y0 = (cy - r * 1.05).to_i32()
+    let y1 = (cy + r * 0.12).to_i32()
+    let span = std.num.max(y1 - y0, 1).to_f32()
+    let ya = std.num.max(y0, 0)
+    let yb = std.num.min(y1, c.h - 1)
+    let y = ya
+    while y <= yb {
+        let t = (y - y0).to_f32() / span
+        let hw = r * 0.96 * t
+        c.rect((cx - hw).to_i32(), y, std.num.max((hw * 2.0).to_i32(), 1), 1, col)
+        y += 1
+    }
+    c.oval(cx - r * 0.44, cy + r * 0.22, r * 0.52, r * 0.48, col, 256)
+    c.oval(cx + r * 0.44, cy + r * 0.22, r * 0.52, r * 0.48, col, 256)
+    c.rect((cx - r * 0.2).to_i32(), (cy + r * 0.35).to_i32(), std.num.max((r * 0.4).to_i32(), 2), std.num.max((r * 0.65).to_i32(), 2), col)
+    c.oval(cx, cy + r * 0.95, r * 0.42, r * 0.16, col, 256)
+}
+
+priv fn draw_club(mut c: Canvas, cx: f32, cy: f32, r: f32, col: u32) {
+    c.oval(cx, cy - r * 0.42, r * 0.44, r * 0.44, col, 256)
+    c.oval(cx - r * 0.48, cy + r * 0.14, r * 0.44, r * 0.44, col, 256)
+    c.oval(cx + r * 0.48, cy + r * 0.14, r * 0.44, r * 0.44, col, 256)
+    c.rect((cx - r * 0.2).to_i32(), (cy + r * 0.18).to_i32(), std.num.max((r * 0.4).to_i32(), 2), std.num.max((r * 0.8).to_i32(), 2), col)
+    c.oval(cx, cy + r * 0.94, r * 0.44, r * 0.16, col, 256)
+}
+
+pub fn draw_suit(mut c: Canvas, suit: u8, cx: f32, cy: f32, r: f32, col: u32) {
+    match suit {
+        0 => draw_spade(mut c, cx, cy, r, col)
+        1 => draw_heart(mut c, cx, cy, r, col)
+        2 => draw_diamond(mut c, cx, cy, r, col)
+        _ => draw_club(mut c, cx, cy, r, col)
+    }
+}
+
+pub fn draw_blood_drop(mut c: Canvas, cx: f32, cy: f32, r: f32, col: u32) {
+    let y0 = (cy - r * 1.35).to_i32()
+    let y1 = (cy + r * 0.05).to_i32()
+    let span = std.num.max(y1 - y0, 1).to_f32()
+    let ya = std.num.max(y0, 0)
+    let yb = std.num.min(y1, c.h - 1)
+    let y = ya
+    while y <= yb {
+        let t = (y - y0).to_f32() / span
+        let hw = r * 0.86 * t
+        c.rect((cx - hw).to_i32(), y, std.num.max((hw * 2.0).to_i32(), 1), 1, col)
+        y += 1
+    }
+    c.oval(cx, cy + r * 0.22, r * 0.9, r * 0.9, col, 256)
+    c.oval(cx - r * 0.28, cy + r * 0.06, r * 0.22, r * 0.34, C_RED_HI, 170)
+}
+
+/// Draws a recessed carved dark stone card slot.
+pub fn draw_card_slot(mut c: Canvas, x: i32, y: i32, w: i32, h: i32) {
+    let r = std.num.max(w / 10, 3)
+    c.round_rect(x, y, w, h, r, C_DEEP, 235)
+    c.rect_border(x, y, w, h, 1, C_INK1)
+    c.line((x + 6).to_f32(), (y + 6).to_f32(), (x + w - 6).to_f32(), (y + h - 6).to_f32(), 1.0, C_INK1, 70)
+}
+
+/// Draws a stone-framed obsidian engraved card back with crimson blood-drop emblem.
+pub fn draw_card_back(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, glow: bool) {
+    let r = std.num.max(w / 10, 3)
+    c.round_rect(x + 2, y + 3, w, h, r, 0xFF040404, 180)
+    if glow {
+        c.round_rect(x - 3, y - 3, w + 6, h + 6, r + 2, C_RED, 120)
+    }
+    // Crisp stone rim + obsidian border + recessed halftone dot field.
+    c.round_rect(x, y, w, h, r, if glow { C_RED } else { C_INK3 }, 256)
+    c.round_rect(x + 1, y + 1, w - 2, h - 2, std.num.max(r - 1, 2), C_BG, 256)
+    c.round_rect(x + 3, y + 3, w - 6, h - 6, std.num.max(r - 2, 1), C_DEEP, 256)
+    let cell = std.num.max(w / 8, 3)
+    let yy = y + 5
+    while yy < y + h - 5 {
+        let xx = x + 5
+        let ry = (yy - y) / cell
+        while xx < x + w - 5 {
+            if (((xx - x) / cell) + ry) % 2 == 0 {
+                c.rect(xx, yy, std.num.min(cell / 2 + 1, x + w - 5 - xx), std.num.min(cell / 2 + 1, y + h - 5 - yy), C_INK1)
+            }
+            xx += cell
+        }
+        yy += cell
+    }
+    c.rect_border(x + 4, y + 4, w - 8, h - 8, 1, if glow { C_RED } else { C_RED_DK })
+    draw_blood_drop(mut c, x.to_f32() + w.to_f32() * 0.5, y.to_f32() + h.to_f32() * 0.5, std.f32.max(w.to_f32() * 0.14, 3.0), C_RED)
+}
+
+/// Draws animated crimson blood drips hanging off a winning showdown card.
+pub fn draw_card_drips(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, time: f32) {
+    let phase = time * (1.0 / 700.0)
+    let scale_w = std.f32.max(w.to_f32() * (1.0 / 56.0), 0.6)
+    let top_y = y + h - 2
+    for d in 0i32..3 {
+        let dx = x + w * (2 + d * 3) / 10
+        let pulse = 0.5 + 0.5 * std.f32.sin(phase + d.to_f32() * 1.9 + x.to_f32() * 0.05)
+        let drop_len = (4.0 + pulse * 10.0) * scale_w
+        c.rect(dx - 1, top_y, 3, drop_len.to_i32(), C_RED_DK)
+        c.rect(dx, top_y, 2, drop_len.to_i32(), C_RED)
+        c.oval(dx.to_f32() + 0.5, top_y.to_f32() + drop_len, 2.6, 3.2, C_RED, 256)
+    }
+}
+
+/// Draws a face-up bone-white engraved playing card, optionally deferring animated drips.
+priv fn draw_card_face_ex(mut c: Canvas, f: Font, card: u8, x: i32, y: i32, w: i32, h: i32, win_glow: bool, time: f32, with_drips: bool) {
+    if card >= 52 {
+        draw_card_slot(mut c, x, y, w, h)
+        return
+    }
+    let r = std.num.max(w / 10, 3)
+    c.round_rect(x + 2, y + 3, w, h, r, 0xFF040404, 190)
+    if win_glow {
+        c.round_rect(x - 4, y - 4, w + 8, h + 8, r + 3, C_RED, 175)
+        c.round_rect(x - 2, y - 2, w + 4, h + 4, r + 1, C_RED_HI, 130)
+    }
+    c.round_rect(x, y, w, h, r, C_BONE, 256)
+    // Fine halftone parchment shading along the lower-right corner matching engraved altars.
+    let step = std.num.clamp(w / 40, 1, 2)
+    let inv_w = 0.45 / std.f32.max(w.to_f32(), 1.0)
+    let inv_h = 0.85 / std.f32.max(h.to_f32(), 1.0)
+    let x_lim = std.num.min(x + w - 2, c.w)
+    let y_lim = std.num.min(y + h - 2, c.h)
+    let stride = c.w.to_u64()
+    let sy = y + h * 70 / 100
+    if sy < 0 { sy = 0 }
+    while sy < y_lim {
+        let need = 0.78 - (sy - y).to_f32() * inv_h
+        let sy_cell = sy / step
+        let row = sy.to_u64() * stride
+        let sx = x + 2
+        while sx < x_lim && (sx - x).to_f32() * inv_w <= need {
+            sx += step
+        }
+        while sx < x_lim {
+            if sx >= 0 && (((sx / step) + sy_cell) & 1) == 0 {
+                c.px[row + sx.to_u64()] = C_BONE_SH
+            }
+            sx += step
+        }
+        sy += step
+    }
+    c.rect_border(x, y, w, h, if win_glow { 2 } else { 1 }, if win_glow { C_RED } else { C_INK })
+
+    let rank = card % 13
+    let suit = card / 13
+    let red_suit = suit == 1 || suit == 2
+    let ink: u32 = if red_suit { C_RED } else { C_INK }
+
+    let corner_px = std.f32.clamp(w.to_f32() * 0.34, 11.0, 28.0)
+    let g = rank_glyph(rank)
+    // A rank over a single suit remains readable on the smallest hole cards.
+    if w < 34 {
+        let cx = x.to_f32() + w.to_f32() * 0.5
+        let px = std.f32.min(w.to_f32() * 0.65, h.to_f32() * 0.46)
+        if rank == 8 {
+            draw_text_center(mut c, f, b"10", cx, y + h / 2, px, ink, 0.7)
+        } else {
+            let one: [u8; 1] = [g]
+            draw_text_center(mut c, f, one, cx, y + h / 2, px, ink, 0.75)
+        }
+        draw_suit(mut c, suit, cx, y.to_f32() + h.to_f32() * 0.73, w.to_f32() * 0.21, ink)
+        return
+    }
+    if rank == 8 {
+        let ten: [u8; 2] = ['1', '0']
+        draw_text(mut c, f, ten, (x + std.num.max(w / 11, 3)).to_f32(), y + (corner_px * 1.02).to_i32(), corner_px * 0.88, ink, 0.7)
+    } else {
+        let one: [u8; 1] = [g]
+        draw_text(mut c, f, one, (x + std.num.max(w / 10, 4)).to_f32(), y + (corner_px * 1.02).to_i32(), corner_px, ink, 0.75)
+    }
+
+    let pip_sm = std.f32.clamp(w.to_f32() * 0.11, 3.0, 9.0)
+    draw_suit(mut c, suit, x.to_f32() + w.to_f32() - pip_sm * 1.6 - 2.0, y.to_f32() + pip_sm * 1.55 + 3.0, pip_sm, ink)
+
+    // Large center suit pip.
+    let pip_lg = std.f32.clamp(w.to_f32() * 0.25, 6.0, 20.0)
+    draw_suit(mut c, suit, x.to_f32() + w.to_f32() * 0.5, y.to_f32() + h.to_f32() * 0.58, pip_lg, ink)
+
+    if win_glow && with_drips {
+        draw_card_drips(mut c, x, y, w, h, time)
+    }
+}
+
+/// Draws a face-up bone-white engraved playing card with optional crimson winner drips.
+pub fn draw_card_face(mut c: Canvas, f: Font, card: u8, x: i32, y: i32, w: i32, h: i32, win_glow: bool, time: f32) {
+    draw_card_face_ex(mut c, f, card, x, y, w, h, win_glow, time, true)
+}
+
+/// Draws a face-up bone-white engraved playing card without animated winner drips.
+pub fn draw_card_face_static(mut c: Canvas, f: Font, card: u8, x: i32, y: i32, w: i32, h: i32, win_glow: bool) {
+    draw_card_face_ex(mut c, f, card, x, y, w, h, win_glow, 0.0, false)
+}

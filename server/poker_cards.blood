@@ -1,0 +1,180 @@
+/// Card representation and CSPRNG helpers for Bloody Poker.
+namespace server
+
+pub const CARD_NONE: u8 = 255
+priv const ROOM_ALPHABET: [u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+priv const CARD_RANK: [u8; 52] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+]
+priv const CARD_SUIT: [u8; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+]
+priv const RANK_CHARS: [u8; 13] = b"23456789TJQKA"
+priv const SUIT_CHARS: [u8; 4] = b"shdc"
+priv const CARD_CODES: [str; 52] = [
+    "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s", "Ts", "Js", "Qs", "Ks", "As",
+    "2h", "3h", "4h", "5h", "6h", "7h", "8h", "9h", "Th", "Jh", "Qh", "Kh", "Ah",
+    "2d", "3d", "4d", "5d", "6d", "7d", "8d", "9d", "Td", "Jd", "Qd", "Kd", "Ad",
+    "2c", "3c", "4c", "5c", "6c", "7c", "8c", "9c", "Tc", "Jc", "Qc", "Kc", "Ac",
+]
+
+/// Rank 0..12 corresponds to 2..A.
+pub fn card_rank(card: u8) -> u8 {
+    if card < 52 { CARD_RANK[card.to_u64()] } else { card % 13 }
+}
+
+/// Suit 0=s, 1=h, 2=d, 3=c.
+pub fn card_suit(card: u8) -> u8 {
+    if card < 52 { CARD_SUIT[card.to_u64()] } else { card / 13 }
+}
+
+pub fn rank_char(rank: u8) -> u8 {
+    if rank < 13 { RANK_CHARS[rank.to_u64()] } else { '?' }
+}
+
+pub fn suit_char(suit: u8) -> u8 {
+    if suit < 4 { SUIT_CHARS[suit.to_u64()] } else { '?' }
+}
+
+pub fn rank_name(rank: u8) -> str {
+    match rank {
+        0 => "Two"
+        1 => "Three"
+        2 => "Four"
+        3 => "Five"
+        4 => "Six"
+        5 => "Seven"
+        6 => "Eight"
+        7 => "Nine"
+        8 => "Ten"
+        9 => "Jack"
+        10 => "Queen"
+        11 => "King"
+        12 => "Ace"
+        _ => "Unknown"
+    }
+}
+
+pub fn suit_name(suit: u8) -> str {
+    match suit {
+        0 => "Spades"
+        1 => "Hearts"
+        2 => "Diamonds"
+        3 => "Clubs"
+        _ => "Unknown"
+    }
+}
+
+pub fn card_code(card: u8) -> str {
+    if card < 52 { CARD_CODES[card.to_u64()] } else { "??" }
+}
+
+/// Appends the 2-byte ASCII card code (or "??") directly without allocating.
+pub fn push_card_code(mut out: std.bytes.Bytes, card: u8) {
+    if card >= 52 {
+        out.push_str("??")
+        return
+    }
+    let idx = card.to_u64()
+    out.push_byte(rank_char(CARD_RANK[idx]))
+    out.push_byte(suit_char(CARD_SUIT[idx]))
+}
+
+/// Appends a JSON-quoted 2-byte card code (or "\"??\"") directly without allocating.
+pub fn push_card_quoted(mut out: std.bytes.Bytes, card: u8) {
+    out.push_byte('"')
+    out.push_str(card_code(card))
+    out.push_byte('"')
+}
+
+/// Appends a JSON card string (or "null" for invalid/hidden cards) without allocating.
+pub fn push_card_json(mut out: std.bytes.Bytes, card: u8) {
+    if card >= 52 {
+        out.push_str("null")
+        return
+    }
+    out.push_byte('"')
+    out.push_str(card_code(card))
+    out.push_byte('"')
+}
+
+pub fn card_label(card: u8) -> str {
+    if card >= 52 { return "Unknown Card" }
+    "${rank_name(card_rank(card))} of ${suit_name(card_suit(card))}"
+}
+
+@overflow(wrap)
+priv fn bytes_to_u64_le(raw: [u8]) -> u64 {
+    let acc: u64 = 0x9E37_79B9_7F4A_7C15u64
+    for i in 0..raw.len() {
+        if i >= 8 { break }
+        acc = (acc ^ (raw[i].to_u64() << (i * 8))) * 0xBF58_476D_1CE4_E5B9u64
+    }
+    if acc == 0 { 0xD6E8_FEB8_6659_FD93u64 } else { acc }
+}
+
+pub fn poker_random_u64() -> u64 needs { std.sys.Random } {
+    let raw: Vec<u8> = std.sys.Random.bytes(8) catch {
+        std.os.Errno { .. } => return 0x9E37_79B9_7F4A_7C15u64,
+    }
+    bytes_to_u64_le(raw.view_of())
+}
+
+pub fn poker_fresh_deck() -> Vec<u8> {
+    let deck: Vec<u8> = []
+    for c in 0u8..52 {
+        deck.push(c)
+    }
+    deck
+}
+
+/// Fisher-Yates shuffle using a fresh seed for every draw.
+pub fn poker_shuffle_deck(mut deck: Vec<u8>) needs { std.sys.Random } {
+    let rng = std.rand.seeded(poker_random_u64())
+    if deck.len() < 2 { return }
+    let i = deck.len() - 1
+    while i > 0 {
+        let j = rng.below(i + 1)
+        let tmp = deck[i]
+        deck[i] = deck[j]
+        deck[j] = tmp
+        i -= 1
+    }
+}
+
+@overflow(wrap)
+priv fn mix_u64(a: u64, b: u64) -> u64 {
+    let x = a ^ (b * 0x9E37_79B9_7F4A_7C15u64)
+    let y = (x ^ (x >> 30)) * 0xBF58_476D_1CE4_E5B9u64
+    let z = (y ^ (y >> 27)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31)
+}
+
+pub fn poker_room_code() -> str needs { std.sys.Random } {
+    let rng = std.rand.seeded(mix_u64(poker_random_u64(), std.sync.next_unique_id()))
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..6 {
+        let idx = rng.below(32)
+        out.push_byte(ROOM_ALPHABET[idx])
+    }
+    out.into_str_lossy()
+}
+
+/// Seat and pending-request tokens authorize private views. Fail closed if entropy is unavailable.
+pub fn poker_seat_token() -> Result<str, str> needs { std.sys.Random } {
+    let raw = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => return .Err("Cannot issue a seat token right now."),
+    }
+    let uniq = std.sync.next_unique_id()
+    for i in 0..8u64 {
+        raw[i] = raw[i] ^ ((uniq >> (i * 8)) & 0xFF).to_u8()
+    }
+    .Ok(std.enc.hex_str(raw.view_of()))
+}

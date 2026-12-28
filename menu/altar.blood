@@ -385,3 +385,75 @@ pub fn seated_cart(mut c: Canvas, p: Pen, st: Station, scale: f32) {
         dark(mut c, f, 12.0, y, 15.0, y, 0.8)
     }
 }
+
+priv fn chip_column(mut c: Canvas, f: Frame, x: f32, count: i32, lit: bool) {
+    let cx = fx(f, x)
+    for i in 0..count {
+        let cy = fy(f, -51.5 - i.to_f32() * 2.65)
+        let face = if i % 2 == 0 { C_INK3 } else if lit { C_RED } else { C_RED_DK }
+        c.oval(cx, cy + 1.5 * f.u, 7.2 * f.u, 2.9 * f.u, C_BG, 245)
+        c.oval(cx, cy + 0.8 * f.u, 7.0 * f.u, 2.8 * f.u, face, 220)
+        c.oval(cx, cy, 7.0 * f.u, 2.8 * f.u, C_INK3, 256)
+        for j in -1i32..=1 {
+            let dx = j.to_f32() * 4.8
+            c.line(cx + dx * f.u, cy - 2.3 * f.u, cx + dx * f.u, cy + 3.1 * f.u, f.u, C_BG, 224)
+        }
+        c.oval(cx, cy, 5.2 * f.u, 2.0 * f.u, face, 256)
+        c.oval(cx, cy, 2.9 * f.u, 1.1 * f.u, if i % 2 == 0 { C_RED_DK } else { C_INK3 }, 240)
+    }
+}
+
+/// Fanned Bloody Poker hand, stacks of chips, and blood-drop stone seal on the altar slab.
+pub fn draw_poker(mut c: Canvas, p: Pen, st: Station, scale: f32, lit: bool) {
+    let f = frame(st, scale)
+    disc(mut c, p, f, 0.0, -52.0, 29.0, 2.4, Light { base: 8, grain: 0 })
+    // Left dark card (Ace of Spades silhouette).
+    face(mut c, p, f, -92.0, -56.0, -28.0, -8.0, -22.0, -2.0, Light { base: 148, across: -42, down: -18, grain: 6 })
+    edge(mut c, p, f, -28.0, -92.0, -8.0, -92.0, 210)
+    edge(mut c, p, f, -28.0, -92.0, -22.0, -56.0, 180)
+    // Right card.
+    face(mut c, p, f, -91.0, -56.0, 8.0, 28.0, 2.0, 22.0, Light { base: 170, across: -50, down: -20, grain: 6 })
+    edge(mut c, p, f, 8.0, -91.0, 28.0, -91.0, 210)
+    edge(mut c, p, f, 28.0, -91.0, 22.0, -56.0, 140)
+    // Center foreground card (Crimson Ace of Hearts).
+    engrave_round(mut c, p, fx(f, -12.5), fy(f, -100.0), 25.0 * f.u, 41.0 * f.u, 2.2 * f.u, Light { base: 226, across: -62, down: -28, grain: 4 })
+    edge(mut c, p, f, -10.5, -100.0, 10.5, -100.0, 256)
+    edge(mut c, p, f, -12.5, -98.0, -12.5, -61.0, 220)
+    edge(mut c, p, f, 12.5, -98.0, 12.5, -61.0, 150)
+    // Crimson inner border on hero card when lit.
+    if lit {
+        c.line(fx(f, -9.8), fy(f, -97.0), fx(f, 9.8), fy(f, -97.0), f.hair, C_RED, 220)
+        c.line(fx(f, -9.8), fy(f, -62.0), fx(f, 9.8), fy(f, -62.0), f.hair, C_RED, 220)
+    }
+    // Center crimson heart pip on hero card.
+    let heart_col = if lit { C_RED } else { C_RED_DK }
+    c.oval(fx(f, -2.6), fy(f, -81.0), 3.1 * f.u, 3.1 * f.u, heart_col, 256)
+    c.oval(fx(f, 2.6), fy(f, -81.0), 3.1 * f.u, 3.1 * f.u, heart_col, 256)
+    for row in 0i32..7 {
+        let t = row.to_f32() / 6.0
+        let hw = (5.2 * (1.0 - t)) * f.u
+        c.rect((fx(f, 0.0) - hw).to_i32(), fy(f, -80.0 + row.to_f32() * 1.15).to_i32(), std.num.max((hw * 2.0).to_i32(), 1), std.num.max((1.3 * f.u).to_i32(), 1), heart_col)
+    }
+    if lit {
+        c.oval(fx(f, -3.4), fy(f, -82.2), 1.0 * f.u, 1.0 * f.u, C_RED_HI, 220)
+    }
+    // Small corner dots on flanking cards.
+    c.oval(fx(f, -19.0), fy(f, -79.0), 2.5 * f.u, 3.0 * f.u, C_INK1, 256)
+    c.oval(fx(f, 19.0), fy(f, -78.0), 2.6 * f.u, 2.6 * f.u, heart_col, 256)
+    chip_column(mut c, f, -27.5, 5, lit)
+    chip_column(mut c, f, 27.5, 6, lit)
+    // Front carved stone pedestal disc with crimson blood-drop seal.
+    c.oval(fx(f, 0.0), fy(f, -51.5), 6.2 * f.u, 2.5 * f.u, C_INK2, 256)
+    c.oval(fx(f, 0.0), fy(f, -52.1), 4.6 * f.u, 1.8 * f.u, C_BG, 256)
+    c.oval(fx(f, 0.0), fy(f, -52.2), 2.2 * f.u, 1.3 * f.u, if lit { C_RED } else { C_RED_DK }, 256)
+    if lit {
+        c.oval(fx(f, -0.7), fy(f, -52.5), 0.7 * f.u, 0.45 * f.u, C_RED_HI, 210)
+    }
+}
+
+/// Animated descending crimson card for the Bloody Poker loading screen.
+pub fn draw_poker_drop(mut c: Canvas, p: Pen, st: Station, top_y: f32) {
+    let f = frame(st, 1.0)
+    engrave_round(mut c, p, fx(f, -9.0), fy(f, top_y), 18.0 * f.u, 26.0 * f.u, 1.8 * f.u, Light { base: 200, across: -40, grain: 4 })
+    c.oval(fx(f, 0.0), fy(f, top_y + 13.0), 3.0 * f.u, 3.0 * f.u, C_RED, 256)
+}

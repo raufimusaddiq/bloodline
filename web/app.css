@@ -87,7 +87,13 @@ body.menu #home,body.menu #setup{display:none}
 body.menu #credit{position:fixed;left:50%;bottom:calc(2px + env(safe-area-inset-bottom));transform:translateX(-50%);margin:0;z-index:6}
 #keys-float{position:fixed;right:calc(10px + env(safe-area-inset-right));bottom:calc(env(safe-area-inset-bottom));z-index:6;font-size:13px}
 
+#sound-float{position:fixed;left:calc(76px + env(safe-area-inset-left));bottom:env(safe-area-inset-bottom);z-index:6;font-size:13px;padding-inline:4px}
 #share-float{position:fixed;left:calc(10px + env(safe-area-inset-left));bottom:env(safe-area-inset-bottom);z-index:6;font-size:13px}
+#share-float,#sound-float{width:60px;padding-inline:4px}
+@media(max-width:360px){
+  #share-float,#sound-float{width:52px;padding-inline:2px;font-size:12px}
+  #sound-float{left:calc(66px + env(safe-area-inset-left))}
+}
 #share{gap:8px}
 #share-cv{display:block;margin:4px auto 0;max-width:100%;aspect-ratio:9/16;height:min(56dvh,560px);width:auto;outline:1px solid var(--line)}
 #share-cv[data-now=post]{aspect-ratio:4/3;height:auto;width:min(100%,calc(56dvh * 4 / 3))}
@@ -195,3 +201,11 @@ html:not(.touch) #stage{margin:0 56px}
 }
 @media (orientation:portrait) and (max-width:360px){.dpad{width:144px;height:144px;grid-template:repeat(3,48px)/repeat(3,48px)}.sq{width:58px}}
 @media (orientation:portrait) and (max-width:340px){#bar{gap:6px}#bar .btn{font-size:13px;letter-spacing:0;white-space:nowrap}html.touch #pads{zoom:.9}html.sticks .sys .pill{font-size:12px;letter-spacing:0}}
+
+.sections{display:flex;justify-content:center;gap:12px;margin:0 0 18px}
+.sec-tab{min-height:44px;padding:0 18px;background:transparent;border:0;border-bottom:2px solid #4a4a4a;color:#8c8c8c;font:inherit;font-size:15px;letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+.sec-tab.on{color:#f2f2f2;border-bottom-color:#d7213a}
+.sec-tab:focus-visible{outline:2px solid #d7213a;outline-offset:2px}
+#board-choices:not([hidden]){display:flex;justify-content:center}
+.board-choice{max-width:420px;width:100%}
+#poker{position:fixed;inset:0;z-index:10;background:#0d0d0d}

@@ -1,0 +1,182 @@
+/// Focused privacy tests for name-free Jev history and richer Bandar context.
+namespace server
+
+priv fn pv_body_has_other_hole(body: str, t: PokerTable, own_seat: u8) -> bool {
+    for i in 0..t.seats.len() {
+        if i.to_u8() == own_seat { continue }
+        if !t.seats[i].occupied || t.seats[i].busted { continue }
+        let h0 = card_code(t.seats[i].hole[0])
+        let h1 = card_code(t.seats[i].hole[1])
+        if body.contains("\"${h0}\"") || body.contains("\"${h1}\"") { return true }
+    }
+    false
+}
+
+test "privacy: colliding human names never enter Jev requests and Bandar sees no cards" {
+    let t = poker_new_table("PRIV01", "online", 4, 10, 20, 1000, 0)
+    assert table_add_human(mut t, "Twin_9a", "ta") is .Ok(_)
+    assert table_add_human(mut t, "Twin_9a", "tb") is .Ok(_)
+    assert table_add_human(mut t, "Evil\",\"p\":99", "tc") is .Ok(_)
+    assert table_add_cpu(mut t, 0) is .Ok(_)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.turn == 3
+    assert table_apply_action(mut t, 3, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 2, "check", 0) is .Ok(_)
+    assert t.pending_bandar is .Some(pb0) && pb0.target_street == ST_FLOP
+
+    // The in-browser named ledger is retained separately.
+    assert t.log[0].contains("Twin_9a")
+    assert t.log[2].contains("Evil")
+
+    let cpu_req = build_cpu_jev_request(t, 3)
+    let cpu_body = jev_build_body("jev-latest", cpu_req)
+    let human_req = build_cpu_jev_request(t, 0)
+    let human_body = jev_build_body("jev-latest", human_req)
+    let .Some(pb) = t.pending_bandar else { assert false; return }
+    let bandar_req = build_bandar_jev_request(t, pb)
+    let bandar_body = jev_build_body("jev-latest", bandar_req)
+
+    // No human name (including a JSON-looking one) or raw log line in any request.
+    assert !cpu_body.contains("Twin_9a")
+    assert !cpu_body.contains("Evil")
+    assert !cpu_body.contains("took seat")
+    assert !cpu_body.contains("calls")
+    assert !human_body.contains("Twin_9a")
+    assert !human_body.contains("Evil")
+    assert human_req.actor == "CPU"
+    assert !bandar_body.contains("Twin_9a")
+    assert !bandar_body.contains("Evil")
+    assert !bandar_body.contains("The Butcher")
+    assert !bandar_body.contains("took seat")
+    // CPU own persona is allowed.
+    assert cpu_req.actor == "The Butcher"
+    assert cpu_body.contains("\"name\":\"The Butcher\"")
+
+    // Parsed payload stays well-formed and keeps the real pot despite the hostile name.
+    let cpu_doc = std.json.Doc.parse(cpu_req.state_json)?
+    assert json_u64(cpu_doc.root(), "pot", 0) == t.pot
+    assert !cpu_req.state_json.contains("\"p\":99")
+    let bandar_doc = std.json.Doc.parse(bandar_req.state_json)?
+    assert json_u64(bandar_doc.root(), "pot", 0) == t.pot
+    let .Some(opps) = cpu_doc.root().get("opponents") else { assert false; return }
+    let .Some(o0) = opps.at(0) else { assert false; return }
+    let .Some(o1) = opps.at(1) else { assert false; return }
+    assert json_str(o0, "id", "") == "seat_0"
+    assert json_str(o1, "id", "") == "seat_1"
+    let .Some(players) = bandar_doc.root().get("players") else { assert false; return }
+    let .Some(p0) = players.at(0) else { assert false; return }
+    let .Some(p1) = players.at(1) else { assert false; return }
+    assert json_str(p0, "id", "") == "seat_0"
+    assert json_str(p1, "id", "") == "seat_1"
+
+    // Only the CPU's own 2 hole cards reach the CPU; Bandar receives zero hole cards.
+    assert cpu_req.state_json.contains("\"${card_code(t.seats[3].hole[0])}\"")
+    assert cpu_req.state_json.contains("\"${card_code(t.seats[3].hole[1])}\"")
+    for i in 0..3u64 {
+        assert !cpu_req.state_json.contains("\"${card_code(t.seats[i].hole[0])}\"")
+        assert !cpu_req.state_json.contains("\"${card_code(t.seats[i].hole[1])}\"")
+    }
+    assert !pv_body_has_other_hole(cpu_body, t, 3)
+    assert !pv_body_has_other_hole(human_body, t, 0)
+    assert !pv_body_has_other_hole(bandar_body, t, NO_SEAT)
+
+    // One complete structured history for the current hand, no raw text.
+    let .Some(hist) = cpu_doc.root().get("hand_history") else { assert false; return }
+    assert hist.is_array()
+    let .Some(e0) = hist.at(0) else { assert false; return }
+    let .Some(e1) = hist.at(1) else { assert false; return }
+    let .Some(e2) = hist.at(2) else { assert false; return }
+    let .Some(e5) = hist.at(5) else { assert false; return }
+    assert json_u64(e0, "seq", 0) == 1 && json_str(e0, "action", "") == "sb" && json_u64(e0, "seat", 99) == 1
+    assert json_u64(e1, "seq", 0) == 2 && json_str(e1, "action", "") == "bb" && json_u64(e1, "seat", 99) == 2
+    assert json_u64(e2, "seq", 0) == 3 && json_str(e2, "action", "") == "call" && json_u64(e2, "seat", 99) == 3
+    assert json_u64(e5, "seq", 0) == 6 && json_str(e5, "action", "") == "check" && json_u64(e5, "seat", 99) == 2
+    assert hist.at(6) is .None
+    let .Some(bhist) = bandar_doc.root().get("hand_history") else { assert false; return }
+    assert bhist.is_array()
+    assert bhist.at(5) is .Some(_)
+    assert bhist.at(6) is .None
+}
+
+test "privacy: Bandar players carry action-derived context and history resets on deal" {
+    let t = poker_new_table("PRIV02", "online", 3, 10, 20, 1000, 0)
+    assert table_add_human(mut t, "Mara", "t1") is .Ok(_)
+    assert table_add_human(mut t, "Nico", "t2") is .Ok(_)
+    assert table_add_human(mut t, "Opal", "t3") is .Ok(_)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.turn == 0
+    assert table_apply_action(mut t, 0, "raise", 60) is .Ok(_)
+    assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+    assert table_apply_action(mut t, 2, "call", 0) is .Ok(_)
+    assert t.pot == 180
+    assert t.pending_bandar is .Some(pb0) && pb0.target_street == ST_FLOP
+    let .Some(pb) = t.pending_bandar else { assert false; return }
+    let bandar_req = build_bandar_jev_request(t, pb)
+    let bandar_body = jev_build_body("jev-latest", bandar_req)
+    assert !bandar_body.contains("Mara") && !bandar_body.contains("Nico") && !bandar_body.contains("Opal")
+    assert !pv_body_has_other_hole(bandar_body, t, NO_SEAT)
+
+    let doc = std.json.Doc.parse(bandar_req.state_json)?
+    let .Some(players) = doc.root().get("players") else { assert false; return }
+    let .Some(p0) = players.at(0) else { assert false; return }
+    let .Some(p1) = players.at(1) else { assert false; return }
+    let .Some(p2) = players.at(2) else { assert false; return }
+    assert json_str(p0, "id", "") == "seat_0" && json_str(p0, "position", "") == "BTN"
+    assert json_str(p1, "id", "") == "seat_1" && json_str(p1, "position", "") == "SB"
+    assert json_str(p2, "id", "") == "seat_2" && json_str(p2, "position", "") == "BB"
+    assert json_u64(p0, "stack", 0) == 940
+    assert json_u64(p1, "stack", 0) == 940
+    assert json_u64(p2, "stack", 0) == 940
+    assert json_u64(p0, "street_contribution", 0) == 60
+    assert json_u64(p1, "street_contribution", 0) == 60
+    assert json_u64(p2, "street_contribution", 0) == 60
+    assert json_u64(p0, "hand_contribution", 0) == 60
+    assert json_u64(p0, "aggression", 0) == 1
+    assert json_u64(p1, "aggression", 0) == 0
+    assert json_u64(p2, "aggression", 0) == 0
+    assert json_u64(p0, "actions", 0) == 1
+    assert json_u64(p1, "actions", 0) == 1
+    assert json_u64(p2, "actions", 0) == 1
+
+    let .Some(hist) = doc.root().get("hand_history") else { assert false; return }
+    let .Some(e2) = hist.at(2) else { assert false; return }
+    let .Some(e4) = hist.at(4) else { assert false; return }
+    assert json_str(e2, "action", "") == "raise" && json_str(e2, "street", "") == "preflop"
+    assert json_u64(e2, "seat", 99) == 0 && json_u64(e2, "amount", 0) == 60 && json_u64(e2, "to", 0) == 60
+    assert json_str(e4, "action", "") == "call" && json_u64(e4, "seat", 99) == 2 && json_u64(e4, "amount", 0) == 40
+    assert hist.at(5) is .None
+
+    // Dealing the Flop appends one structured board event (seat null, no card text).
+    let dec = JevDecision { choice: "spread_0", confidence: 1.0, model: "test" }
+    provide { std.sys.Random.Fixed } { assert apply_bandar_jev_choice(mut t, dec) is .Ok(_) }
+    assert t.street == ST_FLOP
+    let flop_cpu = build_cpu_jev_request(t, 0)
+    let flop_body = jev_build_body("jev-latest", flop_cpu)
+    assert !flop_body.contains("Mara") && !flop_body.contains("Nico") && !flop_body.contains("Opal")
+    let flop_doc = std.json.Doc.parse(flop_cpu.state_json)?
+    let .Some(fhist) = flop_doc.root().get("hand_history") else { assert false; return }
+    let .Some(e5) = fhist.at(5) else { assert false; return }
+    assert json_str(e5, "action", "") == "deal" && json_str(e5, "street", "") == "flop"
+    let .Some(seat_n) = e5.get("seat") else { assert false; return }
+    assert seat_n.is_null()
+    assert fhist.at(6) is .None
+
+    // A new deal clears the previous hand's events; only the new blinds remain.
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    assert t.hand_no == 2
+    assert t.hand_events.len() == 2
+    let next_cpu = build_cpu_jev_request(t, 0)
+    let next_body = jev_build_body("jev-latest", next_cpu)
+    assert !next_body.contains("Mara") && !next_body.contains("Nico") && !next_body.contains("Opal")
+    let next_doc = std.json.Doc.parse(next_cpu.state_json)?
+    let .Some(nhist) = next_doc.root().get("hand_history") else { assert false; return }
+    let .Some(n0) = nhist.at(0) else { assert false; return }
+    let .Some(n1) = nhist.at(1) else { assert false; return }
+    assert json_u64(n0, "seq", 0) == 1 && json_str(n0, "action", "") == "sb"
+    assert json_u64(n1, "seq", 0) == 2 && json_str(n1, "action", "") == "bb"
+    assert nhist.at(2) is .None
+    assert !next_cpu.state_json.contains("\"action\":\"raise\"")
+    assert !next_cpu.state_json.contains("\"action\":\"deal\"")
+}
