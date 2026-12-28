@@ -1,0 +1,306 @@
+namespace menu
+
+// A thin film falling down the glass. Each particle carries the same volume.
+// Grid units are roughly square; the top 24 rows hold the initial pour offscreen.
+priv const ROWS: i32 = 64
+priv const HEAD: i32 = 24
+priv const MAX_COLS: i32 = 144
+priv const STEP_MS: f32 = 1000.0 / 120.0
+priv const DURATION: f32 = 448.0
+
+@derive(Copy)
+priv struct Particle {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct Node {
+    depth: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct Surface {
+    depth: f32 = 0.0
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+}
+
+pub struct Pour {
+    drops: Vec<Particle>
+    grid: Vec<Node>
+    row: Vec<f32>
+    film: Vec<Surface>
+    cols: i32 = 0
+    elapsed: f32 = DURATION
+    steps: i32 = 0
+}
+
+pub fn Pour.new() -> Pour {
+    let size = ((MAX_COLS + 1) * (HEAD + ROWS + 1)).to_u64()
+    Pour {
+        drops: Vec.with_capacity((MAX_COLS * HEAD * 4).to_u64())
+        grid: Vec.filled(size, Node {})
+        row: Vec.filled(size, 0.0)
+        film: Vec.filled(size, Surface {})
+    }
+}
+
+pub fn Pour.active(p: Pour) -> bool { p.elapsed < DURATION }
+pub fn Pour.stop(mut p: Pour) { p.elapsed = DURATION }
+
+/// Alternate faster and slower currents across the lip of the pour.
+priv fn current(x: f32, seed: i32) -> f32 {
+    let i = x.to_i32()
+    let t = x - i.to_f32()
+    let a = (jitter(i, seed) % 400).to_f32() * 0.001
+    let b = 1.0 - (jitter(i + 1, seed) % 400).to_f32() * 0.001
+    let v = a + (b - a) * t * t * (3.0 - 2.0 * t)
+    if (i & 1) == 0 { v } else { 1.0 - v }
+}
+
+/// One tapered pour across the lip. The lower edge carries the most momentum;
+/// the last liquid through the opening has a different sideways velocity.
+pub fn Pour.start(mut p: Pour, w: i32, h: i32, seed: i32) {
+    p.cols = std.num.clamp(w * ROWS / h, 36, MAX_COLS)
+    p.elapsed = 0.0
+    p.steps = 0
+    p.drops.clear()
+    // The route determines the direction and shape, independent of refresh rate.
+    let flip: f32 = if (jitter(seed, 123) & 1) == 0 { 1.0 } else { -1.0 }
+    let phase = (jitter(seed, 3) % 200).to_f32() * 0.01
+    for ix in 0i32..p.cols * 2 {
+        let x = ix.to_f32() * 0.5 + 0.25
+        let u = flip * (x / p.cols.to_f32() - 0.5) * 2.0
+        let r = (u + 1.0) * 1.48 + phase
+        let swell = current(r, seed)
+        let eddy = current(r * 2.64, seed + 1)
+        let arch = std.f32.sqrt(std.f32.max(0.0, 1.0 - u * u))
+        let speed = 1.16 + 0.86 * swell + 0.43 * eddy + 0.40 * arch - 0.39 * u - 0.56 * u * u
+        let drift = (current(r * 0.82, seed + 2) - 0.5) * 0.64
+        let bottom = HEAD.to_f32() - 4.0 * (u + 1.0) - 3.0 * (1.0 - eddy)
+        let height = (3.1 + 5.2 * swell + 3.4 * eddy) * arch
+        for iy in 0i32..(height * 2.0).to_i32() {
+            let d = (iy.to_f32() + (jitter(ix, iy) % 100).to_f32() * 0.01) * 0.5
+            let t = d / height
+            let vx = flip * (drift - u * 0.44 + (t - 0.43) * (u - 0.37) * 0.4) * p.cols.to_f32() / 96.0
+            let vy = speed * (1.0 - t * 0.19)
+            p.drops.push(Particle { x, y: bottom - d, vx, vy })
+        }
+    }
+    // Small beads shear away from the same lip.
+    for j in 0i32..7 {
+        let u = (j.to_f32() + current(j.to_f32(), seed) - 3.5) / 4.2
+        let cx = (0.5 + u * flip * 0.5) * p.cols.to_f32()
+        let cy = 3.0 + (jitter(seed, j) % 50).to_f32() * 0.20
+        let vx = flip * (current(u + 1.0, seed) - 0.52) * 0.8
+        let vy = 0.83 + (jitter(j, seed) % 110).to_f32() * 0.01 - 0.23 * u
+        let r = 2 + jitter(j, seed + 1) % 2
+        for yy in -r..=r {
+            for xx in -r..=r {
+                if xx * xx + yy * yy > r * r { continue }
+                p.drops.push(Particle { x: cx + xx.to_f32() * 0.38, y: cy + yy.to_f32() * 0.38, vx, vy })
+            }
+        }
+    }
+}
+
+priv fn scatter(mut grid: Vec<Node>, i: u64, a: Particle, weight: f32) {
+    let n = grid[i]
+    grid[i] = Node { depth: n.depth + weight, vx: n.vx + weight * a.vx, vy: n.vy + weight * a.vy }
+}
+
+/// Particle-in-cell transfer: scatter mass and momentum, then recover velocity.
+priv fn Pour.deposit(mut p: Pour, ahead: f32) {
+    let stride = (p.cols + 1).to_u64()
+    let end = stride * (HEAD + ROWS + 1).to_u64()
+    for i in 0..end { p.grid[i] = Node {} }
+    for j in 0..p.drops.len() {
+        let a = p.drops[j]
+        a.x += a.vx * ahead
+        a.y += a.vy * ahead
+        if a.x < 0.0 || a.x >= p.cols.to_f32() || a.y < 0.0 || a.y >= (HEAD + ROWS).to_f32() { continue }
+        let x = a.x.to_i32()
+        let y = a.y.to_i32()
+        let i = y.to_u64() * stride + x.to_u64()
+        let u = a.x - x.to_f32()
+        let v = a.y - y.to_f32()
+        scatter(mut p.grid, i, a, (1.0 - u) * (1.0 - v))
+        scatter(mut p.grid, i + 1, a, u * (1.0 - v))
+        scatter(mut p.grid, i + stride, a, (1.0 - u) * v)
+        scatter(mut p.grid, i + stride + 1, a, u * v)
+    }
+    for i in 0..end {
+        let n = p.grid[i]
+        if n.depth > 0.0 {
+            p.grid[i] = Node { depth: n.depth * 0.25, vx: n.vx / n.depth, vy: n.vy / n.depth }
+        }
+    }
+}
+
+priv fn bilinear(a: f32, b: f32, c: f32, d: f32, u: f32, v: f32) -> f32 {
+    (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
+}
+
+// Low pressure at the surface holds strands together as they stretch.
+priv fn pressure(depth: f32) -> f32 { std.f32.max(depth - 0.82, -0.22 * depth) }
+
+/// Share velocity locally (viscosity), accelerate down the pressure gradient
+/// and under gravity. Open edges drain the film without reflecting it.
+priv fn Pour.step(mut p: Pour) {
+    p.deposit(0.0)
+    let stride = (p.cols + 1).to_u64()
+    let kept: u64 = 0
+    for j in 0..p.drops.len() {
+        let a = p.drops[j]
+        let x = a.x.to_i32()
+        let y = a.y.to_i32()
+        let i = y.to_u64() * stride + x.to_u64()
+        let u = a.x - x.to_f32()
+        let v = a.y - y.to_f32()
+        let tl = p.grid[i]
+        let tr = p.grid[i + 1]
+        let bl = p.grid[i + stride]
+        let br = p.grid[i + stride + 1]
+        let vx = bilinear(tl.vx, tr.vx, bl.vx, br.vx, u, v)
+        let vy = bilinear(tl.vy, tr.vy, bl.vy, br.vy, u, v)
+        tl.depth = pressure(tl.depth)
+        tr.depth = pressure(tr.depth)
+        bl.depth = pressure(bl.depth)
+        br.depth = pressure(br.depth)
+        let dx = (tr.depth - tl.depth) * (1.0 - v) + (br.depth - bl.depth) * v
+        let dy = (bl.depth - tl.depth) * (1.0 - u) + (br.depth - tr.depth) * u
+        a.vx += (vx - a.vx) * 0.57 - dx * 0.032
+        a.vy += (vy - a.vy) * 0.57 - dy * 0.032 + 0.041
+        a.x += a.vx
+        a.y += a.vy
+        if a.x >= 0.0 && a.x < p.cols.to_f32() && a.y >= 0.0 && a.y < (HEAD + ROWS).to_f32() {
+            p.drops[kept] = a
+            kept += 1
+        }
+    }
+    while p.drops.len() > kept { let _ = p.drops.pop() ?? Particle {} }
+    p.steps += 1
+}
+
+/// A soft particle surface, separate from the grid used by the solver.
+/// Filter along each axis, keeping the mass in thin strands.
+priv fn Pour.surface(mut p: Pour) {
+    let stride = (p.cols + 1).to_u64()
+    let n = (HEAD + ROWS + 1).to_u64() * stride
+    for i in 0..n {
+        let l = if i % stride == 0 { i } else { i - 1 }
+        let r = if i % stride == stride - 1 { i } else { i + 1 }
+        let ll = if l % stride == 0 { l } else { l - 1 }
+        let rr = if r % stride == stride - 1 { r } else { r + 1 }
+        p.row[i] = (p.grid[ll].depth + p.grid[rr].depth + (p.grid[l].depth + p.grid[r].depth) * 4.0 + p.grid[i].depth * 6.0) / 16.0
+    }
+    for i in stride * (HEAD - 1).to_u64()..n {
+        let b = if i + stride < n { i + stride } else { i }
+        let bb = if b + stride < n { b + stride } else { b }
+        p.film[i].depth = (p.row[i - 2 * stride] + p.row[bb] + (p.row[i - stride] + p.row[b]) * 4.0 + p.row[i] * 6.0) / 16.0
+    }
+    for i in stride * HEAD.to_u64()..n {
+        let b = if i + stride < n { i + stride } else { i }
+        let l = if i % stride == 0 { i } else { i - 1 }
+        let r = if i % stride == stride - 1 { i } else { i + 1 }
+        let dx = (p.film[r].depth - p.film[l].depth) * 0.5
+        let dy = (p.film[b].depth - p.film[i - stride].depth) * 0.5
+        p.film[i].dx = dx
+        p.film[i].dy = dy
+    }
+}
+
+priv const RIM: f32 = 0.165
+
+/// Shade the surface from its slope and distance to the edge. A hard white
+/// reflection sits inside a softer red rim. The deepest blood goes nearly black.
+priv fn blood_ink(depth: f32, dx: f32, dy: f32, noise: i32) -> u32 {
+    let inv = 1.0 / std.f32.sqrt(dx * dx + dy * dy + 0.0006)
+    let edge = (depth - RIM) * inv
+    let face = std.f32.max(0.0, (dx * 0.38 + dy * 0.92) * inv)
+    let crest = std.f32.max(0.0, 1.0 - std.f32.abs(edge - 0.62) * 1.18)
+    let rim = std.f32.max(0.0, 1.0 - edge * 0.34)
+    let shine = crest * face * face
+    let grain = noise.to_f32() * 0.001 - 0.5
+    let light = (0.29 - depth * 0.16 + rim * 0.63) * (1.0 + grain * 1.6)
+    let flash = shine * (343.0 + grain * 44.0) + rim * face * 36.0
+    let red = std.f32.clamp(light * 235.0 + flash * 1.4, 10.0, 255.0).to_u32()
+    let green = std.f32.clamp(light * 5.0 + flash * 0.88, 0.0, 252.0).to_u32()
+    let blue = std.f32.clamp(light * 34.0 + flash * 0.92, 0.0, 252.0).to_u32()
+    0xFF000000 | red | (green << 8) | (blue << 16)
+}
+
+priv fn Pour.paint(p: Pour, mut c: Canvas, grain: i32) {
+    let stride = (p.cols + 1).to_u64()
+    let w = (c.w + grain - 1) / grain
+    let h = (c.h + grain - 1) / grain
+    for y in 0i32..ROWS {
+        let y0 = y * h / ROWS
+        let y1 = (y + 1) * h / ROWS
+        for x in 0i32..p.cols {
+            let i = (y + HEAD).to_u64() * stride + x.to_u64()
+            let tl = p.film[i]
+            let tr = p.film[i + 1]
+            let bl = p.film[i + stride]
+            let br = p.film[i + stride + 1]
+            if tl.depth < RIM && tr.depth < RIM && bl.depth < RIM && br.depth < RIM { continue }
+            let x0 = x * w / p.cols
+            let x1 = (x + 1) * w / p.cols
+            for yy in y0..y1 {
+                let v = ((yy - y0).to_f32() + 0.5) / (y1 - y0).to_f32()
+                let left = tl.depth + (bl.depth - tl.depth) * v
+                let right = tr.depth + (br.depth - tr.depth) * v
+                for xx in x0..x1 {
+                    let u = ((xx - x0).to_f32() + 0.5) / (x1 - x0).to_f32()
+                    let depth = left + (right - left) * u
+                    if depth >= RIM {
+                        let dx = bilinear(tl.dx, tr.dx, bl.dx, br.dx, u, v)
+                        let dy = bilinear(tl.dy, tr.dy, bl.dy, br.dy, u, v)
+                        c.rect(xx * grain, yy * grain, grain, grain, blood_ink(depth, dx, dy, jitter(xx, yy)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Blend contiguous slices so the full-frame fades stay cheap at high DPI.
+priv fn recede(mut out: [u32], bg: [u32], weight: u32) {
+    for i in 0..out.len() { out[i] = mix(out[i], bg[i], weight) }
+}
+
+priv fn emerge(mut out: [u32], bg: [u32], base: [u32], weight: u32) {
+    for i in 0..out.len() { out[i] = mix(bg[i], base[i], weight) }
+}
+
+pub fn Pour.draw(mut p: Pour, mut screen: Canvas, base: Canvas, bg: Canvas, dt: f32) {
+    if dt <= 0.0 { return }
+    let before = p.elapsed
+    p.elapsed += dt
+    if !p.active() { return }
+    // Fixed 120 Hz physics, with the fractional step used only for display.
+    let target = p.elapsed / STEP_MS
+    while p.steps < target.to_i32() && p.drops.len() != 0 { p.step() }
+    if p.drops.len() == 0 { p.stop(); return }
+    // Let the first title recede into the stone before the next one appears.
+    let n = (screen.w * screen.h).to_u64()
+    if p.elapsed < 80.0 {
+        let weight = (256.0 * dt / (80.0 - before)).to_u32()
+        recede(mut screen.px.items.slice_mut(0, n), bg.px.view_of()[0..n], weight)
+    } else if p.elapsed < 152.0 {
+        let weight = (256.0 * (p.elapsed - 80.0) / 72.0).to_u32()
+        emerge(mut screen.px.items.slice_mut(0, n), bg.px.view_of()[0..n], base.px.view_of()[0..n], weight)
+    } else {
+        screen.copy_from(base)
+    }
+    // Bound the number of shaded samples without changing the menu's resolution.
+    let grain = std.f32.ceil(std.f32.sqrt(n.to_u32().to_f32() / 225000.0)).to_i32()
+    p.deposit(target - p.steps.to_f32())
+    p.surface()
+    p.paint(mut screen, grain)
+}

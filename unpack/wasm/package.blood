@@ -2,7 +2,7 @@
 // leave that import open (tests of the formats build and run natively).
 Package {
     name: "wasm"
-    version: "0.1.1"
+    version: "0.1.3"
     deps: [Dep { name: "unpack" }]
     ffi: Ffi { symbols: ["unpack_*", "host_read"], common: Link { ld_flags: ["--allow-undefined"] } }
 }

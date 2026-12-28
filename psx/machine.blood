@@ -15,6 +15,9 @@ pub struct Machine {
     pub irq_mask: u32
     pub irq_line: bool
     pub tty: Vec<u8>
+    /// Fault code from the last `bus_*` call (0 on success); cleared by `bus_*`
+    /// helpers and CPU direct-RAM data fast paths, so inspect only immediately
+    /// after a bus helper call.
     pub bus_error: u32
     /// Open-bus upper halfword last seen on I/O writes, and the DEV1 latch.
     pub io_hi: u16
@@ -217,9 +220,13 @@ pub fn mach_sio(mut m: Machine) {
     if sio_tick(mut m.sio, d.to_i32()) { mach_raise(mut m, 0x80) }
 }
 
+@overflow(wrap)
+@inline
 priv fn mach_push_audio(mut m: Machine, l: f32, r: f32) {
     if m.audio_len >= AUDIO_CAP { return }
-    let at = ((m.audio_head + m.audio_len) % AUDIO_CAP) * 2
+    let idx = m.audio_head + m.audio_len
+    if idx >= AUDIO_CAP { idx -= AUDIO_CAP }
+    let at = idx * 2
     m.audio[at] = l
     m.audio[at + 1] = r
     m.audio_len += 1
@@ -241,11 +248,13 @@ pub fn mach_spu(mut m: Machine) {
         }
         let pl = m.rs_left
         let pr = m.rs_right
+        let dl = l - pl
+        let dr = r - pr
         let ph = m.rs_phase
         while ph < 48000 {
-            let f = ph.to_i32()
-            let a = pl + (l - pl) * (f / 48) / 1000
-            let b = pr + (r - pr) * (f / 48) / 1000
+            let k = ph.to_i32() / 48
+            let a = pl + dl * k / 1000
+            let b = pr + dr * k / 1000
             mach_push_audio(mut m, a.to_f32() * 0.000030517578, b.to_f32() * 0.000030517578)
             ph += 44100
         }

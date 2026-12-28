@@ -90,8 +90,7 @@ pub fn cart_load(mut c: Cart, raw: [u8]) -> Result<(), str> {
     if len < ROM_MIN || len > ROM_MAX {
         return .Err("This file is not a valid SNES game.")
     }
-    let rom = Vec.with_capacity<u8>(len)
-    for i in 0..len { rom.push(raw[skip + i]) }
+    let rom = raw[skip..raw.len()].to_vec()
 
     let s_lo = score_header(rom, 0x7FC0, MAP_LOROM)
     let s_hi = score_header(rom, 0xFFC0, MAP_HIROM)

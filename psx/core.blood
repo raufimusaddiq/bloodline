@@ -87,12 +87,6 @@ priv fn core_u32(data: [u8], at: u64) -> u32 {
     data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
 }
 
-priv fn core_copy(data: [u8]) -> Vec<u8> {
-    let v = Vec.with_capacity<u8>(data.len())
-    for b in data { v.push(b) }
-    v
-}
-
 priv fn core_load_program(mut c: Core, data: [u8]) -> bool {
     if data.len() < 0x800 || data[0] != 'P' || data[1] != 'S' || data[2] != '-' || data[3] != 'X' || data[4] != ' ' || data[5] != 'E' || data[6] != 'X' || data[7] != 'E' {
         return core_refuse(mut c, "This is not a PSX program.")
@@ -106,7 +100,7 @@ priv fn core_load_program(mut c: Core, data: [u8]) -> bool {
     if blank > 0 && (core_u32(data, 0x28) & 0x1FFF_FFFF).to_u64() + blank > 0x20_0000 {
         return core_refuse(mut c, "This PSX program is damaged.")
     }
-    c.program = core_copy(data)
+    c.program = data.to_vec()
     c.reset()
     true
 }
@@ -145,7 +139,7 @@ pub fn Core.load(mut c: Core, kind: u32, data: [u8]) -> bool {
     if kind == 2 { return core_load_program(mut c, data) }
     if kind == 3 {
         if data.len() != BIOS_BYTES { return core_refuse(mut c, "A PSX BIOS is exactly 512 KB.") }
-        c.user_bios = core_copy(data)
+        c.user_bios = data.to_vec()
         c.reset()
         return true
     }
@@ -310,12 +304,16 @@ pub fn Core.audio_frames(c: Core) -> u64 {
 
 pub fn Core.take_audio(mut c: Core, mut out: [f32]) -> u64 {
     let n = std.num.min(c.m.audio_len, out.len() / 2)
-    for i in 0..n {
-        let at = ((c.m.audio_head + i) % AUDIO_CAP) * 2
-        out[i * 2] = c.m.audio[at]
-        out[i * 2 + 1] = c.m.audio[at + 1]
+    if n == 0 { return 0 }
+    let head = c.m.audio_head
+    let first = std.num.min(n, AUDIO_CAP - head)
+    let _ = std.slice.copy_from(mut out[0..first * 2], c.m.audio.view_of()[head * 2..(head + first) * 2])
+    if first < n {
+        let rest = n - first
+        let _ = std.slice.copy_from(mut out[first * 2..n * 2], c.m.audio.view_of()[0..rest * 2])
     }
-    c.m.audio_head = (c.m.audio_head + n) % AUDIO_CAP
+    let next = head + n
+    c.m.audio_head = if next >= AUDIO_CAP { next - AUDIO_CAP } else { next }
     c.m.audio_len -= n
     n
 }
