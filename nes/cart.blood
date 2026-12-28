@@ -198,22 +198,14 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
         return .Err("This NES game has an invalid program size.")
     }
     let offset: u64 = if has_trainer { 16 + 512 } else { 16 }
-    if data.len() < offset + prg_size {
+    let chr_start = offset + prg_size
+    let end = chr_start + chr_size
+    if data.len() < end {
         return .Err("This NES game file is incomplete.")
     }
-    let prg = Vec.with_capacity<u8>(prg_size)
-    for i in 0..prg_size { prg.push(data[offset + i]) }
+    let prg = data[offset..chr_start].to_vec()
     let chr_is_ram = chr_size == 0
-    let chr: Vec<u8> = if chr_is_ram {
-        Vec.zeroed_u8(8192)
-    } else {
-        if data.len() < offset + prg_size + chr_size {
-            return .Err("This NES game file is incomplete.")
-        }
-        let v = Vec.with_capacity<u8>(chr_size)
-        for i in 0..chr_size { v.push(data[offset + prg_size + i]) }
-        v
-    }
+    let chr = if chr_is_ram { Vec.zeroed_u8(8192) } else { data[chr_start..end].to_vec() }
     let pal = if is_nes2 {
         (data[12] & 0x03) == 1
     } else {

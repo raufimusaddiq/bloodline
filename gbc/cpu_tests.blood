@@ -120,3 +120,32 @@ test "CPU JR wraps cleanly near address 0x0000" {
     let _ = cpu_step(mut m)
     assert m.cpu.pc == 0xBFFD
 }
+
+test "SM83 reads, writes and read-modify-writes reach TIMA on their own bus cycles" {
+    // LDH A,(05); LDH (05),A; INC (HL); CB RES 0,(HL)
+    let m = machine_with_code([0xF0u8, 5, 0xE0, 5, 0x34, 0xCB, 0x86], true)
+    m.tac = 5
+    m.div_cnt = 4
+    m.tima = 6
+    assert cpu_step(mut m) == 12 && m.cpu.a == 7
+    m.div_cnt = 4
+    assert cpu_step(mut m) == 12 && m.tima == 7
+    m.cpu.h = 0xFF
+    m.cpu.l = 5
+    m.div_cnt = 8
+    assert cpu_step(mut m) == 12 && m.tima == 9
+    m.div_cnt = 4
+    assert cpu_step(mut m) == 16 && m.tima == 10
+}
+
+test "an interrupt push to IE may change the vector before the low byte write" {
+    let m = machine_with_code([0u8], false)
+    m.cpu.pc = 0x0200
+    m.cpu.sp = 0
+    m.cpu.ime = true
+    m.ie = 3
+    m.if_reg = 3
+    assert cpu_step(mut m) == 20
+    assert m.cpu.pc == 0x48 && m.if_reg == 1
+    assert m.cpu.sp == 0xFFFE && m.ie == 2
+}

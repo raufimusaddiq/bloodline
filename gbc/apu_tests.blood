@@ -85,3 +85,177 @@ test "APU Ch1 sweep overflow disables channel and NR51 pans left/right" {
     }
     assert l_abs > 0.01 && r_abs < 0.0001
 }
+
+test "APU model power-down keeps DMG lengths, accepts NR41 off, resets CGB lengths on power-up" {
+    let d = Apu.new()
+    d.cgb = false
+    apu_reset(mut d)
+    apu_write(mut d, 0xFF26, 0x80)
+    apu_write(mut d, 0xFF11, 0xEF) // ch1 length 17
+    apu_write(mut d, 0xFF16, 0xDE) // ch2 length 34
+    apu_write(mut d, 0xFF1B, 0xBC) // ch3 length 68
+    apu_write(mut d, 0xFF20, 0xCD) // ch4 length 51
+    apu_write(mut d, 0xFF26, 0x00)
+    assert d.ch1_len == 17 && d.ch2_len == 34 && d.ch3_len == 68 && d.ch4_len == 51
+    apu_write(mut d, 0xFF20, 0xEE) // off write updates ch4 length to 18 on DMG
+    apu_write(mut d, 0xFF12, 0xF0) // other writes ignored while off
+    assert d.ch4_len == 18 && d.nr12 == 0
+    apu_write(mut d, 0xFF26, 0x80)
+    assert d.ch1_len == 17 && d.ch2_len == 34 && d.ch3_len == 68 && d.ch4_len == 18
+
+    let c = Apu.new()
+    c.cgb = true
+    apu_reset(mut c)
+    apu_write(mut c, 0xFF26, 0x80)
+    apu_write(mut c, 0xFF11, 0xEF)
+    apu_write(mut c, 0xFF16, 0xDE)
+    apu_write(mut c, 0xFF1B, 0xBC)
+    apu_write(mut c, 0xFF20, 0xCD)
+    apu_write(mut c, 0xFF26, 0x00)
+    apu_write(mut c, 0xFF20, 0xEE)
+    apu_write(mut c, 0xFF26, 0x80)
+    assert c.ch1_len == 0 && c.ch2_len == 0 && c.ch3_len == 0 && c.ch4_len == 0
+    // Trigger loads max lengths; fs_step=0 means next step clocks length (no max-1 quirk).
+    apu_write(mut c, 0xFF12, 0x08)
+    apu_write(mut c, 0xFF14, 0xC0)
+    apu_write(mut c, 0xFF1A, 0x80)
+    apu_write(mut c, 0xFF1E, 0xC0)
+    assert c.ch1_len == 64 && c.ch3_len == 256
+}
+
+test "APU length-enable clocking quirks and trigger unfreeze" {
+    let a = Apu.new()
+    apu_reset(mut a)
+    apu_write(mut a, 0xFF26, 0x80)
+    a.fs_step = 1 // next DIV-APU step does not clock length
+    apu_write(mut a, 0xFF11, 0x3E) // length 2
+    apu_write(mut a, 0xFF14, 0x40) // enable in first half -> extra clock
+    assert a.ch1_len == 1
+    apu_write(mut a, 0xFF14, 0x00) // disable
+    a.fs_step = 0 // next step clocks length -> no extra clock
+    apu_write(mut a, 0xFF11, 0x3E)
+    apu_write(mut a, 0xFF14, 0x40)
+    assert a.ch1_len == 2
+    apu_write(mut a, 0xFF14, 0x00) // disable
+    a.fs_step = 1
+    apu_write(mut a, 0xFF11, 0xFF) // length 1
+    apu_write(mut a, 0xFF14, 0xC0) // enable clocks to 0, trigger loads 63
+    assert a.ch1_len == 63
+    a.fs_step = 0
+    apu_write(mut a, 0xFF14, 0x00)
+    apu_write(mut a, 0xFF11, 0xFF)
+    apu_write(mut a, 0xFF14, 0x40) // no clock; len stays 1
+    assert a.ch1_len == 1
+    a.fs_step = 1
+    apu_write(mut a, 0xFF14, 0x00) // disable (no clock)
+    assert a.ch1_len == 1
+    apu_write(mut a, 0xFF14, 0x40) // enable in non-length step -> clock to 0
+    assert a.ch1_len == 0
+    apu_write(mut a, 0xFF14, 0x00)
+    a.fs_step = 0
+    apu_write(mut a, 0xFF14, 0xC0) // unfreeze -> max 64
+    assert a.ch1_len == 64
+    // Wave length max 256 -> 255 quirk
+    a.fs_step = 1
+    apu_write(mut a, 0xFF1B, 0xFF) // ch3 length 1
+    apu_write(mut a, 0xFF1A, 0x80)
+    apu_write(mut a, 0xFF1E, 0xC0)
+    assert a.ch3_len == 255
+    // Envelope trigger reloads one greater when next step clocks envelope
+    apu_write(mut a, 0xFF12, 0xF1) // period 1
+    a.fs_step = 7
+    apu_write(mut a, 0xFF14, 0x80)
+    assert a.ch1_env_timer == 2
+    // Same length-enable extra clock on ch2/ch4
+    apu_write(mut a, 0xFF17, 0x08)
+    apu_write(mut a, 0xFF21, 0x08)
+    apu_write(mut a, 0xFF16, 0x3E) // length 2
+    apu_write(mut a, 0xFF20, 0x3E)
+    apu_write(mut a, 0xFF19, 0x40)
+    apu_write(mut a, 0xFF23, 0x40)
+    assert a.ch2_len == 1 && a.ch4_len == 1
+}
+
+priv fn active_wave(cgb: bool) -> Apu {
+    let a = Apu.new()
+    a.cgb = cgb
+    apu_reset(mut a)
+    for i in 0u16..16 { apu_write(mut a, 0xFF30 + i, (0x10 + i).to_u8()) }
+    apu_write(mut a, 0xFF1A, 0x80)
+    apu_write(mut a, 0xFF1D, 0xFE)
+    apu_write(mut a, 0xFF1E, 0x87)
+    a
+}
+
+test "wave access follows the current byte and DMG only grants access during a fetch" {
+    for cgb in [false, true] {
+        let a = active_wave(cgb)
+        // Six startup clocks plus a four-clock period before the first fetch.
+        apu_step(mut a, 9)
+        assert a.ch3_pos == 0
+        assert apu_read(a, 0xFF35) == (if cgb { 0x10u8 } else { 0xFFu8 })
+        apu_write(mut a, 0xFF35, 0x55)
+        assert a.wave_ram[0] == (if cgb { 0x55u8 } else { 0x10u8 })
+        apu_step(mut a, 1)
+        assert a.ch3_pos == 1
+        apu_write(mut a, 0xFF3F, 0x77)
+        assert a.wave_ram[0] == 0x77
+        apu_step(mut a, 4)
+        assert apu_read(a, 0xFF30) == 0x11
+    }
+    let a = active_wave(true)
+    apu_write(mut a, 0xFF1D, 0)
+    apu_step(mut a, 10)
+    assert a.ch3_pos == 1 && a.ch3_timer == 512
+}
+
+test "DMG wave retrigger can copy one byte or an aligned group; CGB leaves RAM alone" {
+    for cgb in [false, true] {
+        let a = active_wave(cgb)
+        apu_step(mut a, 36) // two clocks before byte 4
+        apu_write(mut a, 0xFF1E, 0x87)
+        for i in 0..4u64 {
+            let first: u8 = if cgb { 0x10 } else { 0x14 }
+            assert a.wave_ram[i] == first + i.to_u8()
+        }
+        assert a.ch3_pos == 0 && a.ch3_timer == 10
+    }
+    let a = active_wave(false)
+    apu_step(mut a, 20) // two clocks before byte 2
+    apu_write(mut a, 0xFF1E, 0x87)
+    assert a.wave_ram[0] == 0x12 && a.wave_ram[1] == 0x11
+}
+
+test "noise shifts 14 and 15 disconnect the LFSR clock" {
+    for reg in [0xE0u8, 0xF0] {
+        let a = Apu.new()
+        apu_reset(mut a)
+        apu_write(mut a, 0xFF21, 0xF0)
+        apu_write(mut a, 0xFF22, reg)
+        apu_write(mut a, 0xFF23, 0x80)
+        apu_step(mut a, 140000)
+        assert a.ch4_lfsr == 0x7FFF
+        apu_write(mut a, 0xFF22, 1)
+        apu_step(mut a, 16)
+        assert a.ch4_lfsr == 0x3FFF
+    }
+}
+
+test "duty bitmask LUT and cached NR50 gains match exact specs" {
+    for duty in 0u8..4 {
+        for pos in 0u8..8 {
+            let idx = ((duty & 3) << 3) | (pos & 7)
+            let want: u8 = match idx {
+                7 | 8 | 15 | 16 | 17 | 18 | 23 | 25 | 26 | 27 | 28 | 29 | 30 => 1
+                _ => 0
+            }
+            assert duty_bit(duty, pos) == want
+        }
+    }
+    let a = Apu.new()
+    apu_reset(mut a)
+    apu_write(mut a, 0xFF24, 0x35)
+    assert a.gain_l == 0.5 && a.gain_r == 0.75
+    apu_write(mut a, 0xFF26, 0x00)
+    assert a.gain_l == 0.125 && a.gain_r == 0.125
+}

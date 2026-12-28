@@ -10,13 +10,16 @@ namespace gbc
 pub const APU_OUT_CAP: u64 = 8192
 pub const APU_SAMPLE_RATE: u64 = 48000
 pub const APU_CLOCK_HZ: u64 = 4_194_304
+// 4_194_304 / 128 = 32768, 48_000 / 128 = 375 (exact zero-drift reduced fraction)
+priv const APU_CLOCK_RED: u32 = 32768
+priv const APU_RATE_RED: u32 = 375
+priv const APU_CLOCK_RED_U64: u64 = 32768
+priv const APU_RATE_RED_U64: u64 = 375
+
+priv const DUTY_BITS: [u8; 4] = [0x80, 0x81, 0x87, 0x7E]
 
 priv fn duty_bit(duty: u8, pos: u8) -> u8 {
-    let idx = ((duty & 3) << 3) | (pos & 7)
-    match idx {
-        7 | 8 | 15 | 16 | 17 | 18 | 23 | 25 | 26 | 27 | 28 | 29 | 30 => 1
-        _ => 0
-    }
+    (DUTY_BITS[(duty & 3).to_u64()] >> (pos & 7)) & 1
 }
 
 priv fn noise_divisor(code: u8) -> u32 {
@@ -42,6 +45,7 @@ priv fn make_dac_lut() -> [f32; 16] {
 
 pub struct Apu {
     pub dac_lut: [f32; 16]
+    pub cgb: bool
 
     // Ch1: Pulse + Sweep
     pub nr10: u8
@@ -87,6 +91,7 @@ pub struct Apu {
     pub ch3_pos: u8
     pub ch3_len: u16
     pub ch3_sample: u8
+    pub ch3_read_now: bool
 
     // Ch4: Noise
     pub nr41: u8
@@ -105,10 +110,12 @@ pub struct Apu {
     pub nr50: u8
     pub nr51: u8
     pub nr52: u8
+    pub gain_l: f32
+    pub gain_r: f32
     pub fs_timer: u32
     pub fs_step: u8
 
-    // Exact integer resampler + DC blocker + output buffer
+    // Exact integer resampler (reduced units 0..32767) + DC blocker + output buffer
     pub sample_acc: u64
     pub hp_in_l: f32
     pub hp_out_l: f32
@@ -118,9 +125,15 @@ pub struct Apu {
     pub out_len: u64
 }
 
+priv fn update_gains(mut a: Apu) {
+    a.gain_l = (((a.nr50 >> 4) & 7) + 1).to_u32().to_f32() * 0.125
+    a.gain_r = ((a.nr50 & 7) + 1).to_u32().to_f32() * 0.125
+}
+
 pub fn Apu.new() -> Apu {
-    Apu {
+    let a = Apu {
         dac_lut: make_dac_lut()
+        cgb: false
         nr10: 0x80
         nr11: 0xBF
         nr12: 0xF3
@@ -160,6 +173,7 @@ pub fn Apu.new() -> Apu {
         ch3_pos: 0
         ch3_len: 0
         ch3_sample: 0
+        ch3_read_now: false
         nr41: 0xFF
         nr42: 0x00
         nr43: 0x00
@@ -174,6 +188,8 @@ pub fn Apu.new() -> Apu {
         nr50: 0x77
         nr51: 0xF3
         nr52: 0xF1
+        gain_l: 1.0
+        gain_r: 1.0
         fs_timer: 8192
         fs_step: 0
         sample_acc: 0
@@ -184,31 +200,39 @@ pub fn Apu.new() -> Apu {
         out: Vec.filled(APU_OUT_CAP, 0.0)
         out_len: 0
     }
+    update_gains(mut a)
+    a
 }
 
-priv fn apu_clear_regs(mut a: Apu) {
+priv fn apu_clear_regs(mut a: Apu, clear_lengths: bool) {
+    if clear_lengths {
+        a.ch1_len = 0; a.ch2_len = 0; a.ch3_len = 0; a.ch4_len = 0
+    }
+    a.ch1_duty_pos = 0; a.ch2_duty_pos = 0
     a.nr10 = 0; a.nr11 = 0; a.nr12 = 0; a.nr13 = 0; a.nr14 = 0
-    a.ch1_on = false; a.ch1_dac = false; a.ch1_len = 0; a.ch1_vol = 0
+    a.ch1_on = false; a.ch1_dac = false; a.ch1_vol = 0
     a.ch1_sweep_en = false; a.ch1_sweep_neg = false
     a.nr21 = 0; a.nr22 = 0; a.nr23 = 0; a.nr24 = 0
-    a.ch2_on = false; a.ch2_dac = false; a.ch2_len = 0; a.ch2_vol = 0
+    a.ch2_on = false; a.ch2_dac = false; a.ch2_vol = 0
     a.nr30 = 0; a.nr31 = 0; a.nr32 = 0; a.nr33 = 0; a.nr34 = 0
-    a.ch3_on = false; a.ch3_dac = false; a.ch3_len = 0; a.ch3_sample = 0
+    a.ch3_on = false; a.ch3_dac = false; a.ch3_sample = 0; a.ch3_read_now = false
     a.nr41 = 0; a.nr42 = 0; a.nr43 = 0; a.nr44 = 0
-    a.ch4_on = false; a.ch4_dac = false; a.ch4_len = 0; a.ch4_vol = 0
+    a.ch4_on = false; a.ch4_dac = false; a.ch4_vol = 0
     a.nr50 = 0; a.nr51 = 0
+    a.gain_l = 0.125; a.gain_r = 0.125
 }
 
 pub fn apu_reset(mut a: Apu) {
-    apu_clear_regs(mut a)
+    apu_clear_regs(mut a, true)
     a.nr10 = 0x80; a.nr11 = 0xBF; a.nr12 = 0xF3; a.nr13 = 0xFF; a.nr14 = 0xBF
     a.ch1_dac = true
     a.nr21 = 0x3F; a.nr23 = 0xFF; a.nr24 = 0xBF
     a.nr30 = 0x7F; a.nr31 = 0xFF; a.nr32 = 0x9F; a.nr33 = 0xFF; a.nr34 = 0xBF
     a.nr41 = 0xFF; a.nr44 = 0xBF
     a.nr50 = 0x77; a.nr51 = 0xF3; a.nr52 = 0xF1
+    update_gains(mut a)
     a.ch1_timer = 2048; a.ch2_timer = 2048; a.ch3_timer = 2048; a.ch4_timer = 8
-    a.ch1_duty_pos = 0; a.ch2_duty_pos = 0; a.ch3_pos = 0; a.ch4_lfsr = 0x7FFF
+    a.ch3_pos = 0; a.ch4_lfsr = 0x7FFF
     a.fs_timer = 8192; a.fs_step = 0
     a.sample_acc = 0
     a.hp_in_l = 0.0; a.hp_out_l = 0.0; a.hp_in_r = 0.0; a.hp_out_r = 0.0
@@ -233,7 +257,7 @@ priv fn ch3_period(a: Apu) -> u32 {
 priv fn ch4_period(a: Apu) -> u32 {
     let div = noise_divisor(a.nr43 & 7)
     let shift = (a.nr43 >> 4) & 0x0F
-    if shift >= 14 { div << 14 } else { div << shift.to_u32() }
+    div << shift.to_u32()
 }
 
 priv fn sweep_calc(mut a: Apu) -> u16 {
@@ -285,46 +309,28 @@ priv fn tick_lengths(mut a: Apu) {
     }
 }
 
-priv fn tick_envelopes(mut a: Apu) {
-    let p1 = a.nr12 & 7
-    if p1 > 0 {
-        if a.ch1_env_timer > 0 { a.ch1_env_timer -= 1 }
-        if a.ch1_env_timer == 0 {
-            a.ch1_env_timer = p1
-            if (a.nr12 & 0x08) != 0 {
-                if a.ch1_vol < 15 { a.ch1_vol += 1 }
-            } else if a.ch1_vol > 0 {
-                a.ch1_vol -= 1
-            }
-        }
-    }
-    let p2 = a.nr22 & 7
-    if p2 > 0 {
-        if a.ch2_env_timer > 0 { a.ch2_env_timer -= 1 }
-        if a.ch2_env_timer == 0 {
-            a.ch2_env_timer = p2
-            if (a.nr22 & 0x08) != 0 {
-                if a.ch2_vol < 15 { a.ch2_vol += 1 }
-            } else if a.ch2_vol > 0 {
-                a.ch2_vol -= 1
-            }
-        }
-    }
-    let p4 = a.nr42 & 7
-    if p4 > 0 {
-        if a.ch4_env_timer > 0 { a.ch4_env_timer -= 1 }
-        if a.ch4_env_timer == 0 {
-            a.ch4_env_timer = p4
-            if (a.nr42 & 0x08) != 0 {
-                if a.ch4_vol < 15 { a.ch4_vol += 1 }
-            } else if a.ch4_vol > 0 {
-                a.ch4_vol -= 1
+priv fn tick_env(nrx2: u8, mut env_timer: u8, mut vol: u8) {
+    let p = nrx2 & 7
+    if p > 0 {
+        if env_timer > 0 { env_timer -= 1 }
+        if env_timer == 0 {
+            env_timer = p
+            if (nrx2 & 0x08) != 0 {
+                if vol < 15 { vol += 1 }
+            } else if vol > 0 {
+                vol -= 1
             }
         }
     }
 }
 
-priv fn tick_frame_seq(mut a: Apu) {
+priv fn tick_envelopes(mut a: Apu) {
+    tick_env(a.nr12, mut a.ch1_env_timer, mut a.ch1_vol)
+    tick_env(a.nr22, mut a.ch2_env_timer, mut a.ch2_vol)
+    tick_env(a.nr42, mut a.ch4_env_timer, mut a.ch4_vol)
+}
+
+pub fn tick_frame_seq(mut a: Apu) {
     let step = a.fs_step
     if (step & 1) == 0 { tick_lengths(mut a) }
     if step == 2 || step == 6 { tick_sweep(mut a) }
@@ -332,12 +338,29 @@ priv fn tick_frame_seq(mut a: Apu) {
     a.fs_step = (step + 1) & 7
 }
 
+/// Enabling length before a non-length step clocks it immediately. Triggering
+/// a channel whose counter just expired can also reload and clock it.
+priv fn update_length(mut left: u16, mut on: bool, previous: u8, val: u8, step: u8, full: u16) {
+    let extra = (val & 0x40) != 0 && (step & 1) != 0
+    if extra && (previous & 0x40) == 0 && left > 0 {
+        left -= 1
+        if left == 0 && (val & 0x80) == 0 { on = false }
+    }
+    if left == 0 && (val & 0x80) != 0 {
+        left = if extra { full - 1 } else { full }
+    }
+}
+
+priv fn envelope_timer(reg: u8, step: u8) -> u8 {
+    let pace = reg & 7
+    let t: u8 = if pace == 0 { 8 } else { pace }
+    if step == 7 { t + 1 } else { t }
+}
+
 priv fn trigger_ch1(mut a: Apu) {
-    if a.ch1_len == 0 { a.ch1_len = 64 }
     a.ch1_timer = ch1_period(a)
     a.ch1_vol = a.nr12 >> 4
-    let ep = a.nr12 & 7
-    a.ch1_env_timer = if ep == 0 { 8 } else { ep }
+    a.ch1_env_timer = envelope_timer(a.nr12, a.fs_step)
     a.ch1_on = a.ch1_dac
     a.ch1_shadow = a.nr13.to_u16() | ((a.nr14.to_u16() & 7) << 8)
     let sp = (a.nr10 >> 4) & 7
@@ -349,33 +372,36 @@ priv fn trigger_ch1(mut a: Apu) {
 }
 
 priv fn trigger_ch2(mut a: Apu) {
-    if a.ch2_len == 0 { a.ch2_len = 64 }
     a.ch2_timer = ch2_period(a)
     a.ch2_vol = a.nr22 >> 4
-    let ep = a.nr22 & 7
-    a.ch2_env_timer = if ep == 0 { 8 } else { ep }
+    a.ch2_env_timer = envelope_timer(a.nr22, a.fs_step)
     a.ch2_on = a.ch2_dac
 }
 
 priv fn trigger_ch3(mut a: Apu) {
-    if a.ch3_len == 0 { a.ch3_len = 256 }
-    a.ch3_timer = ch3_period(a)
+    // Trigger resets the index; the first fetch has six extra base clocks of latency.
+    a.ch3_timer = ch3_period(a) + 6
     a.ch3_pos = 0
+    a.ch3_read_now = false
     a.ch3_on = a.ch3_dac
 }
 
 priv fn trigger_ch4(mut a: Apu) {
-    if a.ch4_len == 0 { a.ch4_len = 64 }
     a.ch4_timer = ch4_period(a)
     a.ch4_lfsr = 0x7FFF
     a.ch4_vol = a.nr42 >> 4
-    let ep = a.nr42 & 7
-    a.ch4_env_timer = if ep == 0 { 8 } else { ep }
+    a.ch4_env_timer = envelope_timer(a.nr42, a.fs_step)
     a.ch4_on = a.ch4_dac
 }
 
 pub fn apu_read(a: Apu, addr: u16) -> u8 {
     if addr >= 0xFF30 && addr <= 0xFF3F {
+        if a.ch3_on {
+            if a.cgb || a.ch3_read_now {
+                return a.wave_ram[((a.ch3_pos >> 1) & 15).to_u64()]
+            }
+            return 0xFF
+        }
         return a.wave_ram[(addr - 0xFF30).to_u64()]
     }
     match addr {
@@ -413,14 +439,20 @@ pub fn apu_read(a: Apu, addr: u16) -> u8 {
 
 pub fn apu_write(mut a: Apu, addr: u16, val: u8) {
     if addr >= 0xFF30 && addr <= 0xFF3F {
-        a.wave_ram[(addr - 0xFF30).to_u64()] = val
+        if a.ch3_on {
+            if a.cgb || a.ch3_read_now {
+                a.wave_ram[((a.ch3_pos >> 1) & 15).to_u64()] = val
+            }
+        } else {
+            a.wave_ram[(addr - 0xFF30).to_u64()] = val
+        }
         return
     }
     if addr == 0xFF26 {
         let was_on = (a.nr52 & 0x80) != 0
         let now_on = (val & 0x80) != 0
         if was_on && !now_on {
-            apu_clear_regs(mut a)
+            apu_clear_regs(mut a, a.cgb)
             a.nr52 = 0
         } else if !was_on && now_on {
             a.nr52 = 0x80
@@ -429,7 +461,18 @@ pub fn apu_write(mut a: Apu, addr: u16, val: u8) {
         }
         return
     }
-    if (a.nr52 & 0x80) == 0 { return }
+    if (a.nr52 & 0x80) == 0 {
+        if !a.cgb {
+            match addr {
+                0xFF11 => { a.ch1_len = 64 - (val & 0x3F).to_u16() }
+                0xFF16 => { a.ch2_len = 64 - (val & 0x3F).to_u16() }
+                0xFF1B => { a.ch3_len = 256 - val.to_u16() }
+                0xFF20 => { a.ch4_len = 64 - (val & 0x3F).to_u16() }
+                _ => ()
+            }
+        }
+        return
+    }
 
     match addr {
         0xFF10 => {
@@ -444,7 +487,11 @@ pub fn apu_write(mut a: Apu, addr: u16, val: u8) {
             if !a.ch1_dac { a.ch1_on = false }
         }
         0xFF13 => { a.nr13 = val }
-        0xFF14 => { a.nr14 = val; if (val & 0x80) != 0 { trigger_ch1(mut a) } }
+        0xFF14 => {
+            update_length(mut a.ch1_len, mut a.ch1_on, a.nr14, val, a.fs_step, 64)
+            a.nr14 = val
+            if (val & 0x80) != 0 { trigger_ch1(mut a) }
+        }
         0xFF16 => { a.nr21 = val; a.ch2_len = 64 - (val & 0x3F).to_u16() }
         0xFF17 => {
             a.nr22 = val
@@ -452,7 +499,11 @@ pub fn apu_write(mut a: Apu, addr: u16, val: u8) {
             if !a.ch2_dac { a.ch2_on = false }
         }
         0xFF18 => { a.nr23 = val }
-        0xFF19 => { a.nr24 = val; if (val & 0x80) != 0 { trigger_ch2(mut a) } }
+        0xFF19 => {
+            update_length(mut a.ch2_len, mut a.ch2_on, a.nr24, val, a.fs_step, 64)
+            a.nr24 = val
+            if (val & 0x80) != 0 { trigger_ch2(mut a) }
+        }
         0xFF1A => {
             a.nr30 = val
             a.ch3_dac = (val & 0x80) != 0
@@ -461,16 +512,39 @@ pub fn apu_write(mut a: Apu, addr: u16, val: u8) {
         0xFF1B => { a.nr31 = val; a.ch3_len = 256 - val.to_u16() }
         0xFF1C => { a.nr32 = val }
         0xFF1D => { a.nr33 = val }
-        0xFF1E => { a.nr34 = val; if (val & 0x80) != 0 { trigger_ch3(mut a) } }
+        0xFF1E => {
+            update_length(mut a.ch3_len, mut a.ch3_on, a.nr34, val, a.fs_step, 256)
+            // DMG retrigger while CH3 is at the sample-read phase (2 T-cycles before
+            // the next fetch) copies the byte/block being fetched into the first bytes.
+            if (val & 0x80) != 0 && !a.cgb && a.ch3_on && a.ch3_timer == 2 {
+                let b = (((a.ch3_pos + 1) & 31) >> 1) & 15
+                if b < 4 {
+                    a.wave_ram[0] = a.wave_ram[b.to_u64()]
+                } else {
+                    let base = (b & 0xFC).to_u64()
+                    for k in 0u64..4 { a.wave_ram[k] = a.wave_ram[base + k] }
+                }
+            }
+            a.nr34 = val
+            if (val & 0x80) != 0 { trigger_ch3(mut a) }
+        }
         0xFF20 => { a.nr41 = val; a.ch4_len = 64 - (val & 0x3F).to_u16() }
         0xFF21 => {
             a.nr42 = val
             a.ch4_dac = (val & 0xF8) != 0
             if !a.ch4_dac { a.ch4_on = false }
         }
-        0xFF22 => { a.nr43 = val }
-        0xFF23 => { a.nr44 = val; if (val & 0x80) != 0 { trigger_ch4(mut a) } }
-        0xFF24 => { a.nr50 = val }
+        0xFF22 => {
+            let stopped = a.nr43 >= 0xE0
+            a.nr43 = val
+            if stopped && val < 0xE0 { a.ch4_timer = ch4_period(a) }
+        }
+        0xFF23 => {
+            update_length(mut a.ch4_len, mut a.ch4_on, a.nr44, val, a.fs_step, 64)
+            a.nr44 = val
+            if (val & 0x80) != 0 { trigger_ch4(mut a) }
+        }
+        0xFF24 => { a.nr50 = val; update_gains(mut a) }
         0xFF25 => { a.nr51 = val }
         _ => ()
     }
@@ -492,6 +566,10 @@ priv fn push_stereo(mut a: Apu, raw_l: f32, raw_r: f32) {
 }
 
 priv fn mix_sample(mut a: Apu) {
+    if !a.ch1_dac && !a.ch2_dac && !a.ch3_dac && !a.ch4_dac {
+        push_stereo(mut a, 0.0, 0.0)
+        return
+    }
     let s1: f32 = if a.ch1_dac {
         let lvl = if a.ch1_on && duty_bit(a.nr11 >> 6, a.ch1_duty_pos) != 0 { a.ch1_vol } else { 0u8 }
         a.dac_lut[lvl.to_u64()]
@@ -528,32 +606,43 @@ priv fn mix_sample(mut a: Apu) {
     if (pan & 0x04) != 0 { right += s3 }
     if (pan & 0x08) != 0 { right += s4 }
 
-    let gl = (((a.nr50 >> 4) & 7) + 1).to_u32().to_f32() * 0.125
-    let gr = ((a.nr50 & 7) + 1).to_u32().to_f32() * 0.125
-    push_stereo(mut a, left * gl, right * gr)
+    push_stereo(mut a, left * a.gain_l, right * a.gain_r)
+}
+
+priv fn step_pulse(mut timer: u32, mut duty_pos: u8, p: u32, chunk: u32) {
+    if timer > chunk {
+        timer -= chunk
+        return
+    }
+    let rem = chunk - timer
+    if p == 0 {
+        duty_pos = (duty_pos + 1) & 7
+        timer = 2048
+    } else if rem < p {
+        duty_pos = (duty_pos + 1) & 7
+        timer = p - rem
+    } else {
+        let steps = 1 + rem / p
+        duty_pos = (duty_pos + (steps & 7).to_u8()) & 7
+        timer = p - (rem % p)
+    }
 }
 
 priv fn step_channels(mut a: Apu, chunk: u32) {
+    a.ch3_read_now = false
+    if !a.ch1_on && !a.ch2_on && !a.ch3_on && !a.ch4_on { return }
     if a.ch1_on {
         if a.ch1_timer > chunk {
             a.ch1_timer -= chunk
         } else {
-            let p = ch1_period(a)
-            let rem = chunk - a.ch1_timer
-            let steps = 1 + (if p > 0 { rem / p } else { 0 })
-            a.ch1_duty_pos = (a.ch1_duty_pos + (steps & 7).to_u8()) & 7
-            a.ch1_timer = if p > 0 { p - (rem % p) } else { 2048 }
+            step_pulse(mut a.ch1_timer, mut a.ch1_duty_pos, ch1_period(a), chunk)
         }
     }
     if a.ch2_on {
         if a.ch2_timer > chunk {
             a.ch2_timer -= chunk
         } else {
-            let p = ch2_period(a)
-            let rem = chunk - a.ch2_timer
-            let steps = 1 + (if p > 0 { rem / p } else { 0 })
-            a.ch2_duty_pos = (a.ch2_duty_pos + (steps & 7).to_u8()) & 7
-            a.ch2_timer = if p > 0 { p - (rem % p) } else { 2048 }
+            step_pulse(mut a.ch2_timer, mut a.ch2_duty_pos, ch2_period(a), chunk)
         }
     }
     if a.ch3_on {
@@ -562,20 +651,43 @@ priv fn step_channels(mut a: Apu, chunk: u32) {
         } else {
             let p = ch3_period(a)
             let rem = chunk - a.ch3_timer
-            let steps = 1 + (if p > 0 { rem / p } else { 0 })
+            let steps: u32 = 1
+            if p > 0 {
+                if rem < p {
+                    a.ch3_timer = p - rem
+                    a.ch3_read_now = rem == 0
+                } else {
+                    steps = 1 + rem / p
+                    let tail = rem % p
+                    a.ch3_timer = p - tail
+                    a.ch3_read_now = tail == 0
+                }
+            } else {
+                a.ch3_timer = 2048
+            }
             a.ch3_pos = (a.ch3_pos + (steps & 31).to_u8()) & 31
             let byte = a.wave_ram[(a.ch3_pos >> 1).to_u64()]
             a.ch3_sample = if (a.ch3_pos & 1) == 0 { byte >> 4 } else { byte & 0x0F }
-            a.ch3_timer = if p > 0 { p - (rem % p) } else { 2048 }
         }
     }
-    if a.ch4_on {
+    // Shifts 14 and 15 disconnect the noise clock.
+    if a.ch4_on && a.nr43 < 0xE0 {
         if a.ch4_timer > chunk {
             a.ch4_timer -= chunk
         } else {
             let p = ch4_period(a)
             let rem = chunk - a.ch4_timer
-            let steps = 1 + (if p > 0 { rem / p } else { 0 })
+            let steps: u32 = 1
+            if p > 0 {
+                if rem < p {
+                    a.ch4_timer = p - rem
+                } else {
+                    steps = 1 + rem / p
+                    a.ch4_timer = p - (rem % p)
+                }
+            } else {
+                a.ch4_timer = 8
+            }
             let cap = std.num.min(steps, 64)
             let width7 = (a.nr43 & 0x08) != 0
             let lfsr = a.ch4_lfsr
@@ -587,7 +699,6 @@ priv fn step_channels(mut a: Apu, chunk: u32) {
                 }
             }
             a.ch4_lfsr = lfsr
-            a.ch4_timer = if p > 0 { p - (rem % p) } else { 8 }
         }
     }
 }
@@ -597,9 +708,10 @@ pub fn apu_step(mut a: Apu, base_cycles: u32) {
     if base_cycles == 0 { return }
     // Fast silent path when master power is off.
     if (a.nr52 & 0x80) == 0 {
-        let acc = a.sample_acc + base_cycles.to_u64() * APU_SAMPLE_RATE
-        while acc >= APU_CLOCK_HZ {
-            acc -= APU_CLOCK_HZ
+        a.ch3_read_now = false
+        let acc = a.sample_acc + base_cycles.to_u64() * APU_RATE_RED_U64
+        while acc >= APU_CLOCK_RED_U64 {
+            acc -= APU_CLOCK_RED_U64
             push_stereo(mut a, 0.0, 0.0)
         }
         a.sample_acc = acc
@@ -608,29 +720,37 @@ pub fn apu_step(mut a: Apu, base_cycles: u32) {
 
     let rem = base_cycles
     // Division-free fast path for typical 4..24 T-cycle CPU instructions.
-    if rem < a.fs_timer && a.sample_acc + rem.to_u64() * APU_SAMPLE_RATE < APU_CLOCK_HZ {
+    if rem < a.fs_timer && a.sample_acc + rem.to_u64() * APU_RATE_RED_U64 < APU_CLOCK_RED_U64 {
         step_channels(mut a, rem)
         a.fs_timer -= rem
-        a.sample_acc += rem.to_u64() * APU_SAMPLE_RATE
+        a.sample_acc += rem.to_u64() * APU_RATE_RED_U64
         return
     }
+    let acc = a.sample_acc.to_u32()
     while rem > 0 {
-        let need_s = ((APU_CLOCK_HZ - a.sample_acc + APU_SAMPLE_RATE - 1) / APU_SAMPLE_RATE).to_u32()
-        if need_s == 0 { need_s = 1 }
+        let need_s = if acc < 143 {
+            88u32
+        } else if acc < 375 {
+            87u32
+        } else {
+            let n = (APU_CLOCK_RED - acc + APU_RATE_RED - 1) / APU_RATE_RED
+            if n == 0 { 1u32 } else { n }
+        }
         let chunk = std.num.min(rem, std.num.min(a.fs_timer, need_s))
         step_channels(mut a, chunk)
         rem -= chunk
         a.fs_timer -= chunk
-        a.sample_acc += chunk.to_u64() * APU_SAMPLE_RATE
+        acc += chunk * APU_RATE_RED
         if a.fs_timer == 0 {
             a.fs_timer = 8192
             tick_frame_seq(mut a)
         }
-        if a.sample_acc >= APU_CLOCK_HZ {
-            a.sample_acc -= APU_CLOCK_HZ
+        if acc >= APU_CLOCK_RED {
+            acc -= APU_CLOCK_RED
             mix_sample(mut a)
         }
     }
+    a.sample_acc = acc.to_u64()
 }
 
 pub fn apu_take(mut a: Apu, mut out: [f32]) -> u64 {

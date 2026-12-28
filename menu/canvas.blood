@@ -70,7 +70,7 @@ pub fn Canvas.copy_from(mut c: Canvas, src: Canvas) {
     c.w = src.w
     c.h = src.h
     let n = (src.w * src.h).to_u64()
-    for i in 0..n { c.px[i] = src.px[i] }
+    let _ = std.slice.copy_from(mut c.px.items.slice_mut(0, n), src.px.view_of()[0..n])
 }
 
 priv fn cover(d: f32) -> i32 {

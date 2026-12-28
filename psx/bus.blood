@@ -46,7 +46,7 @@ priv fn bus_fault_name(mut m: Machine, kind: u32, addr: u32) {
 @overflow(wrap)
 @inline
 priv fn bus_sext16(imm: u32) -> u32 {
-    if (imm & 0x8000) != 0 { imm | 0xFFFF_0000 } else { imm & 0xFFFF }
+    imm.to_i16().to_i32().to_u32()
 }
 
 @overflow(wrap)

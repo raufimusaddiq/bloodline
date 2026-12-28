@@ -79,15 +79,15 @@ priv fn cpu_set_pending(mut m: Machine, rt: u32, val: u32) {
 @overflow(wrap)
 @inline(always)
 priv fn cpu_commit_loads(mut m: Machine) {
-    if m.cpu.load_reg != 0 {
-        let rd = m.cpu.load_reg
-        m.cpu.r[rd] = m.cpu.load_val
-        m.cpu.load_reg = 0
-    }
-    if m.cpu.new_load_reg != 0 {
-        m.cpu.load_reg = m.cpu.new_load_reg
-        m.cpu.load_val = m.cpu.new_load_val
-        m.cpu.new_load_reg = 0
+    let lr = m.cpu.load_reg
+    let nr = m.cpu.new_load_reg
+    if (lr | nr) != 0 {
+        if lr != 0 { m.cpu.r[lr] = m.cpu.load_val }
+        m.cpu.load_reg = nr
+        if nr != 0 {
+            m.cpu.load_val = m.cpu.new_load_val
+            m.cpu.new_load_reg = 0
+        }
     }
 }
 
@@ -504,6 +504,10 @@ pub fn cpu_exec(mut m: Machine) {
         m.cpu.pc = seq
         m.cpu.npc = seq + 4
         m.cpu.in_delay = false
+        if insn == 0 {
+            cpu_commit_loads(mut m)
+            continue
+        }
         let op = insn >> 26
         let rs = (insn >> 21) & 31
         let rt = (insn >> 16) & 31
@@ -571,22 +575,26 @@ pub fn cpu_exec(mut m: Machine) {
                         m.cycle += 30
                     }
                     32 => {
-                        let s = m.cpu.r[rs].to_i32().to_i64() + m.cpu.r[rt].to_i32().to_i64()
-                        if s > 2_147_483_647 || s < -2_147_483_648 {
+                        let a = m.cpu.r[rs]
+                        let b = m.cpu.r[rt]
+                        let s = a + b
+                        if ((a ^ s) & (b ^ s) & 0x8000_0000) != 0 {
                             cpu_fault(mut m, 12, 0)
                             ok = false
                         } else {
-                            cpu_wr(mut m, rd, s.to_u32())
+                            cpu_wr(mut m, rd, s)
                         }
                     }
                     33 => { cpu_wr(mut m, rd, m.cpu.r[rs] + m.cpu.r[rt]) }
                     34 => {
-                        let s = m.cpu.r[rs].to_i32().to_i64() - m.cpu.r[rt].to_i32().to_i64()
-                        if s > 2_147_483_647 || s < -2_147_483_648 {
+                        let a = m.cpu.r[rs]
+                        let b = m.cpu.r[rt]
+                        let s = a - b
+                        if ((a ^ b) & (a ^ s) & 0x8000_0000) != 0 {
                             cpu_fault(mut m, 12, 0)
                             ok = false
                         } else {
-                            cpu_wr(mut m, rd, s.to_u32())
+                            cpu_wr(mut m, rd, s)
                         }
                     }
                     35 => { cpu_wr(mut m, rd, m.cpu.r[rs] - m.cpu.r[rt]) }
@@ -616,12 +624,14 @@ pub fn cpu_exec(mut m: Machine) {
             6 => { cpu_branch_set(mut m, cur_pc, cpu_branch_target(cur_pc, imm), m.cpu.r[rs].to_i32() <= 0) }
             7 => { cpu_branch_set(mut m, cur_pc, cpu_branch_target(cur_pc, imm), m.cpu.r[rs].to_i32() > 0) }
             8 => {
-                let s = m.cpu.r[rs].to_i32().to_i64() + bus_sext16(imm).to_i32().to_i64()
-                if s > 2_147_483_647 || s < -2_147_483_648 {
+                let a = m.cpu.r[rs]
+                let b = bus_sext16(imm)
+                let s = a + b
+                if ((a ^ s) & (b ^ s) & 0x8000_0000) != 0 {
                     cpu_fault(mut m, 12, 0)
                     ok = false
                 } else {
-                    cpu_wr(mut m, rt, s.to_u32())
+                    cpu_wr(mut m, rt, s)
                 }
             }
             9 => { cpu_wr(mut m, rt, m.cpu.r[rs] + bus_sext16(imm)) }
@@ -642,26 +652,115 @@ pub fn cpu_exec(mut m: Machine) {
                     cpu_set_pending(mut m, rt, 0)
                 }
             }
+            32 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
+                    let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
+                    let v = ((w >> ((addr & 3) * 8)) & 0xFF).to_u8().to_i8().to_i32().to_u32()
+                    cpu_set_pending(mut m, rt, v)
+                    m.cycle += 4
+                } else {
+                    ok = cpu_do_load(mut m, op, rs, rt, imm)
+                }
+            }
+            33 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0001) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
+                    let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
+                    let v = (w >> ((addr & 2) * 8)).to_i16().to_i32().to_u32()
+                    cpu_set_pending(mut m, rt, v)
+                    m.cycle += 4
+                } else {
+                    ok = cpu_do_load(mut m, op, rs, rt, imm)
+                }
+            }
             35 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     cpu_set_pending(mut m, rt, m.ram[((addr >> 2) & 0x7FFFF).to_u64()])
                     m.cycle += 4
                 } else {
                     ok = cpu_do_load(mut m, op, rs, rt, imm)
                 }
             }
-            32 | 33 | 34 | 36 | 37 | 38 => { ok = cpu_do_load(mut m, op, rs, rt, imm) }
+            36 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
+                    let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
+                    cpu_set_pending(mut m, rt, (w >> ((addr & 3) * 8)) & 0xFF)
+                    m.cycle += 4
+                } else {
+                    ok = cpu_do_load(mut m, op, rs, rt, imm)
+                }
+            }
+            37 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0001) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
+                    let w = m.ram[((addr >> 2) & 0x7FFFF).to_u64()]
+                    cpu_set_pending(mut m, rt, (w >> ((addr & 2) * 8)) & 0xFFFF)
+                    m.cycle += 4
+                } else {
+                    ok = cpu_do_load(mut m, op, rs, rt, imm)
+                }
+            }
+            34 | 38 => { ok = cpu_do_load(mut m, op, rs, rt, imm) }
+            40 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0000) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
+                    let idx = ((addr >> 2) & 0x7FFFF).to_u64()
+                    let sh = (addr & 3) * 8
+                    m.ram[idx] = (m.ram[idx] & ~(0xFFu32 << sh)) | ((m.cpu.r[rt] & 0xFF) << sh)
+                } else {
+                    ok = cpu_do_store(mut m, op, rs, rt, imm)
+                }
+            }
+            41 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0001) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
+                    let idx = ((addr >> 2) & 0x7FFFF).to_u64()
+                    let sh = (addr & 2) * 8
+                    m.ram[idx] = (m.ram[idx] & ~(0xFFFFu32 << sh)) | ((m.cpu.r[rt] & 0xFFFF) << sh)
+                } else {
+                    ok = cpu_do_store(mut m, op, rs, rt, imm)
+                }
+            }
             43 => {
                 let addr = m.cpu.r[rs] + bus_sext16(imm)
                 if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x0001_0002) == 0 {
+                    m.bus_error = 0
                     m.ram[((addr >> 2) & 0x7FFFF).to_u64()] = m.cpu.r[rt]
                 } else {
                     ok = cpu_do_store(mut m, op, rs, rt, imm)
                 }
             }
-            40 | 41 | 42 | 46 => { ok = cpu_do_store(mut m, op, rs, rt, imm) }
-            48 | 49 | 50 | 51 | 56 | 57 | 58 | 59 => { ok = cpu_cop_mem(mut m, op, rs, rt, imm) }
+            42 | 46 => { ok = cpu_do_store(mut m, op, rs, rt, imm) }
+            50 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x4001_0002) == 0x4000_0000 {
+                    m.bus_error = 0
+                    gte_write(mut m.gte, rt, m.ram[((addr >> 2) & 0x7FFFF).to_u64()])
+                    m.cycle += 4
+                } else {
+                    ok = cpu_cop_mem(mut m, op, rs, rt, imm)
+                }
+            }
+            58 => {
+                let addr = m.cpu.r[rs] + bus_sext16(imm)
+                if (addr & 0x5F80_0003) == 0 && (m.cpu.sr & 0x4001_0002) == 0x4000_0000 {
+                    m.bus_error = 0
+                    m.ram[((addr >> 2) & 0x7FFFF).to_u64()] = gte_read(m.gte, rt)
+                } else {
+                    ok = cpu_cop_mem(mut m, op, rs, rt, imm)
+                }
+            }
+            48 | 49 | 51 | 56 | 57 | 59 => { ok = cpu_cop_mem(mut m, op, rs, rt, imm) }
             63 if m.blood_bios && cur_pc >= 0xBFC0_0000 => {
                 cpu_commit_loads(mut m)
                 if !bios_trap(mut m, insn & 0x03FF_FFFF) {

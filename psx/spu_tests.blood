@@ -271,3 +271,194 @@ test "spu main volume doubles a fixed level and applies to the reverb" {
     for _ in 0..10 { let _ = spu_sample(mut s, 0) }
     assert spu_read16(s, 0x1b8) == 0
 }
+
+test "spu zero-env voice still advances ADPCM, ENDX, IRQ and volume sweep" {
+    let s = Spu.new()
+    // Block 0 (at 0x1000): loop start+end+repeat (flag 0x07) so ENDX sets and voice keeps reading 0x1000.
+    let block: [u32; 4] = [0x7777070c, 0x77777777, 0x77777777, 0x77777777]
+    spu_test_upload(mut s, 0x1000, block)
+    spu_test_voice0(mut s, 0x1000)
+    // Set IRQ address to repeat block 0x1000 (0x1000 / 8) and enable IRQ (bit 6).
+    spu_write16(mut s, 0x1a4, 0x1000 / 8)
+    spu_write16(mut s, 0x1aa, 0xc040)
+    spu_write16(mut s, 0x8, 0x7fff) // freeze attack
+    spu_write16(mut s, 0x188, 1) // key on voice 0
+    // Force phase=0 and env=0 while voice remains active, then sweep L vol down.
+    s.voices[0].phase = 0
+    s.voices[0].env = 0
+    spu_write16(mut s, 0x0, 0xa003)
+    let any_nz = false
+    for _ in 0..32 {
+        let out = spu_sample(mut s, 0)
+        if out != 0 { any_nz = true }
+    }
+    assert !any_nz
+    assert (spu_read16(s, 0x19c) & 1) != 0
+    assert spu_irq(mut s)
+    assert spu_read16(s, 0x200) < 0x7ffe
+
+    // Writing non-zero env directly while phase==0 produces audio again.
+    spu_write16(mut s, 0x0, 0x3fff)
+    spu_write16(mut s, 0x2, 0x3fff)
+    spu_write16(mut s, 0xc, 0x7fff)
+    let peak: i32 = 0
+    for _ in 0..8 {
+        let smp = spu_sample(mut s, 0)
+        let l = (smp & 0xffff).to_i16().to_i32()
+        if l < 0 { if -l > peak { peak = -l } } else if l > peak { peak = l }
+    }
+    assert peak > 0
+}
+
+test "spu ADPCM nibble lanes, RAM wraparound, invalid filter and shift clamp" {
+    let s = Spu.new()
+    // Block at 0x7fff0 wraps nibble reads at 0x80000 -> 0x00000.
+    // Header at 0x7fff0: shift=15 (clamps to 9), filter=7 (invalid -> 0), flags=0x07.
+    spu_write16(mut s, 0x1a6, (0x7fff0u32 / 8).to_u16())
+    spu_dma_write(mut s, 0x3210_077f)
+    spu_dma_write(mut s, 0x7654_ba98)
+    spu_dma_write(mut s, 0x0000_fedc)
+    spu_dma_write(mut s, 0x0000_0000)
+    // Put a distinct word at 0x00000 in case any read overflows 0x7fffe (should stay within 0x7fff0..0x7fffe).
+    spu_test_voice0(mut s, 0x7fff0)
+    spu_write16(mut s, 0x8, 0x7fff)
+    spu_write16(mut s, 0x188, 1)
+    spu_write16(mut s, 0xc, 0x7fff)
+    // Step 4 samples at pitch 0x1000 so nibbles 0..3 from first halfword decode cleanly.
+    // shift 15 -> 9, filter 7 -> 0: nibble 0 -> 0, 1 -> 8, 2 -> 16, 3 -> 24.
+    for _ in 0..4 { let _ = spu_sample(mut s, 0) }
+    assert s.voices[0].shift == 9
+    assert s.voices[0].c1 == 0
+    assert s.voices[0].c2 == 0
+    assert s.voices[0].h3 == 0
+    assert s.voices[0].h2 == 8
+    assert s.voices[0].h1 == 16
+    assert s.voices[0].h0 == 24
+
+    // Verify all 5 valid filters load the exact table coefficients.
+    for fi in 0u32..5 {
+        let s2 = Spu.new()
+        let hdr = ((fi << 4) | 0x0c) | (0x07 << 8)
+        spu_test_upload(mut s2, 0x1000, [hdr, 0, 0, 0])
+        spu_test_voice0(mut s2, 0x1000)
+        spu_write16(mut s2, 0x188, 1)
+        let _ = spu_sample(mut s2, 0)
+        assert s2.voices[0].c1.to_i32() == spu_ADPCM_C1[fi.to_u64()]
+        assert s2.voices[0].c2.to_i32() == spu_ADPCM_C2[fi.to_u64()]
+    }
+
+    // Realistic 8-byte-aligned wrap at 0x7fff8: header at 0x7fff8, nibbles 0..11 in 0x7fffa..0x7fffe, nibbles 12..15 wrap to 0x00000.
+    let s3 = Spu.new()
+    spu_write16(mut s3, 0x1a6, (0x7fff8u32 / 8).to_u16())
+    spu_write16(mut s3, 0x1aa, 0x0010)
+    spu_write16(mut s3, 0x1a8, 0x070c) // header @ 0x7fff8: shift=12, filter=0, flags=0x07
+    spu_write16(mut s3, 0x1a8, 0x4321) // 0x7fffa: nibbles 1,2,3,4
+    spu_write16(mut s3, 0x1a8, 0x0000) // 0x7fffc
+    spu_write16(mut s3, 0x1a8, 0x0000) // 0x7fffe
+    spu_write16(mut s3, 0x1a6, 0x0000 / 8)
+    spu_write16(mut s3, 0x1a8, 0x9765) // 0x00000: nibbles 5,6,7,-7
+    spu_test_voice0(mut s3, 0x7fff8)
+    spu_write16(mut s3, 0x188, 1)
+    s3.capture_pos = 0x100 // keep capture writes away from wrapped nibble at 0x00000
+    for _ in 0..16 { let _ = spu_sample(mut s3, 0) }
+    assert s3.voices[0].h3 == 5
+    assert s3.voices[0].h2 == 6
+    assert s3.voices[0].h1 == 7
+    assert s3.voices[0].h0 == -7
+
+    // Extreme even-address wrap at 0x7fffe (set directly since SSA is 8-byte aligned).
+    let s4 = Spu.new()
+    s4.ram[0x7fffe / 2] = 0x070c // shift=12, filter=0, flags=0x07
+    s4.ram[0] = 0x9321 // nibbles: 1, 2, 3, -7 at 0x00000
+    spu_test_voice0(mut s4, 0x0000)
+    spu_write16(mut s4, 0x188, 1)
+    s4.voices[0].addr = 0x7fffe
+    s4.capture_pos = 0x100 // keep capture writes away from wrapped nibble at 0x00000
+    for _ in 0..4 { let _ = spu_sample(mut s4, 0) }
+    assert s4.voices[0].h3 == 1
+    assert s4.voices[0].h2 == 2
+    assert s4.voices[0].h1 == 3
+    assert s4.voices[0].h0 == -7
+}
+
+test "spu reverb wrap matches modulo for tiny area and large offsets" {
+    let esa_i = 0x7ff80i32
+    let size = 0x80000i32 - esa_i // 128 bytes
+    let bases: [i32; 4] = [0, 2, 64, 126]
+    let offs: [i32; 8] = [-512, -256, -129, -128, -2, 0, 128, 300]
+    for b in bases {
+        for off in offs {
+            let rel = b + off
+            let rem = rel % size
+            let r2 = if rem < 0 { rem + size } else { rem }
+            let expected = (esa_i + r2).to_u32() & 0x7fffe
+            assert spu_rev_wrap(esa_i, size, b, off) == expected
+        }
+    }
+}
+
+test "spu reverb disable advances cursor, preserves input history and drains tail" {
+    let s = Spu.new()
+    spu_write16(mut s, 0x180, 0x3fff)
+    spu_write16(mut s, 0x182, 0x3fff)
+    spu_write16(mut s, 0x1a2, (0x70000u32 / 8).to_u16()) // MBASE = 0x70000
+    spu_write16(mut s, 0x184, 0x3fff) // vLOUT
+    spu_write16(mut s, 0x186, 0x3fff) // vROUT
+    spu_write16(mut s, 0x1fc, 0x3fff) // vLIN
+    spu_write16(mut s, 0x1fe, 0x3fff) // vRIN
+    spu_write16(mut s, 0x1c4, 0x7fff) // vIIR
+    spu_write16(mut s, 0x1c6, 0x3fff) // vCOMB1
+    spu_write16(mut s, 0x1d4, 0x0010) // mLSAME
+    spu_write16(mut s, 0x1d6, 0x0010) // mRSAME
+    spu_write16(mut s, 0x1d8, 0x0000) // mLCOMB1
+    spu_write16(mut s, 0x1da, 0x0000) // mRCOMB1
+    spu_write16(mut s, 0x1e0, 0x0020) // dLSAME
+    spu_write16(mut s, 0x1e2, 0x0020) // dRSAME
+    spu_write16(mut s, 0x1aa, 0xc084) // SPU enable + reverb write + CD reverb on
+
+    // Disabled reverb still advances reverb_cur and records rev_in history.
+    spu_write16(mut s, 0x1aa, 0xc004)
+    spu_write16(mut s, 0x184, 0)
+    spu_write16(mut s, 0x186, 0)
+    let cur0 = s.reverb_cur
+    for _ in 0..10 { let _ = spu_sample(mut s, 0x4000_4000) }
+    assert s.reverb_cur > cur0
+    assert s.rev_in_nz > 0
+
+    // Re-enable reverb and verify output tail drains cleanly to zero after disabling.
+    spu_write16(mut s, 0x184, 0x3fff)
+    spu_write16(mut s, 0x186, 0x3fff)
+    spu_write16(mut s, 0x1aa, 0xc084)
+    let saw_wet = false
+    for _ in 0..200 {
+        let out = spu_sample(mut s, 0x4000_4000)
+        if out != 0 { saw_wet = true }
+    }
+    assert saw_wet
+    // Disable reverb and CD reverb input, drain > 40 samples (20 reverb ticks).
+    spu_write16(mut s, 0x184, 0)
+    spu_write16(mut s, 0x186, 0)
+    spu_write16(mut s, 0x1aa, 0xc000)
+    for _ in 0..50 { let _ = spu_sample(mut s, 0) }
+    assert s.rev_out_nz == 0
+    assert spu_sample(mut s, 0) == 0
+}
+
+test "Core.take_audio copies cleanly across AUDIO_CAP wrap boundary" {
+    let c = Core.new()
+    let empty: [f32; 4] = [0.0; 4]
+    assert c.take_audio(mut empty) == 0
+    c.m.audio_head = AUDIO_CAP - 3
+    c.m.audio_len = 6
+    let vals: [f32; 12] = [1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0, 5.0, -5.0, 6.0, -6.0]
+    for i in 0u64..6 {
+        let at = ((c.m.audio_head + i) % AUDIO_CAP) * 2
+        c.m.audio[at] = vals[i * 2]
+        c.m.audio[at + 1] = vals[i * 2 + 1]
+    }
+    let out: [f32; 12] = [0.0; 12]
+    assert c.take_audio(mut out) == 6
+    for i in 0u64..12 { assert out[i] == vals[i] }
+    assert c.m.audio_head == 3
+    assert c.m.audio_len == 0
+}

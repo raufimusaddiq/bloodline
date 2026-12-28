@@ -65,7 +65,7 @@ Every console gets its own altar. What each accepts so far:
 | **GBA saves** | `.sav` of 512 bytes, or 8, 32, 64 or 128 KB |
 | **NES saves** | `.sav` matching the cartridge's battery-backed memory, up to 32 KB |
 | **SNES saves** | `.srm` matching the cartridge's SRAM, 2 to 128 KB |
-| **GBC saves** | `.sav` matching cartridge SRAM (512 bytes to 128 KB, plus optional 44/48-byte MBC3 RTC trailer) |
+| **GBC saves** | `.sav` matching cartridge RAM, plus an optional 44- or 48-byte clock trailer on MBC3. Clock-only cartridges use just the trailer. |
 
 NES, SNES and GBC saves follow the cartridge when you rename it or switch between a raw file and an archive.
 
@@ -105,7 +105,7 @@ for p in psx gba nes snes gbc poker unpack menu server; do (cd $p && blood test 
 
 ## <img src=".github/pad.svg" alt="" height="16"> Transfusion
 
-You need [Blood](https://blood-lang.org) 0.0.24. Every package or workspace names the version it wants, and Blood fetches it.
+You need [Blood](https://blood-lang.org) 0.0.25. Every package or workspace names the version it wants, and Blood fetches it.
 
 ```sh
 ./build.sh                # builds everything into dist/

@@ -1,6 +1,6 @@
 Package {
     name: "server"
-    version: "0.1.1"
+    version: "0.1.4"
     entry: "server.main"
     deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
     grants: [
@@ -8,5 +8,5 @@ Package {
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.24"
+    toolchain: "0.0.25"
 }

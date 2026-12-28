@@ -108,7 +108,11 @@ function show(name, state) {
       loading: "Loading", message: state.message }[name] || name.toUpperCase();
     const moved = title.textContent !== heading;
     if (moved) title.textContent = heading;
-    if (changed || opening || moved) focusItem();
+    if (changed || opening || moved) {
+      // Start the animation clock after laying out the new screen.
+      last = 0;
+      focusItem();
+    }
     if (!raf) { last = 0; raf = requestAnimationFrame(loop); }
   } catch (e) { fail(e); }
 }
@@ -126,7 +130,7 @@ function draw() {
   // Whole art pixels may overhang the viewport by less than one of them.
   const scale = x.css_scale(h);
   cv.style.width = w * scale + "px"; cv.style.height = hgt * scale + "px";
-  cv.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(x.memory.buffer, pxPtr, w * hgt * 4), w, hgt), 0, 0);
+  cv.getContext("2d", { alpha: false }).putImageData(new ImageData(new Uint8ClampedArray(x.memory.buffer, pxPtr, w * hgt * 4), w, hgt), 0, 0);
 }
 
 // Real buttons lie over the drawn items, for taps, tabbing, screen readers and the file picker.
@@ -188,7 +192,7 @@ function loop(now) {
   raf = requestAnimationFrame(loop);
   try {
     if (window.innerWidth + "x" + window.innerHeight + "@" + (window.devicePixelRatio || 1) !== size) resize();
-    frame(last ? Math.min(100, now - last) : 16);
+    frame(last ? Math.min(100, now - last) : 0);
     last = now;
     take();
     if (x && raf) play();
