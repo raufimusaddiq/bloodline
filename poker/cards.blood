@@ -171,6 +171,19 @@ pub fn draw_card_face(mut c: Canvas, f: Font, card: u8, x: i32, y: i32, w: i32, 
 
     let corner_px = std.f32.clamp(w.to_f32() * 0.34, 11.0, 28.0)
     let g = rank_glyph(rank)
+    // A rank over a single suit remains readable on the smallest hole cards.
+    if w < 34 {
+        let cx = x.to_f32() + w.to_f32() * 0.5
+        let px = std.f32.min(w.to_f32() * 0.65, h.to_f32() * 0.46)
+        if rank == 8 {
+            draw_text_center(mut c, f, b"10", cx, y + h / 2, px, ink, 0.7)
+        } else {
+            let one: [u8; 1] = [g]
+            draw_text_center(mut c, f, one, cx, y + h / 2, px, ink, 0.75)
+        }
+        draw_suit(mut c, suit, cx, y.to_f32() + h.to_f32() * 0.73, w.to_f32() * 0.21, ink)
+        return
+    }
     if rank == 8 {
         let ten: [u8; 2] = ['1', '0']
         draw_text(mut c, f, ten, (x + std.num.max(w / 11, 3)).to_f32(), y + (corner_px * 1.02).to_i32(), corner_px * 0.88, ink, 0.7)

@@ -230,6 +230,7 @@ function exitBloodyPoker() {
   section = "board";
   applySectionDom();
   show("home");
+  freshen();
 }
 async function exportAll() {
   let any = false;
@@ -1461,7 +1462,7 @@ const versionIn = text => (text.match(/\/v\/([0-9a-f]{16})\//) || [])[1];
 const version = versionIn(base.href);
 const updated = kept("updated"); // { to, screen, kind, failed }: why this page was reloaded, if it was
 let picking = false, opening = 0, checking = false;
-const idle = () => !session && !picking && !opening && !waiting && !openDialog();
+const idle = () => !session && !pokerActive && !pokerLoading && !picking && !opening && !waiting && !openDialog();
 async function freshen(failed) {
   // A file that is picked but not played yet would be lost, unless it could not be played anyway.
   const free = () => idle() && (!picked || failed === true);
@@ -1644,8 +1645,13 @@ window.addEventListener("touchstart", e => {
 
 sweepScratch();
 const inviteRoom = (new URLSearchParams(window.location.search).get("poker") || "").trim().toUpperCase();
+const savedPoker = kept("pokerSeat");
+const hasSavedPoker = !!(savedPoker && typeof savedPoker.roomCode === "string" && savedPoker.roomCode &&
+  typeof savedPoker.seatToken === "string" && savedPoker.seatToken);
 if (inviteRoom) {
   openBloodyPoker(inviteRoom);
+} else if (hasSavedPoker) {
+  openBloodyPoker("");
 } else if (updated && updated.to === version && updated.screen !== "home" && CONSOLES[updated.kind]) openConsole(updated.kind);
 else show("home");
 if (updated && updated.to === version) toast("Bloodline was updated." + (updated.failed ? " Open your game again." : ""));

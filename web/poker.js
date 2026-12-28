@@ -10,10 +10,12 @@ let raf = 0, lastTs = 0, cvSize = "";
 let active = false;
 let lobbyMode = "cpu";
 let roomCode = "", seatToken = "", state = null;
-let pollTimer = 0, stepTimer = 0, stepping = false, busyAction = false;
+let pollTimer = 0, stepTimer = 0, recoverTimer = 0, stepping = false, busyAction = false, lobbyBusy = false;
+let epoch = 0, restoring = false;
 let ledgerOpen = false;
 let raiseVal = 0;
 const SOUND_FRAMES = 48000;
+const SEAT_KEY = "pokerSeat";
 const enc = new TextEncoder();
 
 let el = {};
@@ -27,7 +29,7 @@ function buildDom(mount) {
     <button type="button" id="pk-exit" class="pk-btn compact">← Board</button>
     <span class="pk-title">Bloody Poker</span>
     <span id="pk-room-pill" class="pk-badge" hidden></span>
-    <span id="pk-jev-pill" class="pk-badge hide-sm">JEV /v1/systemone</span>
+    <span id="pk-jev-pill" class="pk-badge hide-sm">Jev · Bandar</span>
     <span class="pk-grow"></span>
     <button type="button" id="pk-ledger-btn" class="pk-btn compact">Log</button>
     <button type="button" id="pk-mute" class="pk-btn compact">Sound</button>
@@ -40,12 +42,13 @@ function buildDom(mount) {
     <canvas id="pk-canvas" role="img" aria-label="Bloody Poker table"></canvas>
     <aside id="pk-ledger" hidden>
       <h3>Blood Ledger</h3>
+      <p id="pk-jev-stats" hidden></p>
       <ul id="pk-ledger-list"></ul>
     </aside>
     <div id="pk-lobby">
       <div class="pk-panel" id="pk-lobby-setup">
         <h2>Bloody Poker</h2>
-        <p class="pk-sub">No-Limit Texas Hold'em in Blood. Wager blood (mL), not chips. Every CPU and the blind Bandar decide through /v1/systemone Jev — hidden cards stay sealed.</p>
+        <p class="pk-sub">AI-directed Texas Hold’em. Wager virtual blood in mL. Jev plays the bots and picks the board from shuffled cards. The dealer sees public bets and candidate cards. Your hand stays private.</p>
         <div class="pk-modes" role="tablist">
           <button type="button" class="pk-mode on" id="pk-mode-cpu" role="tab" aria-selected="true">Vs Jev CPUs</button>
           <button type="button" class="pk-mode" id="pk-mode-online" role="tab" aria-selected="false">Online Room</button>
@@ -162,7 +165,7 @@ function buildDom(mount) {
     ledgerBtn: q("pk-ledger-btn"), mute: q("pk-mute"),
     alert: q("pk-alert"), alertText: q("pk-alert-text"), retry: q("pk-retry"),
     stage: q("pk-stage"), cv: q("pk-canvas"),
-    ledger: q("pk-ledger"), ledgerList: q("pk-ledger-list"),
+    ledger: q("pk-ledger"), jevStats: q("pk-jev-stats"), ledgerList: q("pk-ledger-list"),
     lobby: q("pk-lobby"), setupPanel: q("pk-lobby-setup"), waitPanel: q("pk-lobby-wait"),
     modeCpu: q("pk-mode-cpu"), modeOnline: q("pk-mode-online"),
     name: q("pk-name"), cpus: q("pk-cpus"), cpuWrap: q("pk-cpu-wrap"),
@@ -198,7 +201,7 @@ function buildDom(mount) {
   el.leaveWaitBtn.addEventListener("click", leaveTable);
   el.newTable.addEventListener("click", leaveTable);
   el.copyLink.addEventListener("click", copyInvite);
-  el.retry.addEventListener("click", () => { hideAlert(); stepJevNow(); });
+  el.retry.addEventListener("click", () => { hideAlert(); stepJevNow(true); });
   el.fold.addEventListener("click", () => sendAction("fold", 0));
   el.call.addEventListener("click", () => {
     if (!state || !state.legal) return;
@@ -232,7 +235,8 @@ function setLobbyMode(mode) {
   el.createBtn.textContent = mode === "cpu" ? "Deal Blood" : "Open Blood Room";
 }
 
-function showAlert(msg) {
+function showAlert(msg, canRetry = false) {
+  el.retry.hidden = !canRetry;
   el.alertText.textContent = msg;
   el.alert.hidden = false;
 }
@@ -253,90 +257,140 @@ function parseBlinds() {
   return { smallBlind: sb || 10, bigBlind: bb || 20 };
 }
 
-async function apiPost(path, payload) {
+function readSeat() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(SEAT_KEY));
+    if (v && typeof v.roomCode === "string" && v.roomCode && typeof v.seatToken === "string" && v.seatToken)
+      return { roomCode: v.roomCode, seatToken: v.seatToken };
+  } catch (e) {}
+  return null;
+}
+
+function saveSeat() {
+  try {
+    sessionStorage.setItem(SEAT_KEY, JSON.stringify({ roomCode, seatToken }));
+  } catch (e) {}
+}
+
+function forgetSeat() {
+  try { sessionStorage.removeItem(SEAT_KEY); } catch (e) {}
+}
+
+function resetForNewTable() {
+  epoch++;
+  stopTimers();
+  stepping = false; busyAction = false; lobbyBusy = false; restoring = false;
+}
+
+function isExpired(r) {
+  return !!r && (r.status === 401 || r.status === 404);
+}
+
+function expireTable() {
+  const hadSeat = !!(roomCode || seatToken);
+  resetForNewTable();
+  roomCode = ""; seatToken = ""; state = null;
+  if (hadSeat) forgetSeat();
+  pushStateToWasm(null);
+  renderUi();
+  if (hadSeat) showAlert("This table session expired. Create or join a room to play again.");
+}
+
+function adoptTable(code, token, nextState) {
+  resetForNewTable();
+  roomCode = code;
+  seatToken = token;
+  state = null;
+  saveSeat();
+  applyState(nextState);
+}
+
+async function apiPost(path, payload, token = seatToken) {
   const headers = { "Content-Type": "application/json" };
-  if (seatToken) headers["X-Seat-Token"] = seatToken;
+  if (token) headers["X-Seat-Token"] = token;
   const res = await fetch(path, {
     method: "POST",
     headers,
-    body: JSON.stringify(payload || {}),
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout?.(path.endsWith("/step") ? 35000 : 10000),
   });
-  let data = null;
-  try { data = await res.json(); } catch (e) { data = { error: "Unexpected server response" }; }
+  const data = await res.json().catch(() => ({ error: "Unexpected server response" }));
   return { ok: res.ok, status: res.status, data };
 }
 
-async function createRoom() {
+async function enterRoom(path, payload) {
+  if (!active || roomCode || lobbyBusy) return;
+  const e = epoch;
+  lobbyBusy = true;
   hideAlert();
-  const { smallBlind, bigBlind } = parseBlinds();
-  const payload = {
+  try {
+    const { ok, data } = await apiPost("/api/poker/rooms" + path, payload, "");
+    if (e !== epoch || !active) {
+      // The player exited while the server was assigning a seat.
+      if (ok && data?.seatToken) releaseSeat(data.roomCode, data.seatToken);
+      return;
+    }
+    if (!ok || !data?.state || !data.roomCode || !data.seatToken)
+      return showAlert(data?.error || "Could not open the room.");
+    adoptTable(data.roomCode, data.seatToken, data.state);
+  } catch {
+    if (e === epoch && active) showAlert("Could not reach the poker server.");
+  } finally {
+    if (e === epoch) lobbyBusy = false;
+  }
+}
+
+function createRoom() {
+  const online = lobbyMode === "online";
+  return enterRoom("", {
     mode: lobbyMode,
     name: el.name.value.trim() || "Player",
     startingStack: Number(el.stack.value) || 1000,
-    smallBlind,
-    bigBlind,
-  };
-  if (lobbyMode === "cpu") {
-    payload.cpuCount = Number(el.cpus.value) || 3;
-  } else {
-    payload.maxSeats = Number(el.maxSeats.value) || 6;
-    payload.cpuCount = Number(el.onlineCpus.value) || 0;
-  }
-  const r = await apiPost("/api/poker/rooms", payload);
-  if (!r.ok) return showAlert(r.data.error || "Failed to create room");
-  roomCode = r.data.roomCode;
-  seatToken = r.data.seatToken;
-  applyState(r.data.state);
+    ...parseBlinds(),
+    cpuCount: online ? Number(el.onlineCpus.value) : Number(el.cpus.value),
+    maxSeats: Number(el.maxSeats.value),
+  });
 }
 
-async function joinRoom() {
-  hideAlert();
+function joinRoom() {
   const code = el.joinCode.value.trim().toUpperCase();
   if (!code) return showAlert("Enter a room code first.");
-  const r = await apiPost("/api/poker/rooms/join", {
-    roomCode: code,
-    name: el.name.value.trim() || "Challenger",
-  });
-  if (!r.ok) return showAlert(r.data.error || "Failed to join room");
-  roomCode = r.data.roomCode;
-  seatToken = r.data.seatToken;
-  applyState(r.data.state);
+  return enterRoom("/join", { roomCode: code, name: el.name.value.trim() || "Challenger" });
 }
 
-async function startRoom(fillCpus) {
-  hideAlert();
-  const r = await apiPost("/api/poker/rooms/start", { roomCode, fillCpus });
-  if (!r.ok) return showAlert(r.data.error || "Failed to start room");
-  applyState(r.data.state);
-}
-
-async function sendAction(action, amount) {
-  if (!state || busyAction) return;
+async function tableCommand(path, payload) {
+  if (!active || !state || busyAction) return;
+  const e = epoch;
   busyAction = true;
   hideAlert();
   try {
-    const r = await apiPost("/api/poker/rooms/action", { roomCode, action, amount });
-    if (!r.ok) return showAlert(r.data.error || "Action refused");
+    const r = await apiPost("/api/poker/rooms/" + path, { roomCode, ...payload });
+    if (e !== epoch || !active) return;
+    if (isExpired(r)) return expireTable();
+    if (!r.ok || !r.data?.state) return showAlert(r.data?.error || "The table did not accept that move.");
     applyState(r.data.state);
+  } catch {
+    // The server may have applied the action before the connection dropped.
+    if (active && e === epoch) {
+      showAlert("Checking the table after a connection error.");
+      pollState();
+    }
   } finally {
-    busyAction = false;
+    if (e === epoch) busyAction = false;
   }
 }
 
-async function nextHand(rebuy) {
-  if (!state || busyAction) return;
-  busyAction = true;
-  hideAlert();
-  try {
-    const r = await apiPost("/api/poker/rooms/next", { roomCode, rebuy });
-    if (!r.ok) return showAlert(r.data.error || "Could not deal next hand");
-    applyState(r.data.state);
-  } finally {
-    busyAction = false;
-  }
+function startRoom(fillCpus) { return tableCommand("start", { fillCpus }); }
+function sendAction(action, amount) { return tableCommand("action", { action, amount }); }
+function nextHand(rebuy) { return tableCommand("next", { rebuy }); }
+
+function releaseSeat(code, token) {
+  return apiPost("/api/poker/rooms/leave", { roomCode: code }, token).catch(() => {});
 }
+
 
 async function copyInvite() {
+  if (!roomCode) return;
   const url = `${window.location.origin}/?poker=${encodeURIComponent(roomCode)}`;
   try {
     await navigator.clipboard.writeText(url);
@@ -348,26 +402,28 @@ async function copyInvite() {
 }
 
 async function leaveTable() {
-  stopTimers();
+  const code = roomCode, token = seatToken;
+  resetForNewTable();
   hideAlert();
-  if (roomCode && seatToken) {
-    try { await apiPost("/api/poker/rooms/leave", { roomCode }); } catch (e) {}
-  }
   roomCode = ""; seatToken = ""; state = null;
+  forgetSeat();
   pushStateToWasm(null);
   renderUi();
+  if (code && token) await releaseSeat(code, token);
 }
 
 async function leaveAndExit() {
-  await leaveTable();
+  if (!active) return;
   active = false;
   cancelAnimationFrame(raf); raf = 0;
+  await leaveTable();
   host.onExit();
 }
 
 function stopTimers() {
   clearTimeout(pollTimer); pollTimer = 0;
   clearTimeout(stepTimer); stepTimer = 0;
+  clearTimeout(recoverTimer); recoverTimer = 0;
 }
 
 function shouldDriveJev() {
@@ -382,58 +438,72 @@ function scheduleLoops() {
   clearTimeout(stepTimer); stepTimer = 0;
   clearTimeout(pollTimer); pollTimer = 0;
   if (!active || !roomCode || !state) return;
-  if (shouldDriveJev() && !stepping && el.alert.hidden) {
+  if (shouldDriveJev() && !stepping && (el.alert.hidden || el.retry.hidden) && !state.jevStats?.inFlight && !state.jevStats?.retryRequired) {
     stepTimer = setTimeout(stepJevNow, 380);
   }
-  if (state.mode === "online") {
+  if (state.mode === "online" || state.jevStats?.inFlight) {
     pollTimer = setTimeout(pollState, 850);
   }
 }
 
-async function stepJevNow() {
-  if (!active || !roomCode || !state || state.awaitingJev === "none" || stepping) return;
+async function stepJevNow(retry = false) {
+  if (!active || !roomCode || !seatToken || !state || state.awaitingJev === "none" || stepping) return;
+  const e = epoch, code = roomCode, token = seatToken;
   stepping = true;
   const expectedRev = state.rev;
   try {
-    const r = await apiPost("/api/poker/rooms/step", { roomCode, expectedRev });
-    if (!r.ok) {
-      if (r.data && r.data.state) applyState(r.data.state, true);
-      showAlert(r.data.error || "Jev (/v1/systemone) is unavailable.");
+    const r = await apiPost("/api/poker/rooms/step", { roomCode: code, expectedRev, retry }, token);
+    if (e !== epoch || !active || state.rev !== expectedRev) return;
+    if (!r.ok || !r.data?.state) {
+      if (isExpired(r)) return expireTable();
+      if (r.data?.state) applyState(r.data.state, true, e);
+      showAlert("Jev could not finish this decision.", true);
       return;
     }
     hideAlert();
     applyState(r.data.state);
-  } catch (e) {
-    showAlert("Network error while contacting Jev (/v1/systemone).");
+  } catch (err) {
+    if (e === epoch && active && state.rev === expectedRev) showAlert("Could not reach Jev.", true);
   } finally {
-    stepping = false;
-    scheduleLoops();
+    if (e === epoch) {
+      stepping = false;
+      scheduleLoops();
+    }
   }
 }
 
 async function pollState() {
   if (!active || !roomCode || !seatToken) return;
+  const e = epoch, code = roomCode, token = seatToken;
   try {
-    const rev = state ? state.rev : 0;
-    const res = await fetch(`/api/poker/rooms/state?code=${encodeURIComponent(roomCode)}&rev=${rev}`, {
-      headers: { "X-Seat-Token": seatToken },
+    const rev = state && !state.jevStats?.inFlight ? state.rev : 0;
+    const res = await fetch(`/api/poker/rooms/state?code=${encodeURIComponent(code)}&rev=${rev}`, {
+      signal: AbortSignal.timeout?.(10000), headers: { "X-Seat-Token": token },
     });
+    if (e !== epoch || !active || roomCode !== code) return;
+    if (isExpired(res)) return expireTable();
     if (res.ok) {
       const data = await res.json();
-      if (!data.unchanged && data.state) {
-        applyState(data.state);
-        return;
-      }
+      if (e !== epoch || !active || roomCode !== code) return;
+      if (!data.unchanged && data.state && applyState(data.state, false, e)) return;
     }
-  } catch (e) {}
-  scheduleLoops();
+  } catch (err) {}
+  if (e === epoch && active) scheduleLoops();
 }
 
-function applyState(nextState, suppressLoops) {
+function applyState(nextState, suppressLoops, expectEpoch) {
+  if (!nextState || !active) return false;
+  if (expectEpoch !== undefined && expectEpoch !== epoch) return false;
+  if (roomCode && nextState.code && nextState.code !== roomCode) return false;
+  if (state && nextState.rev < state.rev) return false;
+  restoring = false;
+  if (state && nextState.rev > state.rev) hideAlert();
   state = nextState;
+  if (state.jevStats?.retryRequired && shouldDriveJev()) showAlert("Jev could not finish this decision.", true);
   pushStateToWasm(state);
   renderUi();
   if (!suppressLoops) scheduleLoops();
+  return true;
 }
 
 function pushStateToWasm(st) {
@@ -467,7 +537,11 @@ function updateRaiseButton() {
 
 function renderUi() {
   if (!state) {
-    el.lobby.hidden = false;
+    el.lobby.hidden = restoring;
+    ledgerOpen = false;
+    el.ledger.hidden = true;
+    el.ledgerList.replaceChildren();
+    el.jevStats.hidden = true;
     el.setupPanel.hidden = false;
     el.waitPanel.hidden = true;
     el.roomPill.hidden = true;
@@ -475,7 +549,7 @@ function renderUi() {
     el.raiseBar.hidden = true;
     el.nextBar.hidden = true;
     el.status.classList.remove("hot");
-    el.status.textContent = "Choose Vs Jev CPUs or an Online Room.";
+    el.status.textContent = restoring ? "Reconnecting to your table..." : "Choose Vs Jev CPUs or an Online Room.";
     el.handInfo.textContent = "";
     return;
   }
@@ -486,10 +560,13 @@ function renderUi() {
   if (state.lastJev && state.lastJev.model) {
     el.jevPill.textContent = `${state.lastJev.model} · ${state.lastJev.confidence}%`;
   } else {
-    el.jevPill.textContent = "JEV /v1/systemone";
+    el.jevPill.textContent = "Jev · Bandar";
   }
 
-  // Ledger log.
+  const stats = state.jevStats;
+  el.jevStats.hidden = !stats || !stats.requests;
+  el.jevStats.textContent = el.jevStats.hidden ? "" :
+    `Jev: ${stats.requests} ${stats.requests === 1 ? "request" : "requests"} · ${stats.totalMs} ms total · ${stats.lastMs} ms last${stats.failures ? ` · ${stats.failures} failed` : ""}`;
   el.ledgerList.innerHTML = "";
   for (const line of (state.log || []).slice().reverse()) {
     const li = document.createElement("li");
@@ -547,9 +624,9 @@ function renderUi() {
   const lg = state.legal || {};
   el.fold.disabled = !isMyTurn || !lg.canFold;
   el.call.disabled = !isMyTurn || (!lg.canCheck && lg.toCall <= 0);
-  el.call.textContent = lg.canCheck ? "Check (C)" : `Call ${lg.toCall || 0} mL (C)`;
+  el.call.textContent = !isMyTurn ? "Call (C)" : lg.canCheck ? "Check (C)" : `Call ${lg.toCall || 0} mL (C)`;
   el.raise.disabled = !isMyTurn || !lg.canRaise;
-  el.allin.disabled = !isMyTurn || (lg.maxBetTo || 0) <= 0;
+  el.allin.disabled = !isMyTurn || (!lg.canRaise && lg.toCall < state.seats[state.viewerSeat].stack);
   el.raiseBar.hidden = !isMyTurn || !lg.canRaise;
   if (isMyTurn && lg.canRaise) {
     el.slider.min = String(lg.minRaiseTo);
@@ -563,7 +640,9 @@ function renderUi() {
   }
 
   el.status.classList.toggle("hot", isMyTurn || state.awaitingJev !== "none");
-  if (state.awaitingJev === "bandar") {
+  if (state.jevStats?.retryRequired) {
+    el.status.textContent = "Waiting for a retry.";
+  } else if (state.awaitingJev === "bandar") {
     el.status.textContent = "Bandar (Jev) is drawing blindly...";
   } else if (state.awaitingJev === "cpu") {
     el.status.textContent = `${state.awaitingActor} (Jev) is deciding...`;
@@ -663,15 +742,58 @@ async function init(cfg) {
   updateMuteLabel();
 }
 
+async function recoverSeat(e) {
+  const code = roomCode, token = seatToken;
+  if (!code || !token) return;
+  try {
+    const res = await fetch(`/api/poker/rooms/state?code=${encodeURIComponent(code)}`, {
+      signal: AbortSignal.timeout?.(10000), headers: { "X-Seat-Token": token },
+    });
+    if (e !== epoch || !active || roomCode !== code) return;
+    let data = null;
+    try { data = await res.json(); } catch (err) { data = null; }
+    if (e !== epoch || !active || roomCode !== code) return;
+    if (isExpired(res)) return expireTable();
+    if (!res.ok || !data || !data.state) throw new Error("recovery failed");
+    applyState(data.state, false, e);
+  } catch (err) {
+    if (e !== epoch || !active || roomCode !== code) return;
+    clearTimeout(recoverTimer);
+    recoverTimer = setTimeout(() => {
+      if (e === epoch && active && roomCode === code) recoverSeat(e);
+    }, 1500);
+  }
+}
+
 function open(joinCode) {
+  if (active) return;
   active = true;
+  resetForNewTable();
   cvSize = "";
   updateMuteLabel();
-  if (joinCode) {
-    setLobbyMode("online");
-    el.joinCode.value = joinCode;
+  const saved = readSeat();
+  const wanted = joinCode ? String(joinCode).trim().toUpperCase() : "";
+  if (wanted) {
+    const url = new URL(location.href);
+    url.searchParams.delete("poker");
+    history.replaceState(history.state, "", url);
   }
-  renderUi();
+  if (saved) {
+    roomCode = saved.roomCode;
+    seatToken = saved.seatToken;
+    state = null;
+    restoring = true;
+    renderUi();
+    recoverSeat(epoch);
+    if (wanted && wanted !== roomCode) showAlert("Finish or leave your current table before joining another room.");
+  } else {
+    roomCode = ""; seatToken = ""; state = null;
+    if (joinCode) {
+      setLobbyMode("online");
+      el.joinCode.value = joinCode;
+    }
+    renderUi();
+  }
   resizeCanvas();
   lastTs = 0;
   if (!raf) raf = requestAnimationFrame(loop);
