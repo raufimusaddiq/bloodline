@@ -306,7 +306,7 @@ small one.
 UTF-8 text into `out` (512 bytes) and returns its length. These texts are shown to the player, so
 write them plainly. A Wasm trap ends the session with a crash message.
 
-## Board games: Bloody Poker (`poker.wasm`, cold download)
+## Board games: Bloody Poker (`poker.wasm`, on demand)
 
 `poker.wasm`, `poker.js`, and `poker.css` are **not** referenced by `index.html`. They are fetched
 lazily from `/v/<version>/` only when the user opens **Board games → Bloody Poker** (or visits
@@ -335,7 +335,33 @@ CSP headers and `Cache-Control: no-store`):
 - `POST /api/poker/rooms/join` — join Online room by `roomCode`
 - `POST /api/poker/rooms/start` — host starts hand (optional `fillCpus`)
 - `POST /api/poker/rooms/action` — submit human action (`fold`/`check`/`call`/`bet`/`raise`/`allin`)
-- `POST /api/poker/rooms/step` — advance one isolated `/v1/systemone` Jev CPU decision or blind Bandar draw (returns `503` without mutating state if Jev is unreachable)
+- `POST /api/poker/rooms/step` — request one CPU decision or one Bandar draw
 - `POST /api/poker/rooms/next` — deal next hand (optional `rebuy`)
 - `GET /api/poker/rooms/state?code=<code>&rev=<rev>` — seat-scoped table view (`hole: null` for every other seat until showdown; folded seats stay hidden)
-- `POST /api/poker/rooms/leave` — leave lobby or fold out of active hand
+- `POST /api/poker/rooms/leave` — release a seat and transfer host duties if necessary. Leaving folds a live hand; an all-in hand remains eligible until settlement.
+
+### Jev and room state
+
+Use `X-Seat-Token` from the create/join response for a seat’s private view. The invite contains
+only the room code. A player can return to a live room in the same browser tab. The server is
+authoritative for every move and settlement. A bet or raise amount is the total wager for that
+street. An uncalled excess goes back to its owner and does not count as a win.
+
+Each `POST /api/poker/rooms/step` carries `{roomCode, expectedRev}`. The browser normally steps
+from the solo player or online host. The server reserves one decision per table revision and
+calls LiteRouter outside the table lock. A stale request returns the current view. A second request
+while the same decision is in progress returns `202` with the current view. A result for an old
+hand or revision cannot change play. On a failed decision, `503 jev_unavailable` includes the
+unchanged hand; a manual retry sends `retry: true` with that revision. A retry uses the same
+candidate cards. The server never substitutes an automatic bet or deal.
+
+`state.jevStats` records `requests`, `failures`, `lastMs`, `totalMs`, `inFlight` and `retryRequired`.
+A request counts when the decision starts, including a retry. Only the hand’s timing and request
+metadata change on a failed call. These counters reset at the next deal.
+
+The server sends a System One `choice` question with either the `action` or `deal` key. It
+accepts only a key in the supplied criteria. The dealer sees the candidate card identities, board,
+pot, seat positions, wagers, stacks and the current hand’s public action history. No private human
+cards, human display names or seat tokens are sent to Jev. In an `action` question, only the acting CPU’s
+own private cards are included. Because Jev decides which board to show, this is an AI-directed
+variant even with zero CPU players.

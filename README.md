@@ -13,33 +13,40 @@
 
 ---
 
-Bloodline is split into two sections: **Emulators** (loaded at once; your ROM files never leave your device) and **Board games** (**cold download** — `poker.css`, `poker.js`, and `poker.wasm` are fetched only when you enter Bloody Poker).
+Choose **Emulators** to open a local game, or **Board games** to play Bloody Poker.
+The browser downloads the poker table, controls and Wasm module when you open poker.
 
-## <img src=".github/pad.svg" alt="" height="16"> Board games: Bloody Poker
+## <img src=".github/pad.svg" alt="" height="16"> Bloody Poker
 
-No-Limit Texas Hold'em in Bloodline's gothic crimson theme, playable **Vs Jev CPUs** or in **Online rooms** (create/join by room code or `?poker=CODE` invite link, with optional Jev CPU fill).
+Play against Jev or open an online room for two to six players. Share the room code or the
+`?poker=CODE` invite link. Wagers use fictional blood reserves measured in mL.
 
-- **Server-authoritative Blood engine** (`server/`): handles deck shuffles (`std.sys.Random`), side pots, split pots, heads-up/multi-way blinds, and exact 7-card hand evaluation.
-- **TypeSafe System One (`/v1/systemone` Jev)** drives every CPU decision **and** the blind **Bandar (dealer)** card draws (Flop, Turn, and River).
-- **Strict hidden-card isolation:**
-  - Every CPU Jev request contains **only its own 2 hole cards** plus public board/pot/stack state.
-  - Every Bandar Jev request contains **zero hole cards** (only public board/pot/street tension and blind unseen candidate slices from the CSPRNG-shuffled deck).
-  - Clients receive `"hole": null` for all other seats until showdown (folded seats remain hidden).
-  - If `/v1/systemone` is unavailable, the server returns HTTP `503` without mutating the hand and the UI shows an alert with **Retry Jev**.
+This is an **AI-directed variant of No-Limit Texas Hold’em**. The Blood server shuffles one
+52-card deck, deals two private cards per player, validates bets, scores hands and splits pots.
+Jev makes two kinds of decisions:
 
-Configure via environment variables (optional defaults shown from `compose.yml`):
+- **CPU player:** choose a legal move using that bot’s two cards, its playing style and the public table.
+- **Bandar (dealer):** choose one of six three-card flops, then one of eight candidates for each of
+  the turn and river. Bandar sees the candidates and public betting history. It never receives hole
+  cards. The server returns unselected cards to the deck and shuffles before drawing again.
 
-```sh
-SYSTEMONE_URL=http://literouter:20128/v1/systemone
-SYSTEMONE_API_KEY=...
-SYSTEMONE_MODEL=jev-latest
-```
+The board depends on Jev’s choices, even at an all-human table. Players can see one another’s names
+in the room. The server uses seat identifiers for humans in Jev requests. LiteRouter can forward
+these requests to TypeSafe, including the acting bot’s cards in each CPU request.
 
----
+**Hosting:** keep the LiteRouter key on the server. The default Docker target is
+`http://literouter:20128/v1/systemone` on the shared private network. Set `SYSTEMONE_API_KEY`
+using the host’s secret store, with access limited to `typesafe/jev-latest`. The default
+`SYSTEMONE_MODEL` is `jev-latest`. Keep secrets out of the checkout, web assets and invite links.
 
-Lay your own game file on the altar and play. **It never leaves your device:** the server only sends
-the page, and your phone or computer does all the work. No games and no console makers' BIOS files
-are included or linked.
+If Jev is unavailable the hand waits. Choose **Retry Jev** to retry the same decision.
+The log shows request counts and latency for the hand. Reloading the same tab can restore your seat
+while the room is still in memory. Leaving explicitly releases it. Rooms do not survive a server restart.
+
+## <img src=".github/pad.svg" alt="" height="16"> Emulators
+
+Your game files and saves stay on your device. The browser runs the emulator locally.
+No game files or console makers’ BIOS files are included.
 
 - **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
 - **Two can play.** A second controller is player 2 on PSX, NES and SNES.
@@ -85,11 +92,11 @@ An `.m3u` is picked together with the discs it lists. A game on several discs st
 | [`nes/`](nes) | The NES: 6502 processor, 2C02 PPU, 2A03 APU, and common mappers (0, 1, 2, 3, 4, 7, 9, 10, 11, 66, 71) |
 | [`snes/`](snes) | The SNES: 65C816 processor, S-PPU1/2 (Modes 0–7), SPC700 with IPL boot ROM, S-DSP, DMA/HDMA |
 | [`gbc/`](gbc) | The Game Boy Color: Sharp SM83 processor, DMG/CGB scanline PPU (double-speed, HDMA, dual VRAM), 4-channel stereo APU, ROM/MBC1/MBC2/MBC3+RTC/MBC5 |
-| [`poker/`](poker) | Bloody Poker canvas renderer, procedural gothic cards, blood-drip showdown FX, and 48 kHz SFX (cold-downloaded `poker.wasm`, 0 imports) |
+| [`poker/`](poker) | Bloody Poker canvas renderer, procedural gothic cards, blood-drip showdown FX, and 48 kHz SFX (loaded `poker.wasm`, 0 imports) |
 | [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
 | [`menu/`](menu) | Draws the two sections (Emulators & Board games), altars, signs, blood and share pictures |
 | [`server/`](server) | The web server, authoritative Bloody Poker room engine, and `/v1/systemone` Jev client |
-| [`web/`](web) | The thin skin of HTML, CSS and JavaScript (`poker.js`/`poker.css` are cold-downloaded only on demand). [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
+| [`web/`](web) | The thin skin of HTML, CSS and JavaScript (`poker.js`/`poker.css` load on demand). [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
 
 The emulators, Bloody Poker renderer, unpacker and menu are built to WebAssembly. The server is a native program.
 
