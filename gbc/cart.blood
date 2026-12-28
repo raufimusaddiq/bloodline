@@ -52,7 +52,9 @@ pub struct Cart {
     pub lat_h: u8
     pub lat_dl: u8
     pub lat_dh: u8
+    // Wall-clock seconds matching the current RTC; advanced by emulated seconds too.
     pub rtc_last_ts: u64
+    pub wall_cycles: u32 = 0
     pub rtc_cycles: u32
 
     // Save metadata
@@ -157,11 +159,11 @@ pub fn cart_update_offsets(mut c: Cart) {
 pub fn cart_reset_regs(mut c: Cart) {
     c.rom_bank = 1
     c.ram_bank = 0
-    c.ram_en = false
+    // ROM+RAM (08/09) has no mapper enable register; RAM is always mapped.
+    c.ram_en = c.mapper == MAP_ROM && c.ram.len() > 0
     c.mbc1_mode = false
     c.rtc_sel = 0
     c.rtc_latch_prev = 0
-    c.rtc_cycles = 0
     cart_update_offsets(mut c)
 }
 
@@ -200,20 +202,19 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
     }
 
     let ram_code = data[0x0149]
-    let ram_size: u64 = if mapper == MAP_MBC2 {
+    let ram_size: u64 = if !has_ram {
+        0
+    } else if mapper == MAP_MBC2 {
         512
     } else {
         match ram_code {
-            0x00 => if has_ram { 8192 } else { 0 }
             0x01 => 2048
-            0x02 => 8192
             0x03 => 32768
             0x04 => 131072
             0x05 => 65536
-            _ => if has_ram { 8192 } else { 0 }
+            _ => 8192 // 0x02, or the default for a RAM board without a size
         }
     }
-    if !has_ram && mapper != MAP_MBC2 && ram_code == 0 { ram_size = 0 }
 
     // Pad ROM to a multiple of 16 KiB (minimum 32 KiB) so bank offsets never out-of-bounds.
     let banks_u64 = (n + 16383) / 16384
@@ -236,6 +237,7 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
     c.rtc_s = 0; c.rtc_m = 0; c.rtc_h = 0; c.rtc_dl = 0; c.rtc_dh = 0
     c.lat_s = 0; c.lat_m = 0; c.lat_h = 0; c.lat_dl = 0; c.lat_dh = 0
     c.rtc_last_ts = 0
+    c.wall_cycles = 0
     c.rtc_cycles = 0
     c.changed = 0
     c.save_len = if !has_battery {
@@ -251,6 +253,7 @@ pub fn cart_load(mut c: Cart, data: [u8]) -> Result<(), str> {
 
 priv fn rtc_add_seconds(mut c: Cart, secs: u64) {
     if secs == 0 || (c.rtc_dh & 0x40) != 0 { return }
+    if c.has_battery { c.changed += 1 }
     let s = c.rtc_s.to_u64() + secs
     let m_carry = if s >= 60 { s / 60 } else { 0 }
     c.rtc_s = (s % 60).to_u8()
@@ -274,26 +277,36 @@ priv fn rtc_add_seconds(mut c: Cart, secs: u64) {
     c.rtc_dh = dh
 }
 
+/// The host supplies UTC at boot and on resume. Advance only for time
+/// the emulated clock hasn't already accounted for.
 pub fn cart_clock(mut c: Cart, secs: u64) {
     if !c.has_rtc || secs == 0 { return }
-    if c.rtc_last_ts > 0 && secs > c.rtc_last_ts {
+    // Do not rewind the timestamp when the host clock rounds down.
+    if secs < c.rtc_last_ts && c.rtc_last_ts - secs <= 1 { return }
+    if c.rtc_last_ts != 0 && secs > c.rtc_last_ts {
         let delta = secs - c.rtc_last_ts
-        // Guard against wildly corrupt clocks (> 10 years).
+        // Ignore implausible gaps in imported timestamps.
         if delta < 315_360_000 { rtc_add_seconds(mut c, delta) }
     }
     c.rtc_last_ts = secs
 }
 
 pub fn cart_tick_rtc(mut c: Cart, base_cycles: u32) {
-    if !c.has_rtc || (c.rtc_dh & 0x40) != 0 { return }
-    let acc = c.rtc_cycles + base_cycles
-    if acc >= 4_194_304 {
-        let secs = acc / 4_194_304
-        c.rtc_cycles = acc - secs * 4_194_304
-        rtc_add_seconds(mut c, secs.to_u64())
-    } else {
-        c.rtc_cycles = acc
+    if !c.has_rtc { return }
+    let cycles = base_cycles.to_u64()
+    // The timestamp keeps moving while the guest clock is halted or set.
+    if c.rtc_last_ts != 0 {
+        let elapsed = c.wall_cycles.to_u64() + cycles
+        let secs = elapsed / GBC_CLOCK_HZ
+        c.wall_cycles = (elapsed % GBC_CLOCK_HZ).to_u32()
+        if secs > 0 {
+            c.rtc_last_ts = if c.rtc_last_ts > std.u64.MAX - secs { 0 } else { c.rtc_last_ts + secs }
+        }
     }
+    if (c.rtc_dh & 0x40) != 0 { return }
+    let acc = c.rtc_cycles.to_u64() + cycles
+    c.rtc_cycles = (acc % GBC_CLOCK_HZ).to_u32()
+    if acc >= GBC_CLOCK_HZ { rtc_add_seconds(mut c, acc / GBC_CLOCK_HZ) }
 }
 
 priv fn rtc_latch(mut c: Cart) {
@@ -484,6 +497,7 @@ pub fn cart_load_save(mut c: Cart, data: [u8]) -> bool {
         let ts_lo = get_u32_le(data, rlen + 40).to_u64()
         let ts_hi = if dlen == rlen + RTC_TRAILER_48 { get_u32_le(data, rlen + 44).to_u64() } else { 0u64 }
         c.rtc_last_ts = ts_lo | (ts_hi << 32)
+        c.wall_cycles = 0
         c.rtc_cycles = 0
     }
     true

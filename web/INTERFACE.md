@@ -82,6 +82,7 @@ core_debug_cpu(handle: u64, mut out: [u8]) -> u32
    - GBA: `core_load(1, rom)`, the whole file, at most 32 MB.
    - NES: `core_load(1, rom)`, the whole `.nes` file (iNES 1.0 or NES 2.0), at most 16 MB.
    - SNES: `core_load(1, rom)`, the whole `.sfc`/`.smc`/`.swc`/`.fig` file, at most 16 MB plus optional 512-byte copier header.
+   - GBC: `core_load(1, rom)`, the whole `.gb` or `.gbc` file, 32 KiB to 8 MiB.
    - PSX program: `core_load(2, exe)`, the whole file.
    - PSX with a cue: `core_disc_file(i, size)` for each `FILE` line of the cue, in cue order from 0,
      then `core_load(4, cue_text)`.
@@ -89,14 +90,15 @@ core_debug_cpu(handle: u64, mut out: [u8]) -> u32
      `min(size, 65536)` bytes. The core decides the sector size (2352 or 2048).
    - PSX with a `.sbi` (LibCrypt data): `core_load(8, sbi)` after the disc. GetlocP then reports the
      last unlisted sector while the head is on a listed one.
-4. Saves, if the browser has them: `core_load(5, card1)`, `core_load(6, card2)`. GBA, NES and SNES have only 5.
-5. GBA: `core_clock(secs)`, the visitor's local time in seconds since 1970, for cartridges with a clock.
-   The host calls it again whenever the game resumes.
+4. Saves, if the browser has them: `core_load(5, card1)`, `core_load(6, card2)`. GBA, NES, SNES and GBC have only 5.
+5. GBA and GBC clocks: `core_clock(secs)` at boot and when play resumes. GBA takes local time
+   in seconds since 1970. GBC takes UTC epoch seconds and catches up only time its RTC hasn't
+   already counted during play.
 6. Frames.
 
 A game that is refused ends the session. A refused BIOS, `.sbi` or save is only reported.
 
-`core_load` kinds: 1 cartridge ROM (GBA, NES, SNES), 2 PSX EXE, 3 PSX BIOS, 4 cue text, 5 save or memory card 1,
+`core_load` kinds: 1 cartridge ROM (GBA, NES, SNES, GBC), 2 PSX EXE, 3 PSX BIOS, 4 cue text, 5 save or memory card 1,
 6 memory card 2, 7 disc head, 8 `.sbi`. The core copies what it keeps; the buffer is freed after the call.
 
 Kinds 5 and 6 can also arrive later (the user imports a save). The host then calls `core_reset`.
@@ -105,6 +107,9 @@ the file as given even if the save type is not detected yet. The NES and SNES co
 against the loaded cartridge's persistent memory size. NES 2.0 saves contain only nonvolatile PRG RAM.
 For mixed RAM, the core also accepts the earlier combined dump and keeps only the persistent prefix.
 The worker reports the accepted save size so the page stores that same prefix on manual import.
+A GBC save holds the cartridge's battery-backed RAM. An MBC3 timer adds a 48-byte trailer:
+five live and five latched registers (32-bit little-endian), then a 64-bit UTC timestamp.
+The loader also accepts RAM alone or a 44-byte trailer with a 32-bit timestamp.
 
 ## Frames
 
@@ -142,7 +147,7 @@ closes two seconds later on the new disc. A refused disc leaves the old one in.
 
 `core_picture` writes `width * height` pixels, row by row, as `0xAABBGGRR` (bytes R, G, B, A, alpha
 255) and returns the count, or 0 if `out` is too small. The host's buffer holds 1024 x 576 pixels.
-The size may change between frames. The page shows PSX, NES and SNES at 4:3 and GBA at 3:2.
+The size may change between frames. The page shows PSX, NES and SNES at 4:3, GBA at 3:2 and GBC at 10:9 (160 × 144).
 NES outputs 256 x 240. SNES outputs 256 x 224 (or 256 x 239 in overscan and 512 x 224 / 512 x 239 in hi-res).
 
 ## The hardware renderer (PSX)
@@ -235,7 +240,7 @@ Without nested workers, for a late cue in a solid archive, or when another forma
 access during opening, the emulator worker unpacks the files in full. Change disc also checks
 the replacement in full before it lets go of the old disc.
 
-The worker messages for opening and changing games, besides `boot` (the rest are at the end of `worker.js`): `{t:"probe", console, files}` answers `probed` (and, for GBA, the
+The worker messages for opening and changing games, besides `boot` (the rest are at the end of `worker.js`): `{t:"probe", console, files}` answers `probed` (and, for cartridges, the
 file from the archive) and `{t:"card", data}` answers `card`; either may answer `failed`. A running
 game sends `progress` while it unpacks. `{t:"swap"}`, with the same disc fields as `boot`, answers
 `swapped`. `{t:"analog"}` presses the pads' Analog button. The worker sends `pads` when the game switches
