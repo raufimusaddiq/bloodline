@@ -19,6 +19,8 @@ test "Timer counts falling edges, reloads TMA on overflow, and honors DIV reset 
     sys_step_timer(mut m, 16)
     assert m.tima == 0xFF
     sys_step_timer(mut m, 16)
+    assert m.tima == 0 && (m.if_reg & 4) == 0
+    sys_step_timer(mut m, 4)
     assert m.tima == 0x80 && (m.if_reg & 0x04) != 0
     // DIV reset falling-edge quirk: bit 3 is 1 at div_cnt = 8
     m.if_reg = 0
@@ -32,6 +34,11 @@ test "OAM DMA and CGB General-Purpose / HBlank HDMA transfer blocks and cancel c
     let m = cgb_machine()
     for i in 0u64..32 { m.wram[i] = (0xA0 + i).to_u8() }
     mem_write(mut m, 0xFF46, 0xC0) // OAM DMA from 0xC000
+    sys_advance(mut m, 8)
+    assert m.ppu.oam[0] == 0xA0 && m.ppu.oam[1] == 0
+    assert mem_read(m, 0xC000) == 0xFF
+    sys_advance(mut m, 159 * 4)
+    assert m.dma_left == 0
     assert m.ppu.oam[0] == 0xA0 && m.ppu.oam[31] == 0xBF
     // General-Purpose HDMA: 2 blocks (32 bytes) from 0xC000 to VRAM bank 1 0x8100
     mem_write(mut m, 0xFF4F, 1)
@@ -42,6 +49,7 @@ test "OAM DMA and CGB General-Purpose / HBlank HDMA transfer blocks and cancel c
     mem_write(mut m, 0xFF55, 0x01)
     assert !m.hdma_active
     assert m.ppu.vram[8192 + 0x100] == 0xA0 && m.ppu.vram[8192 + 0x11F] == 0xBF
+    sys_advance(mut m, 456 - m.ppu.dot)
     // HBlank HDMA: start 2 blocks, run 1, then cancel
     mem_write(mut m, 0xFF51, 0xC0)
     mem_write(mut m, 0xFF52, 0x00)
@@ -53,7 +61,7 @@ test "OAM DMA and CGB General-Purpose / HBlank HDMA transfer blocks and cancel c
     assert m.hdma_active && mem_read(m, 0xFF55) == 0
     assert m.ppu.vram[8192 + 0x200] == 0xA0
     mem_write(mut m, 0xFF55, 0x00) // cancel
-    assert !m.hdma_active && mem_read(m, 0xFF55) == 0xFF
+    assert !m.hdma_active && mem_read(m, 0xFF55) == 0x80
 }
 
 test "Joypad matrix is active-low and raises IRQ on press edge" {
@@ -87,4 +95,74 @@ test "HALT skip completes a full frame with VBlank wake and exact audio rate" {
     sys_run_frame(mut m)
     assert m.ppu.frame_done
     assert m.apu.out_len / 2 >= 803 && m.apu.out_len / 2 <= 805
+}
+
+test "TIMA overflow can be cancelled before reload; TMA wins on the reload cycle" {
+    let m = cgb_machine()
+    m.if_reg = 0
+    m.tac = 5
+    m.tima = 255
+    m.div_cnt = 0
+    sys_step_timer(mut m, 16)
+    mem_write(mut m, 0xFF05, 42)
+    sys_step_timer(mut m, 4)
+    assert m.tima == 42 && (m.if_reg & 4) == 0
+    m.tima = 255
+    m.tma = 11
+    sys_step_timer(mut m, 16)
+    assert (m.if_reg & 4) != 0 && m.tima == 11
+    mem_write(mut m, 0xFF05, 4)
+    assert m.tima == 11
+    mem_write(mut m, 0xFF06, 23)
+    assert m.tima == 23
+    sys_step_timer(mut m, 4)
+    mem_write(mut m, 0xFF05, 4)
+    assert m.tima == 4
+}
+
+test "VRAM DMA advances CPU clocks at the selected speed while the LCD clock is fixed" {
+    for fast in [false, true] {
+        let m = cgb_machine()
+        m.double_speed = fast
+        m.div_cnt = 0
+        m.serial_rem = 4096
+        m.tac = 4
+        mem_write(mut m, 0xFF40, 0)
+        mem_write(mut m, 0xFF55, 127)
+        assert m.frame_base == 4096
+        assert m.serial_rem == 0 && (m.if_reg & 8) != 0
+        assert m.tima == (if fast { 8u8 } else { 4u8 })
+        assert mem_read(m, 0xFF04) == (if fast { 32u8 } else { 16u8 })
+        assert mem_read(m, 0xFF55) == 0xFF
+    }
+}
+
+test "HBlank DMA waits for a running CPU and takes one block per visible line" {
+    let m = cgb_machine()
+    m.wram[0] = 0x11
+    m.wram[16] = 0x22
+    mem_write(mut m, 0xFF51, 0xC0)
+    mem_write(mut m, 0xFF55, 0x81)
+    m.cpu.halted = true
+    sys_cpu_time(mut m, 252)
+    assert m.ppu.vram[0] == 0 && mem_read(m, 0xFF55) == 1
+    m.cpu.halted = false
+    sys_cpu_time(mut m, 456)
+    assert m.ppu.vram[0] == 0x11 && m.ppu.vram[16] == 0
+    assert m.ppu.dot == 284 && mem_read(m, 0xFF55) == 0
+    sys_cpu_time(mut m, 456 - 32)
+    assert m.ppu.vram[16] == 0x22 && mem_read(m, 0xFF55) == 0xFF
+}
+
+test "resetting DIV clocks the APU only on a falling divider edge at either speed" {
+    for fast in [false, true] {
+        let m = cgb_machine()
+        m.double_speed = fast
+        m.div_cnt = if fast { 0x2000 } else { 0x1000 }
+        let step = m.apu.fs_step
+        mem_write(mut m, 0xFF04, 0)
+        assert m.apu.fs_step == step + 1
+        mem_write(mut m, 0xFF04, 0)
+        assert m.apu.fs_step == step + 1
+    }
 }

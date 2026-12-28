@@ -324,7 +324,7 @@ priv fn tick_envelopes(mut a: Apu) {
     }
 }
 
-priv fn tick_frame_seq(mut a: Apu) {
+pub fn tick_frame_seq(mut a: Apu) {
     let step = a.fs_step
     if (step & 1) == 0 { tick_lengths(mut a) }
     if step == 2 || step == 6 { tick_sweep(mut a) }
