@@ -133,3 +133,24 @@ test "PPU obj_gen and win_line wrap safely past 255" {
     assert p.win_line == 0
 }
 
+test "DMG background disable ignores BGP; window Y stays matched until VBlank" {
+    let p = Ppu.new()
+    ppu_reset(mut p, false)
+    ppu_write_bgp(mut p, 0x1B)
+    let _ = ppu_write_lcdc(mut p, 0x90)
+    let _ = ppu_step(mut p, 252)
+    assert p.fb[0] == dmg_shade(0)
+
+    let _ = ppu_write_lcdc(mut p, 0)
+    p.wx = 7
+    p.wy = 1
+    let _ = ppu_write_lcdc(mut p, 0xB1)
+    let _ = ppu_step(mut p, 456)
+    assert p.win_line == 0
+    p.wy = 90
+    let _ = ppu_step(mut p, 2 * 456)
+    assert p.win_line == 2
+    let _ = ppu_step(mut p, 151 * 456)
+    let _ = ppu_step(mut p, 3 * 456)
+    assert p.win_line == 0
+}

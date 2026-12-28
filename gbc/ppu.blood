@@ -46,6 +46,7 @@ pub struct Ppu {
     pub opri: u8
 
     pub cgb: bool
+    pub wy_match: bool = false
     pub win_line: u8
     pub dot: u32
     pub mode: u8
@@ -171,7 +172,7 @@ pub fn ppu_reset(mut p: Ppu, cgb: bool) {
     p.vram_bank = 0
     p.vram_off = 0
     p.lcdc = 0x91
-    p.stat = 0x81
+    p.stat = 0x86
     p.scy = 0
     p.scx = 0
     p.ly = 0
@@ -180,6 +181,7 @@ pub fn ppu_reset(mut p: Ppu, cgb: bool) {
     p.obp0 = 0xFF
     p.obp1 = 0xFF
     p.wy = 0
+    p.wy_match = true
     p.wx = 0
     p.bcps = 0
     p.ocps = 0
@@ -229,12 +231,14 @@ pub fn ppu_update_stat_irq(mut p: Ppu) -> u8 {
 
 pub fn ppu_write_lcdc(mut p: Ppu, val: u8) -> u8 {
     let was_on = (p.lcdc & 0x80) != 0
+    if p.cgb && (p.lcdc & 0x20) != 0 && (val & 0x20) == 0 { p.wy_match = false }
     p.lcdc = val
     let now_on = (val & 0x80) != 0
     if was_on && !now_on {
         p.ly = 0
         p.dot = 0
         p.mode = 0
+        p.wy_match = false
         p.win_line = 0
         p.hblank_hdma = false
         p.stat_irq_line = false
@@ -244,6 +248,7 @@ pub fn ppu_write_lcdc(mut p: Ppu, val: u8) -> u8 {
         p.ly = 0
         p.dot = 0
         p.mode = 2
+        p.wy_match = p.wy == 0
         p.win_line = 0
         return ppu_update_stat_irq(mut p)
     }
@@ -324,7 +329,7 @@ priv fn tile_data_addr(lcdc: u8, tile_id: u8, tile_y: u64) -> u64 {
 
 priv fn render_bg_row(mut p: Ppu, row_off: u64) {
     if !p.cgb && (p.lcdc & 0x01) == 0 {
-        let col0 = p.bg_rgba[0]
+        let col0 = dmg_shade(0)
         for x in 0u64..PPU_W {
             p.fb[row_off + x] = col0
             p.bg_info[x] = 0
@@ -383,7 +388,7 @@ priv fn render_bg_row(mut p: Ppu, row_off: u64) {
 priv fn render_window_row(mut p: Ppu, row_off: u64) {
     if (p.lcdc & 0x20) == 0 { return }
     if !p.cgb && (p.lcdc & 0x01) == 0 { return }
-    if p.ly < p.wy || p.wx > 166 { return }
+    if !p.wy_match || p.wx > 166 { return }
 
     let map_base: u64 = if (p.lcdc & 0x40) != 0 { 0x1C00 } else { 0x1800 }
     let wy = p.win_line.to_u64()
@@ -575,18 +580,17 @@ pub fn ppu_step(mut p: Ppu, cycles: u32) -> u8 {
             if p.ly == 144 {
                 p.mode = 1
                 p.win_line = 0
+                p.wy_match = false
                 p.frame_done = true
                 irq |= 1
                 irq |= ppu_update_stat_irq(mut p)
-            } else if p.ly >= 154 {
-                p.ly = 0
-                p.mode = 2
-                irq |= ppu_update_stat_irq(mut p)
-            } else if p.ly < 144 {
-                p.mode = 2
-                irq |= ppu_update_stat_irq(mut p)
             } else {
-                // Inside VBlank (lines 145..153): check LYC coincidence edge.
+                if p.ly >= 154 { p.ly = 0 }
+                if p.ly < 144 {
+                    p.mode = 2
+                    // WY is sampled at the start of the line, not during the pixel fetch.
+                    if p.ly == p.wy { p.wy_match = true }
+                }
                 irq |= ppu_update_stat_irq(mut p)
             }
         }
