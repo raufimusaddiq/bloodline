@@ -30,7 +30,8 @@ priv fn dev(r: Room, v: f32) -> i32 { (v * r.k + 0.5).to_i32() }
 priv fn station(r: Room, x: f32, y: f32, w: f32, h: f32, above: f32, kind: u32) -> Station {
     let tall = 122.0 + above
     let u = std.f32.min(std.f32.min(w / 116.0, h / tall), 4.2)
-    if u < 0.55 { return Station { cx: dev(r, x + w * 0.5), base: dev(r, y + h * 0.5), u: 0.0, kind } }
+    // A 32 px altar still fits the three-row picker on short phones.
+    if u < 0.32 { return Station { cx: dev(r, x + w * 0.5), base: dev(r, y + h * 0.5), u: 0.0, kind } }
     let base = y + (h - tall * u) * 0.5 + (109.0 + above) * u
     Station { cx: dev(r, x + w * 0.5), base: dev(r, base), u: u * r.k, kind }
 }

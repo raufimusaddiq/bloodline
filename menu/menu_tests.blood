@@ -54,6 +54,10 @@ priv fn check_screens(mut s: State, css_w: f32, css_h: f32, dpr: f32) {
     for screen in HOME..=GBC {
         show(mut s, screen)
         tick(mut s, 100.0)
+        if screen == HOME {
+            let p = s.plan
+            for st in [p.a, p.b, p.c, p.d, p.e] { assert st.u > 0.0 }
+        }
         check_layout(s, css_w, css_h)
     }
 }
