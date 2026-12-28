@@ -96,7 +96,7 @@ let message = "";          // shown on menu.wasm's message screen
 let saving = false;        // on menu.wasm's saves screen
 let biosLoaded = false;
 let section = "emulators"; // "emulators" | "board"
-let pokerActive = false;
+let pokerActive = false, pokerReady = false;
 let pokerLoading = null;
 function applySectionDom() {
   for (const t of all(".sec-tab")) {
@@ -172,7 +172,7 @@ function loadAssetStyle(href) {
     if (existing) return ok();
     const l = document.createElement("link");
     l.rel = "stylesheet"; l.href = href;
-    l.onload = ok; l.onerror = () => no(new Error("Could not load " + href));
+    l.onload = ok; l.onerror = () => { l.remove(); no(new Error("Could not load " + href)); };
     document.head.append(l);
   });
 }
@@ -188,7 +188,7 @@ function loadAssetScript(src) {
 async function openBloodyPoker(joinCode) {
   section = "board";
   applySectionDom();
-  if (!window.BloodyPoker) {
+  if (!pokerReady) {
     if (!pokerLoading) {
       pokerLoading = (async () => {
         await Promise.all([
@@ -203,6 +203,7 @@ async function openBloodyPoker(joinCode) {
           onMuteToggle: () => { unlockAudio(); setMuted(!muted); },
           onExit: exitBloodyPoker,
         });
+        pokerReady = true;
       })();
       sync();
     }

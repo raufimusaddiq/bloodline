@@ -5,6 +5,7 @@ pub const MAX_ROOMS: u64 = 64
 priv const IDLE_EVICT_MS: u64 = 1_800_000
 
 pub struct RoomStore {
+    pub password_jobs: u64 = 0
     pub rooms: Vec<PokerTable> = []
 }
 
@@ -39,12 +40,12 @@ pub fn store_evict(mut store: RoomStore, now: u64) {
     }
 }
 
-pub fn store_unique_code(store: RoomStore) -> str needs { std.sys.Random } {
+pub fn store_unique_code(store: RoomStore) -> Option<str> needs { std.sys.Random } {
     for _ in 0..32 {
         let code = poker_room_code()
         if store_find_mut(store, code) is .None {
-            return code
+            return .Some(code)
         }
     }
-    poker_room_code()
+    .None
 }

@@ -146,18 +146,36 @@ priv fn handle_create_room(req: http.Request, rooms: view std.sync.Shared<std.sy
     let max_seats_u = json_u64(root, "maxSeats", 6)
     let max_seats: u8 = if max_seats_u < 2 { 2 } else if max_seats_u > 6 { 6 } else { max_seats_u.to_u8() }
     let cpu_req = json_u64(root, "cpuCount", if mode == "cpu" { 3 } else { 0 })
+    let humans_only = mode == "online" && json_bool(root, "humansOnly", cpu_req == 0)
+    let approval = mode == "online" && json_bool(root, "requireApproval", true)
+    if humans_only && cpu_req != 0 {
+        return api_error(400, "humans_only", "Human-only rooms cannot include CPU seats.")
+    }
+    if root.get("password") is .Some(n) && n.as_str() is .None {
+        return api_error(400, "invalid_password", "Room passwords must be text.")
+    }
+    let password = if mode == "online" { json_str(root, "password", "") } else { "" }
+    let pw = match new_room_password(password, rooms) {
+        .Ok(v) => v,
+        .Err(reply) => return reply,
+    }
     let stack = json_u64(root, "startingStack", 1000)
     let sb = json_u64(root, "smallBlind", 10)
     let bb = json_u64(root, "bigBlind", 20)
     let now = now_ms()
-    let token = poker_seat_token()
+    let token = match poker_seat_token() {
+        .Ok(value) => value,
+        .Err(msg) => return api_error(503, "busy", msg),
+    }
 
     let res: Result<(str, u8, str), (u16, str, str)> = rooms.with_mutex({ mut store =>
         store_evict(mut store, now)
         if store.rooms.len() >= MAX_ROOMS {
             return .Err((503, "server_full", "Server is at room capacity, try again shortly"))
         }
-        let code = store_unique_code(store)
+        let .Some(code) = store_unique_code(store) else {
+            return .Err((503, "busy", "Cannot reserve a room code. Try again."))
+        }
         let effective_max: u8 = if mode == "cpu" {
             let need = std.num.min(cpu_req, MAX_SEATS - 1) + 1
             if need < 2 { 2 } else if need > 6 { 6 } else { need.to_u8() }
@@ -170,6 +188,10 @@ priv fn handle_create_room(req: http.Request, rooms: view std.sync.Shared<std.sy
             .Err(e) => return .Err((400, "create_failed", e)),
         }
         table.host_seat = seat
+        table.instance_id = std.sync.next_unique_id()
+        table.lobby.humans_only = humans_only
+        table.lobby.require_approval = approval
+        table.lobby.password = RoomPassword { salt: pw.salt.clone(), digest: pw.digest.clone() }
         let cpus_to_add: u64 = if mode == "cpu" {
             let n = effective_max.to_u64() - 1
             n
@@ -195,45 +217,6 @@ priv fn handle_create_room(req: http.Request, rooms: view std.sync.Shared<std.sy
     }
 }
 
-priv fn handle_join_room(req: http.Request, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>) -> http.Response
-    needs { std.sys.Random, std.sys.Clock } {
-    let doc = match parse_json_body(req) {
-        .Ok(d) => d,
-        .Err(m) => return api_error(400, "bad_json", m),
-    }
-    let root = doc.root()
-    let code: str = json_str(root, "roomCode", "").trim().upper()
-    if code.len() == 0 {
-        return api_error(400, "missing_code", "Room code is required")
-    }
-    let name = json_str(root, "name", "Challenger")
-    let token = poker_seat_token()
-    let now = now_ms()
-
-    let res: Result<(str, u8, str), (u16, str, str)> = rooms.with_mutex({ mut store =>
-        let .Some(ri) = store_find_mut(store, code) else {
-            return .Err((404, "not_found", "Room '${code}' not found"))
-        }
-        store.rooms[ri].last_touched_ms = now
-        if store.rooms[ri].mode == "cpu" {
-            return .Err((409, "private_cpu", "That room is a solo Vs CPU table"))
-        }
-        if store.rooms[ri].street != ST_LOBBY {
-            return .Err((409, "in_progress", "Hand is already in progress"))
-        }
-        let seat = match table_add_human(mut store.rooms[ri], name, token.clone()) {
-            .Ok(s) => s,
-            .Err(e) => return .Err((409, "full", e)),
-        }
-        let view_json = table_view_json(store.rooms[ri], seat)
-        .Ok((store.rooms[ri].code.clone(), seat, view_json))
-    })
-    match res {
-        .Ok((rcode, seat, view_json)) => json_response(200, wrap_seat_created(rcode, token, seat, view_json)),
-        .Err((st, ec, msg)) => api_error(st, ec, msg),
-    }
-}
-
 priv fn handle_start_room(req: http.Request, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>) -> http.Response
     needs { std.sys.Random, std.sys.Clock } {
     let doc = match parse_json_body(req) {
@@ -250,28 +233,34 @@ priv fn handle_start_room(req: http.Request, rooms: view std.sync.Shared<std.syn
         let .Some(ri) = store_find_mut(store, code) else {
             return .Err((404, "not_found", "Room not found"))
         }
-        store.rooms[ri].last_touched_ms = now
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
             return .Err((401, "unauthorized", "Invalid seat token"))
         }
+        store.rooms[ri].last_touched_ms = now
         if seat != store.rooms[ri].host_seat {
             return .Err((403, "not_host", "Only the room host can start the game"))
         }
         if store.rooms[ri].street != ST_LOBBY {
             return .Ok(table_view_json(store.rooms[ri], seat))
         }
+        if fill_cpus && store.rooms[ri].lobby.humans_only {
+            return .Err((409, "humans_only", "This room is for human players only."))
+        }
+        if !lobby_can_start(store.rooms[ri], fill_cpus) {
+            return .Err((409, "not_ready", "Seat at least two players, resolve join requests and wait for everyone to be ready."))
+        }
         if fill_cpus {
-            let persona: u64 = 0
+            let persona = table_occupied_count(store.rooms[ri]) - table_human_count(store.rooms[ri])
             while table_occupied_count(store.rooms[ri]) < store.rooms[ri].max_seats.to_u64() {
                 if table_add_cpu(mut store.rooms[ri], persona) is .Err(_) { break }
                 persona += 1
             }
-        } else if table_occupied_count(store.rooms[ri]) < 2 {
-            let _ = table_add_cpu(mut store.rooms[ri], 0)
         }
+        if table_occupied_count(store.rooms[ri]) < 2 { return .Err((409, "not_ready", "Waiting for a second player.")) }
         if table_start_hand(mut store.rooms[ri]) is .Err(e) {
             return .Err((400, "start_failed", e))
         }
+        store.rooms[ri].lobby.locked = true
         .Ok(table_view_json(store.rooms[ri], seat))
     })
     match res {
@@ -297,10 +286,10 @@ priv fn handle_player_action(req: http.Request, rooms: view std.sync.Shared<std.
         let .Some(ri) = store_find_mut(store, code) else {
             return .Err((404, "not_found", "Room not found"))
         }
-        store.rooms[ri].last_touched_ms = now
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
             return .Err((401, "unauthorized", "Invalid seat token"))
         }
+        store.rooms[ri].last_touched_ms = now
         if table_apply_action(mut store.rooms[ri], seat, action, amount) is .Err(e) {
             return .Err((409, "illegal_action", e))
         }
@@ -431,10 +420,10 @@ priv fn handle_next_hand(req: http.Request, rooms: view std.sync.Shared<std.sync
         let .Some(ri) = store_find_mut(store, code) else {
             return .Err((404, "not_found", "Room not found"))
         }
-        store.rooms[ri].last_touched_ms = now
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
             return .Err((401, "unauthorized", "Invalid seat token"))
         }
+        store.rooms[ri].last_touched_ms = now
         if store.rooms[ri].street != ST_SHOWDOWN {
             return .Err((409, "hand_active", "Current hand is not finished yet"))
         }
@@ -503,6 +492,9 @@ priv fn handle_room_state(req: http.Request, rooms: view std.sync.Shared<std.syn
         let .Some(ri) = store_find_mut(store, code) else {
             return .Err((404, "not_found", "Room not found"))
         }
+        if pending_request(store.rooms[ri], token) is .Some(_) {
+            return .Ok(wrap_state(lobby_pending_json(store.rooms[ri])))
+        }
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
             return .Err((401, "unauthorized", "Invalid seat token"))
         }
@@ -536,8 +528,9 @@ priv fn handle_leave_room(req: http.Request, rooms: view std.sync.Shared<std.syn
 
     let _ = rooms.with_mutex({ mut store =>
         let .Some(ri) = store_find_mut(store, code) else { return }
-        store.rooms[ri].last_touched_ms = now
+        if cancel_request(mut store.rooms[ri], token) { return }
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else { return }
+        store.rooms[ri].last_touched_ms = now
         let _ = table_leave(mut store.rooms[ri], seat)
         if table_human_count(store.rooms[ri]) == 0 {
             let _ = store.rooms.remove(ri) ?? PokerTable {}
@@ -557,6 +550,7 @@ pub fn handle_poker_route(id: u32, req: http.Request, rooms: view std.sync.Share
         205 => handle_next_hand(req, rooms)
         206 => handle_room_state(req, rooms)
         207 => handle_leave_room(req, rooms)
+        208 => handle_lobby(req, rooms)
         _ => api_error(404, "not_found", "Unknown poker endpoint")
     }
 }

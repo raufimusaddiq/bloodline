@@ -242,7 +242,7 @@ test "strict information isolation holds across online humans, CPUs, and blind B
 
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, RecordingSystemOne(jev_log, "jev-latest"), StaticSite(server_site(server_test_files()), rooms) } {
         // Create online room for 2 humans + 2 Jev CPUs.
-        let r_create = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":4,\"cpuCount\":2}")
+        let r_create = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"requireApproval\":false,\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":4,\"cpuCount\":2}")
         assert r_create.status == 201
         let cbody = test_resp_str(r_create)
         let code = json_extract_code(cbody)
@@ -252,6 +252,7 @@ test "strict information isolation holds across online humans, CPUs, and blind B
         assert r_join.status == 200
         let jbody = test_resp_str(r_join)
         let tok_b = json_extract_token(jbody)
+        ready_guest(code, tok_b, jbody)
         let jdoc = std.json.Doc.parse(jbody)?
         let seat_b = json_u64(jdoc.root(), "seat", 99)
         assert seat_b == 3

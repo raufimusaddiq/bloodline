@@ -1,0 +1,156 @@
+/// Admission for an online table. Expensive password work runs in the HTTP
+/// worker pool without the room lock. Limit hashes separately so a burst of
+/// joins cannot occupy the whole pool or exceed the container's memory budget.
+namespace server
+
+priv const PASSWORD_JOBS: u64 = 2
+priv const JOIN_WINDOW_MS: u64 = 30_000
+priv const JOIN_FAILURES: u64 = 6
+
+priv fn new_room_password(password: str, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>) -> Result<RoomPassword, http.Response>
+    needs { std.sys.Random } {
+    if password.len() == 0 { return .Ok(RoomPassword {}) }
+    if !valid_room_password(password) {
+        return .Err(api_error(400, "invalid_password", "Choose a nonblank password of up to 128 bytes."))
+    }
+    let reserved = rooms.with_mutex({ mut store =>
+        if store.password_jobs >= PASSWORD_JOBS { return false }
+        store.password_jobs += 1
+        true
+    })
+    if !reserved { return .Err(api_error(503, "busy", "Please try again in a moment.")) }
+    let result = room_password_new(password)
+    rooms.with_mutex({ mut store => store.password_jobs -= 1 })
+    match result {
+        .Ok(pw) => .Ok(move pw),
+        .Err(_) => .Err(api_error(503, "busy", "Cannot protect this room right now. Try again later.")),
+    }
+}
+
+priv fn join_problem(t: PokerTable) -> Option<http.Response> {
+    if t.mode != "online" { return .Some(api_error(409, "private_cpu", "Solo table.")) }
+    if t.street != ST_LOBBY { return .Some(api_error(409, "in_progress", "The game has started.")) }
+    if t.lobby.locked { return .Some(api_error(409, "locked", "The host has locked this room.")) }
+    if table_occupied_count(t) >= t.max_seats.to_u64() {
+        return .Some(api_error(409, "full", "The table is full."))
+    }
+    .None
+}
+
+/// Reserve a verification attempt while holding the lock. Copy only the salt
+/// and verifier, never the room, its players or their private cards.
+priv fn prepare_join(mut store: RoomStore, code: str, now: u64) -> Result<(u64, RoomPassword), http.Response> {
+    let .Some(i) = store_find_mut(store, code) else {
+        return .Err(api_error(404, "not_found", "Room not found."))
+    }
+    if join_problem(store.rooms[i]) is .Some(res) { return .Err(res) }
+    let instance = store.rooms[i].instance_id
+    if store.rooms[i].lobby.password.digest.len() == 0 && store.rooms[i].lobby.password.salt.len() == 0 { return .Ok((instance, RoomPassword {})) }
+    if store.password_jobs >= PASSWORD_JOBS {
+        return .Err(api_error(503, "busy", "Please try again in a moment."))
+    }
+    if now >= store.rooms[i].join_window_end {
+        store.rooms[i].join_window_end = now + JOIN_WINDOW_MS
+        store.rooms[i].join_failures = 0
+    }
+    if store.rooms[i].join_failures >= JOIN_FAILURES {
+        return .Err(api_error(429, "slow_down", "Too many attempts. Try again in 30 seconds."))
+    }
+    store.password_jobs += 1
+    store.rooms[i].join_failures += 1
+    .Ok((instance, RoomPassword {
+        salt: store.rooms[i].lobby.password.salt.clone(),
+        digest: store.rooms[i].lobby.password.digest.clone(),
+    }))
+}
+
+priv fn handle_join_room(req: http.Request, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>) -> http.Response
+    needs { std.sys.Random, std.sys.Clock } {
+    let doc = match parse_json_body(req) {
+        .Ok(d) => d,
+        .Err(m) => return api_error(400, "bad_json", m),
+    }
+    let root = doc.root()
+    let code: str = json_str(root, "roomCode", "").trim().upper()
+    if code.len() == 0 { return api_error(400, "missing_code", "Enter a room code.") }
+    let name = json_str(root, "name", "Challenger")
+    if root.get("password") is .Some(n) && n.as_str() is .None {
+        return api_error(400, "invalid_password", "Room passwords must be text.")
+    }
+    let password = json_str(root, "password", "")
+    if password.len() > 128 { return api_error(400, "invalid_password", "Password must be at most 128 bytes.") }
+    let token = match poker_seat_token() {
+        .Ok(value) => value,
+        .Err(msg) => return api_error(503, "busy", msg),
+    }
+    let start = now_ms()
+    let (instance, pw) = match rooms.with_mutex({ mut store => prepare_join(mut store, code, start) }) {
+        .Ok(pair) => pair,
+        .Err(reply) => return reply,
+    }
+    let protected = pw.digest.len() > 0 || pw.salt.len() > 0
+    let accepted = !protected || room_password_verify(pw, password)
+    rooms.with_mutex({ mut store =>
+        if protected { store.password_jobs -= 1 }
+        let .Some(i) = store_find_mut(store, code) else {
+            return api_error(404, "not_found", "Room not found.")
+        }
+        if store.rooms[i].instance_id != instance {
+            return api_error(409, "expired", "The room has changed. Join again.")
+        }
+        if !accepted { return api_error(403, "wrong_password", "Check the room password.") }
+        if protected && store.rooms[i].join_failures > 0 && start + JOIN_WINDOW_MS >= store.rooms[i].join_window_end {
+            store.rooms[i].join_failures -= 1
+        }
+        // The host may have closed the lobby while the password was being checked.
+        if join_problem(store.rooms[i]) is .Some(res) { return res }
+        let seat = match lobby_request(mut store.rooms[i], name, token.clone()) {
+            .Ok(v) => v,
+            .Err(msg) => return api_error(409, "join_failed", msg),
+        }
+        store.rooms[i].last_touched_ms = now_ms()
+        if seat == NO_SEAT {
+            return json_response(202, wrap_seat_created(code, token, seat, lobby_pending_json(store.rooms[i])))
+        }
+        json_response(200, wrap_seat_created(code, token, seat, table_view_json(store.rooms[i], seat)))
+    })
+}
+
+priv fn handle_lobby(req: http.Request, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>) -> http.Response
+    needs { std.sys.Clock } {
+    let doc = match parse_json_body(req) {
+        .Ok(d) => d,
+        .Err(m) => return api_error(400, "bad_json", m),
+    }
+    let root = doc.root()
+    let code = json_str(root, "roomCode", "")
+    let token = auth_token(req, .Some(root))
+    let action = json_str(root, "action", "")
+    let id = json_u64(root, "requestId", 0)
+    let target = json_u64(root, "seat", MAX_SEATS)
+    if action == "ready" {
+        let .Some(n) = root.get("ready") else { return api_error(400, "missing_ready", "Choose a ready status.") }
+        if n.as_bool() is .None { return api_error(400, "invalid_ready", "Ready must be true or false.") }
+    }
+    let ready = json_bool(root, "ready", false)
+    let rev = json_u64(root, "expectedRev", 0)
+    rooms.with_mutex({ mut store =>
+        let .Some(i) = store_find_mut(store, code) else { return api_error(404, "not_found", "Room not found.") }
+        let .Some(actor) = table_find_seat_by_token(store.rooms[i], token) else {
+            return api_error(401, "unauthorized", "Invalid seat token.")
+        }
+        if action != "ready" && actor != store.rooms[i].host_seat {
+            return api_error(403, "not_host", "Only the host can manage the room.")
+        }
+        // Ready sets only the caller's flag, so guests may confirm together.
+        // Host actions must refer to the exact roster the host saw.
+        if rev == 0 || rev > store.rooms[i].rev || (action != "ready" && rev != store.rooms[i].rev) {
+            return api_error(409, "stale", "The lobby changed. Check the players and try again.")
+        }
+        if lobby_change(mut store.rooms[i], actor, action, id, target, ready) is .Err(msg) {
+            return api_error(409, "lobby", msg)
+        }
+        store.rooms[i].last_touched_ms = now_ms()
+        json_response(200, wrap_state(table_view_json(store.rooms[i], actor)))
+    })
+}

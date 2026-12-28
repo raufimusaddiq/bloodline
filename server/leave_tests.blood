@@ -110,7 +110,7 @@ test "HTTP leave folds active host and transfers host to survivor" {
     let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
     defer std.sync.Shared.release_mutex(move rooms)
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
-        let created = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Host\",\"maxSeats\":2}")
+        let created = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"requireApproval\":false,\"mode\":\"online\",\"name\":\"Host\",\"maxSeats\":2}")
         assert created.status == 201
         let cbody = test_resp_str(created)
         let code = json_extract_code(cbody)
@@ -119,6 +119,7 @@ test "HTTP leave folds active host and transfers host to survivor" {
         assert joined.status == 200
         let jbody = test_resp_str(joined)
         let tok_b = json_extract_token(jbody)
+        ready_guest(code, tok_b, jbody)
         let started = http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
         assert started.status == 200
         let left = http.call(http.Method.Post, "/api/poker/rooms/leave", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")

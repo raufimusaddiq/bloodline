@@ -23,7 +23,7 @@ priv struct Site {
 priv fn server_names() -> Vec<str> {
     ["index.html", "app.css", "app.js", "menu.js", "worker.js", "worklet.js", "unpack.js", "psx.wasm", "gba.wasm", "nes.wasm", "snes.wasm", "gbc.wasm", "unpack.wasm", "menu.wasm",
         "OpenMonoKinky-Regular.woff2", "OpenMono-CondensedMedium.woff2", "OpenMono-Bold.woff2",
-        "OFL.txt", "text.sdf", "icon.png", "touch.png", "gl.js", "poker.css", "poker.js", "poker.wasm", "og.png"]
+        "OFL.txt", "text.sdf", "icon.png", "touch.png", "gl.js", "poker.css", "poker.js", "poker.wasm", "poker.html", "og.png"]
 }
 
 priv fn server_type(name: str) -> str {
@@ -145,8 +145,9 @@ priv layer StaticSite(move site: Site, rooms: view std.sync.Shared<std.sync.Mute
         b.add(http.Method.Get, "/healthz", 100u32)?
         // The link preview keeps one address: apps ask for it long after a new version is out.
         b.add(http.Method.Get, "/og.png", 101u32)?
-        b.add(http.Method.Post, "/api/poker/rooms", 200u32)?
-        b.add(http.Method.Post, "/api/poker/rooms/join", 201u32)?
+        b.add_with_plan(http.Method.Post, "/api/poker/rooms", 200u32, http.BodyPlan.Worker {})?
+        b.add_with_plan(http.Method.Post, "/api/poker/rooms/join", 201u32, http.BodyPlan.Worker {})?
+        b.add(http.Method.Post, "/api/poker/rooms/lobby", 208u32)?
         b.add(http.Method.Post, "/api/poker/rooms/start", 202u32)?
         b.add(http.Method.Post, "/api/poker/rooms/action", 203u32)?
         b.add_with_plan(http.Method.Post, "/api/poker/rooms/step", 204u32, http.BodyPlan.Worker {})?
@@ -240,7 +241,7 @@ priv fn server_run(dir: str, port: u16) -> Result<(), str>
     let worker_cfg = JevConfig { url: jev_cfg.url.clone(), api_key: jev_cfg.api_key.clone(), model: jev_cfg.model.clone() }
     let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
     defer std.sync.Shared.release_mutex(move rooms)
-    // Only Jev steps use this bounded pool. Keep the HTTP reactor available for games and polling.
+    // Password checks and Jev steps use this bounded pool. Keep the HTTP reactor available for games and polling.
     let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig {
         offload: http.OffloadOptions { max_in_flight: 8u64 },
         max_response_bytes: 65536,

@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Old consoles and blood-soaked board games in your browser.</b><br>
-  Emulators (PSX, GBA, NES, SNES, GBC) stay local on your device. Board games load on demand — starting with <b>Bloody Poker</b>. All written in <a href="https://blood-lang.org">Blood</a>.
+  Emulators (PSX, GBA, NES, SNES, GBC) stay local on your device. Board games load on demand — starting with <b>Bloody Poker</b>. Game engines, rendering, audio and the server are written in <a href="https://blood-lang.org">Blood</a>.
 </p>
 
 <p align="center"><a href="https://games.musaddiqr.com"><b>Enter the crypt → games.musaddiqr.com</b></a></p>
@@ -18,8 +18,26 @@ The browser downloads the poker table, controls and Wasm module when you open po
 
 ## <img src=".github/pad.svg" alt="" height="16"> Bloody Poker
 
-Play against Jev or open an online room for two to six players. Share the room code or the
-`?poker=CODE` invite link. Wagers use fictional blood reserves measured in mL.
+Play solo against Jev, or choose **Host Room** for two to six players. Blinds, bets
+and balances use play chips. Chips have no cash value.
+
+### Playing with friends
+
+1. Create an online room. **Host approval** and **Humans only** are on by default. You can
+   also set a room password. Use a unique password for the game. Turn off **Humans only** to allow bots.
+2. Use **Copy Invite** to share the room link, or send the six-character room code.
+   Guests can open the link or enter the code under **Join Room**. Share any password separately.
+3. Approve the guests you recognise and decline the rest. You can remove a seated player
+   before the game starts. **Lock room** stops new joins and leaves existing requests for review.
+4. Each guest confirms they're ready. The host starts the hand once all requests are resolved
+   and at least two players are seated. Starting counts as the host's confirmation.
+
+If you disable approval, anyone with the room code and any required password can take an open
+seat before the room locks. Removing someone revokes their seat; lock the room to stop them from
+applying again. To reconnect, reload the same tab. The game remembers your seat there while
+the room is still in memory. Leaving explicitly releases it. Rooms do not survive a server restart.
+
+### How the deal works
 
 This is an **AI-directed variant of No-Limit Texas Hold’em**. The Blood server shuffles one
 52-card deck, deals two private cards per player, validates bets, scores hands and splits pots.
@@ -40,8 +58,7 @@ using the host’s secret store, with access limited to `typesafe/jev-latest`. T
 `SYSTEMONE_MODEL` is `jev-latest`. Keep secrets out of the checkout, web assets and invite links.
 
 If Jev is unavailable the hand waits. Choose **Retry Jev** to retry the same decision.
-The log shows request counts and latency for the hand. Reloading the same tab can restore your seat
-while the room is still in memory. Leaving explicitly releases it. Rooms do not survive a server restart.
+The log shows request counts and latency for the hand.
 
 ## <img src=".github/pad.svg" alt="" height="16"> Emulators
 
@@ -96,7 +113,7 @@ An `.m3u` is picked together with the discs it lists. A game on several discs st
 | [`unpack/`](unpack) | Opens discs and archives: CHD, PBP, ZIP, 7z and the rest |
 | [`menu/`](menu) | Draws the two sections (Emulators & Board games), altars, signs, blood and share pictures |
 | [`server/`](server) | The web server, authoritative Bloody Poker room engine, and `/v1/systemone` Jev client |
-| [`web/`](web) | The thin skin of HTML, CSS and JavaScript (`poker.js`/`poker.css` load on demand). [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
+| [`web/`](web) | The thin skin of HTML, CSS and JavaScript (`poker.html`/`poker.js`/`poker.css` load on demand). [`INTERFACE.md`](web/INTERFACE.md) is the pact every core follows |
 
 The emulators, Bloody Poker renderer, unpacker and menu are built to WebAssembly. The server is a native program.
 

@@ -3,7 +3,6 @@ namespace server
 
 pub const CARD_NONE: u8 = 255
 priv const ROOM_ALPHABET: [u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-priv const HEX_LOWER: [u8; 16] = b"0123456789abcdef"
 
 /// Rank 0..12 corresponds to 2..A.
 pub fn card_rank(card: u8) -> u8 {
@@ -143,25 +142,14 @@ pub fn poker_room_code() -> str needs { std.sys.Random } {
     out.into_str_lossy()
 }
 
-pub fn poker_seat_token() -> str needs { std.sys.Random } {
-    let raw: Vec<u8> = std.sys.Random.bytes(16) catch {
-        std.os.Errno { .. } => {
-            let rng = std.rand.seeded(poker_random_u64())
-            let fallback: Vec<u8> = []
-            for _ in 0..16 {
-                fallback.push((rng.next() & 0xFF).to_u8())
-            }
-            fallback
-        }
+/// Seat and pending-request tokens authorize private views. Fail closed if entropy is unavailable.
+pub fn poker_seat_token() -> Result<str, str> needs { std.sys.Random } {
+    let raw = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => return .Err("Cannot issue a seat token right now."),
     }
-    let uniq = mix_u64(std.sync.next_unique_id(), poker_random_u64())
+    let uniq = std.sync.next_unique_id()
     for i in 0..8u64 {
         raw[i] = raw[i] ^ ((uniq >> (i * 8)) & 0xFF).to_u8()
     }
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    for b in raw {
-        out.push_byte(HEX_LOWER[(b >> 4).to_u64()])
-        out.push_byte(HEX_LOWER[(b & 0x0F).to_u64()])
-    }
-    out.into_str_lossy()
+    .Ok(std.enc.hex_str(raw.view_of()))
 }

@@ -28,11 +28,17 @@ priv fn rt_seat_stack(body: str, seat: u64) -> u64 {
     }
 }
 
+priv fn ready_guest(code: str, token: str, joined: str) needs { http.App } {
+    let rev = rt_state_rev(joined)
+    let body = "{\"roomCode\":\"${code}\",\"action\":\"ready\",\"ready\":true,\"expectedRev\":${rev}}"
+    assert http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${token}", body).status == 200
+}
+
 test "non-host rebuy bumps table revision and is visible to polling" {
     let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
     defer std.sync.Shared.release_mutex(move rooms)
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
-        let c = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":2}")
+        let c = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"requireApproval\":false,\"mode\":\"online\",\"name\":\"Alice\",\"maxSeats\":2}")
         assert c.status == 201
         let cbody = test_resp_str(c)
         let code = rt_field(cbody, "roomCode")
@@ -41,6 +47,7 @@ test "non-host rebuy bumps table revision and is visible to polling" {
         assert j.status == 200
         let jbody = test_resp_str(j)
         let tok_b = rt_field(jbody, "seatToken")
+        ready_guest(code, tok_b, jbody)
         let seat_b = rt_u64(jbody, "seat")
         assert http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}").status == 200
 

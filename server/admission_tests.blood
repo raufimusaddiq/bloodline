@@ -1,0 +1,22 @@
+namespace server
+
+test "room passwords gate admission without appearing in invites, views or errors" {
+    let rooms = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let res = http.call(http.Method.Post, "/api/poker/rooms", "",
+            "{\"mode\":\"online\",\"password\":\"private table\",\"requireApproval\":false}")
+        assert res.status == 201
+        let created = test_resp_str(res)
+        assert !created.contains("private table") && created.contains("\"passwordProtected\":true")
+        let code = json_extract_code(created)
+        let join = "/api/poker/rooms/join"
+        let bad = http.call(http.Method.Post, join, "", "{\"roomCode\":\"${code}\",\"password\":\"wrong\"}")
+        assert bad.status == 403 && !test_resp_str(bad).contains("private table")
+        let good = http.call(http.Method.Post, join, "", "{\"roomCode\":\"${code}\",\"password\":\"private table\"}")
+        assert good.status == 200
+        let admitted = test_resp_str(good)
+        assert !admitted.contains("private table") && !admitted.contains(json_extract_token(created))
+        assert json_extract_token(admitted).len() > 0
+    }
+}

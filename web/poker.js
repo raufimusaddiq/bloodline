@@ -5,12 +5,12 @@
 
 let host = null;
 let x = null, h = 0n;
-let smallPtr = 0, pxPtr = 0, pxRoom = 0, auPtr = 0;
+let pxPtr = 0, pxRoom = 0, auPtr = 0;
 let raf = 0, lastTs = 0, cvSize = "";
 let active = false;
 let lobbyMode = "cpu";
 let roomCode = "", seatToken = "", state = null;
-let pollTimer = 0, stepTimer = 0, recoverTimer = 0, stepping = false, busyAction = false, lobbyBusy = false;
+let pollTimer = 0, stepTimer = 0, stepping = false, busyAction = false, lobbyBusy = false;
 let epoch = 0, restoring = false;
 let ledgerOpen = false;
 let raiseVal = 0;
@@ -22,143 +22,7 @@ let el = {};
 
 const memBytes = (p, n) => new Uint8Array(x.memory.buffer, p, n);
 
-function buildDom(mount) {
-  mount.innerHTML = `
-<div id="pk-shell">
-  <header id="pk-top">
-    <button type="button" id="pk-exit" class="pk-btn compact">← Board</button>
-    <span class="pk-title">Bloody Poker</span>
-    <span id="pk-room-pill" class="pk-badge" hidden></span>
-    <span id="pk-jev-pill" class="pk-badge hide-sm">Jev · Bandar</span>
-    <span class="pk-grow"></span>
-    <button type="button" id="pk-ledger-btn" class="pk-btn compact">Log</button>
-    <button type="button" id="pk-mute" class="pk-btn compact">Sound</button>
-  </header>
-  <div id="pk-alert" role="alert" hidden>
-    <span id="pk-alert-text"></span>
-    <button type="button" id="pk-retry" class="pk-btn compact primary">Retry Jev</button>
-  </div>
-  <div id="pk-stage">
-    <canvas id="pk-canvas" role="img" aria-label="Bloody Poker table"></canvas>
-    <aside id="pk-ledger" hidden>
-      <h3>Chip Ledger</h3>
-      <p id="pk-jev-stats" hidden></p>
-      <ul id="pk-ledger-list"></ul>
-    </aside>
-    <div id="pk-lobby">
-      <div class="pk-panel" id="pk-lobby-setup">
-        <h2>Bloody Poker</h2>
-        <p class="pk-sub">AI-directed Texas Hold’em. Wager virtual play chips. Jev plays the bots and picks the board from shuffled cards. The dealer sees public bets and candidate cards. Your hand stays private.</p>
-        <div class="pk-modes" role="tablist">
-          <button type="button" class="pk-mode on" id="pk-mode-cpu" role="tab" aria-selected="true">Vs Jev CPUs</button>
-          <button type="button" class="pk-mode" id="pk-mode-online" role="tab" aria-selected="false">Online Room</button>
-        </div>
-        <div class="pk-grid">
-          <label class="pk-field full">Your name
-            <input id="pk-name" type="text" maxlength="20" value="Bloodline" placeholder="Your table name">
-          </label>
-          <label class="pk-field" id="pk-cpu-wrap">Jev CPU opponents
-            <select id="pk-cpus">
-              <option value="1">1 CPU (Heads-Up)</option>
-              <option value="2">2 CPUs</option>
-              <option value="3" selected>3 CPUs (4-max)</option>
-              <option value="4">4 CPUs (5-max)</option>
-              <option value="5">5 CPUs (6-max)</option>
-            </select>
-          </label>
-          <label class="pk-field" id="pk-max-wrap" hidden>Max seats
-            <select id="pk-max">
-              <option value="2">2 Seats</option>
-              <option value="3">3 Seats</option>
-              <option value="4">4 Seats</option>
-              <option value="5">5 Seats</option>
-              <option value="6" selected>6 Seats</option>
-            </select>
-          </label>
-          <label class="pk-field" id="pk-online-cpus-wrap" hidden>Bot seats to fill
-            <select id="pk-online-cpus">
-              <option value="0" selected>0 Bots (Humans)</option>
-              <option value="1">1 Jev CPU</option>
-              <option value="2">2 Jev CPUs</option>
-              <option value="3">3 Jev CPUs</option>
-              <option value="4">4 Jev CPUs</option>
-            </select>
-          </label>
-          <label class="pk-field">Starting chips
-            <select id="pk-stack">
-              <option value="500">500 chips</option>
-              <option value="1000" selected>1000 chips</option>
-              <option value="2500">2500 chips</option>
-              <option value="5000">5000 chips</option>
-            </select>
-          </label>
-          <label class="pk-field">Chip blinds
-            <select id="pk-blinds">
-              <option value="5/10">5 / 10 chips</option>
-              <option value="10/20" selected>10 / 20 chips</option>
-              <option value="25/50">25 / 50 chips</option>
-              <option value="50/100">50 / 100 chips</option>
-            </select>
-          </label>
-        </div>
-        <div class="pk-actions-row">
-          <button type="button" id="pk-create-btn" class="pk-btn primary">Deal Hand</button>
-        </div>
-        <div id="pk-join-box" hidden>
-          <hr class="pk-divider">
-          <div class="pk-grid">
-            <label class="pk-field full">Join existing room code
-              <input id="pk-join-code" type="text" maxlength="8" placeholder="ABC123">
-            </label>
-          </div>
-          <div class="pk-actions-row">
-            <button type="button" id="pk-join-btn" class="pk-btn">Join Room</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="pk-panel" id="pk-lobby-wait" hidden>
-        <h2>Waiting Room</h2>
-        <div class="pk-room-hero">
-          <span class="pk-room-code" id="pk-wait-code">------</span>
-          <button type="button" id="pk-copy-link" class="pk-btn compact">Copy Invite</button>
-        </div>
-        <p class="pk-sub" id="pk-wait-note">Share the room code or invite link so players can take seats.</p>
-        <div class="pk-seat-list" id="pk-wait-seats"></div>
-        <div class="pk-actions-row">
-          <button type="button" id="pk-start-btn" class="pk-btn primary">Start Hand</button>
-          <button type="button" id="pk-start-fill-btn" class="pk-btn">Fill w/ Jev CPUs</button>
-          <button type="button" id="pk-leave-wait-btn" class="pk-btn danger">Leave</button>
-        </div>
-      </div>
-    </div>
-  </div>
-  <footer id="pk-dock">
-    <div class="pk-status-line">
-      <span id="pk-status">Ready to deal.</span>
-      <span id="pk-hand-info"></span>
-    </div>
-    <div class="pk-raise-bar" id="pk-raise-bar" hidden>
-      <input type="range" id="pk-raise-slider" min="20" max="1000" step="10" value="40" aria-label="Play chip wager total">
-      <button type="button" class="pk-preset" data-preset="min">MIN</button>
-      <button type="button" class="pk-preset" data-preset="half">1/2 POT</button>
-      <button type="button" class="pk-preset" data-preset="pot">POT</button>
-      <button type="button" class="pk-preset" data-preset="all">ALL-IN</button>
-    </div>
-    <div class="pk-controls" id="pk-controls">
-      <button type="button" id="pk-fold" class="pk-btn danger" disabled>Fold (F)</button>
-      <button type="button" id="pk-call" class="pk-btn" disabled>Check (C)</button>
-      <button type="button" id="pk-raise" class="pk-btn primary" disabled>Raise (R)</button>
-      <button type="button" id="pk-allin" class="pk-btn" disabled>All-In (A)</button>
-    </div>
-    <div class="pk-controls" id="pk-next-bar" hidden>
-      <button type="button" id="pk-next" class="pk-btn primary">Next Hand (Enter)</button>
-      <button type="button" id="pk-rebuy" class="pk-btn" hidden>Top Up Chips</button>
-      <button type="button" id="pk-new-table" class="pk-btn danger">Leave Table</button>
-    </div>
-  </footer>
-</div>`;
-
+function bindControls(mount) {
   const q = id => mount.querySelector("#" + id);
   el = {
     exit: q("pk-exit"), roomPill: q("pk-room-pill"), jevPill: q("pk-jev-pill"),
@@ -167,12 +31,19 @@ function buildDom(mount) {
     stage: q("pk-stage"), cv: q("pk-canvas"),
     ledger: q("pk-ledger"), jevStats: q("pk-jev-stats"), ledgerList: q("pk-ledger-list"),
     lobby: q("pk-lobby"), setupPanel: q("pk-lobby-setup"), waitPanel: q("pk-lobby-wait"),
-    modeCpu: q("pk-mode-cpu"), modeOnline: q("pk-mode-online"),
+    pendingPanel: q("pk-lobby-pending"), pendingCode: q("pk-pending-code"), pendingCancel: q("pk-pending-cancel"),
+    modeCpu: q("pk-mode-cpu"), modeOnline: q("pk-mode-online"), modeJoin: q("pk-mode-join"),
     name: q("pk-name"), cpus: q("pk-cpus"), cpuWrap: q("pk-cpu-wrap"),
     maxSeats: q("pk-max"), maxWrap: q("pk-max-wrap"),
     onlineCpus: q("pk-online-cpus"), onlineCpusWrap: q("pk-online-cpus-wrap"),
+    humansOnly: q("pk-humans-only"), humansOnlyWrap: q("pk-humans-only-wrap"),
+    requireApproval: q("pk-require-approval"), requireApprovalWrap: q("pk-require-approval-wrap"),
+    onlinePassword: q("pk-online-password"), onlinePasswordWrap: q("pk-online-password-wrap"),
+    joinPassword: q("pk-join-password"),
+    waitFlags: q("pk-wait-flags"), requestsWrap: q("pk-requests-wrap"), requestsTitle: q("pk-requests-title"), requestsList: q("pk-requests-list"),
+    readyBtn: q("pk-ready-btn"), lockBtn: q("pk-lock-btn"),
     stack: q("pk-stack"), blinds: q("pk-blinds"),
-    createBtn: q("pk-create-btn"), joinBox: q("pk-join-box"),
+    createBox: q("pk-create-box"), createBtn: q("pk-create-btn"), joinBox: q("pk-join-box"),
     joinCode: q("pk-join-code"), joinBtn: q("pk-join-btn"),
     waitCode: q("pk-wait-code"), copyLink: q("pk-copy-link"),
     waitNote: q("pk-wait-note"), waitSeats: q("pk-wait-seats"),
@@ -194,11 +65,23 @@ function buildDom(mount) {
   });
   el.modeCpu.addEventListener("click", () => setLobbyMode("cpu"));
   el.modeOnline.addEventListener("click", () => setLobbyMode("online"));
+  el.modeJoin.addEventListener("click", () => setLobbyMode("join"));
   el.createBtn.addEventListener("click", createRoom);
   el.joinBtn.addEventListener("click", joinRoom);
   el.startBtn.addEventListener("click", () => startRoom(false));
   el.startFillBtn.addEventListener("click", () => startRoom(true));
   el.leaveWaitBtn.addEventListener("click", leaveTable);
+  el.pendingCancel.addEventListener("click", leaveTable);
+  el.humansOnly.addEventListener("change", updateOnlineOptions);
+  el.maxSeats.addEventListener("change", updateOnlineOptions);
+  el.readyBtn.addEventListener("click", () => lobbyAction("ready", { ready: !state.seats[state.viewerSeat].ready }));
+  el.lockBtn.addEventListener("click", () => lobbyAction(state.locked ? "unlock" : "lock"));
+  el.waitPanel.addEventListener("click", event => {
+    const action = event.target.closest("button[data-action]")?.dataset.action;
+    if (!action) return;
+    const id = Number(event.target.closest("[data-key]").dataset.key);
+    lobbyAction(action, action === "kick" ? { seat: id } : { requestId: id });
+  });
   el.newTable.addEventListener("click", leaveTable);
   el.copyLink.addEventListener("click", copyInvite);
   el.retry.addEventListener("click", () => { hideAlert(); stepJevNow(true); });
@@ -224,15 +107,28 @@ function buildDom(mount) {
 
 function setLobbyMode(mode) {
   lobbyMode = mode;
-  el.modeCpu.classList.toggle("on", mode === "cpu");
-  el.modeCpu.setAttribute("aria-selected", String(mode === "cpu"));
-  el.modeOnline.classList.toggle("on", mode === "online");
-  el.modeOnline.setAttribute("aria-selected", String(mode === "online"));
+  for (const [name, button] of [["cpu", el.modeCpu], ["online", el.modeOnline], ["join", el.modeJoin]]) {
+    button.classList.toggle("on", mode === name);
+    button.setAttribute("aria-selected", String(mode === name));
+  }
+  hideAlert();
+  el.onlinePassword.value = el.joinPassword.value = "";
+  el.createBox.hidden = mode === "join";
+  el.joinBox.hidden = mode !== "join";
   el.cpuWrap.hidden = mode !== "cpu";
   el.maxWrap.hidden = mode !== "online";
-  el.onlineCpusWrap.hidden = mode !== "online";
-  el.joinBox.hidden = mode !== "online";
+  el.humansOnlyWrap.hidden = mode !== "online";
+  el.requireApprovalWrap.hidden = mode !== "online";
+  el.onlinePasswordWrap.hidden = mode !== "online";
+  updateOnlineOptions();
   el.createBtn.textContent = mode === "cpu" ? "Deal Hand" : "Create Room";
+}
+
+function updateOnlineOptions() {
+  el.onlineCpusWrap.hidden = lobbyMode !== "online" || el.humansOnly.checked;
+  const maxBots = Number(el.maxSeats.value) - 1;
+  for (const option of el.onlineCpus.options) option.disabled = Number(option.value) > maxBots;
+  if (Number(el.onlineCpus.value) > maxBots) el.onlineCpus.value = String(maxBots);
 }
 
 function showAlert(msg, canRetry = false) {
@@ -288,12 +184,12 @@ function isExpired(r) {
 
 function expireTable() {
   const hadSeat = !!(roomCode || seatToken);
+  const waiting = state?.pending;
   resetForNewTable();
   roomCode = ""; seatToken = ""; state = null;
   if (hadSeat) forgetSeat();
-  pushStateToWasm(null);
   renderUi();
-  if (hadSeat) showAlert("This table session expired. Create or join a room to play again.");
+  if (hadSeat) showAlert(waiting ? "Your request was declined or the room closed." : "Your seat is no longer available. Create or join a room to play again.");
 }
 
 function adoptTable(code, token, nextState) {
@@ -340,22 +236,47 @@ async function enterRoom(path, payload) {
   }
 }
 
+// Reads and immediately clears a password field; whitespace is kept when nonblank.
+function takePassword(input) {
+  const raw = input.value;
+  input.value = "";
+  if (!raw) return { ok: true };
+  if (!raw.trim()) return { ok: false, error: "Password cannot be blank." };
+  if (enc.encode(raw).length > 128) return { ok: false, error: "Password must be at most 128 bytes." };
+  return { ok: true, value: raw };
+}
+
 function createRoom() {
   const online = lobbyMode === "online";
-  return enterRoom("", {
+  const payload = {
     mode: lobbyMode,
     name: el.name.value.trim() || "Player",
     startingStack: Number(el.stack.value) || 1000,
     ...parseBlinds(),
-    cpuCount: online ? Number(el.onlineCpus.value) : Number(el.cpus.value),
     maxSeats: Number(el.maxSeats.value),
-  });
+  };
+  if (online) {
+    const humansOnly = el.humansOnly.checked;
+    const pw = takePassword(el.onlinePassword);
+    if (!pw.ok) return showAlert(pw.error);
+    payload.cpuCount = humansOnly ? 0 : Number(el.onlineCpus.value);
+    payload.requireApproval = el.requireApproval.checked;
+    payload.humansOnly = humansOnly;
+    if (pw.value !== undefined) payload.password = pw.value;
+  } else {
+    payload.cpuCount = Number(el.cpus.value);
+  }
+  return enterRoom("", payload);
 }
 
 function joinRoom() {
   const code = el.joinCode.value.trim().toUpperCase();
   if (!code) return showAlert("Enter a room code first.");
-  return enterRoom("/join", { roomCode: code, name: el.name.value.trim() || "Challenger" });
+  const pw = takePassword(el.joinPassword);
+  if (!pw.ok) return showAlert(pw.error);
+  const payload = { roomCode: code, name: el.name.value.trim() || "Challenger" };
+  if (pw.value !== undefined) payload.password = pw.value;
+  return enterRoom("/join", payload);
 }
 
 async function tableCommand(path, payload) {
@@ -367,7 +288,11 @@ async function tableCommand(path, payload) {
     const r = await apiPost("/api/poker/rooms/" + path, { roomCode, ...payload });
     if (e !== epoch || !active) return;
     if (isExpired(r)) return expireTable();
-    if (!r.ok || !r.data?.state) return showAlert(r.data?.error || "The table did not accept that move.");
+    if (!r.ok || !r.data?.state) {
+      showAlert(r.data?.error || "The table did not accept that move.");
+      if (r.status === 409 || r.status === 403) pollState();
+      return;
+    }
     applyState(r.data.state);
   } catch {
     // The server may have applied the action before the connection dropped.
@@ -384,10 +309,49 @@ function startRoom(fillCpus) { return tableCommand("start", { fillCpus }); }
 function sendAction(action, amount) { return tableCommand("action", { action, amount }); }
 function nextHand(rebuy) { return tableCommand("next", { rebuy }); }
 
+function lobbyAction(action, extra) {
+  if (state?.street === "lobby" && !state.pending)
+    return tableCommand("lobby", { action, expectedRev: state.rev, ...extra });
+}
+
+// Keep focused buttons in place when a poll changes other players.
+function syncRows(container, items, templateId, update) {
+  const old = new Map(Array.from(container.children, row => [row.dataset.key, row]));
+  const template = document.getElementById(templateId);
+  const focused = container.contains(document.activeElement);
+  items.forEach((item, i) => {
+    const key = String(item.id ?? item.idx);
+    const row = old.get(key) || template.content.firstElementChild.cloneNode(true);
+    old.delete(key);
+    row.dataset.key = key;
+    update(row, item);
+    if (row !== container.children[i]) container.insertBefore(row, container.children[i] || null);
+  });
+  for (const row of old.values()) row.remove();
+  if (focused && !container.contains(document.activeElement)) container.focus({ preventScroll: true });
+}
+
+function updateSeatRow(row, s) {
+  const host = s.idx === state.hostSeat;
+  const you = s.idx === state.viewerSeat;
+  row.querySelector(".pk-seat-who").textContent = `Seat ${s.idx + 1} · ${s.name}${host ? " (Host)" : ""}${you ? " (You)" : ""}`;
+  const tag = row.querySelector(".pk-tag");
+  tag.textContent = `${s.isCpu ? "JEV CPU" : "HUMAN"} · ${s.ready ? "READY" : "NOT READY"}`;
+  tag.className = "pk-tag " + (s.ready ? "ok" : "wait");
+  const kick = row.querySelector(".pk-kick");
+  kick.hidden = state.viewerSeat !== state.hostSeat || s.isCpu || host;
+  kick.setAttribute("aria-label", `Kick ${s.name} from seat ${s.idx + 1}`);
+}
+
+function updateRequestRow(row, r) {
+  row.querySelector(".pk-request-name").textContent = r.name;
+  for (const button of row.querySelectorAll("button"))
+    button.setAttribute("aria-label", `${button.textContent} ${r.name}`);
+}
+
 function releaseSeat(code, token) {
   return apiPost("/api/poker/rooms/leave", { roomCode: code }, token).catch(() => {});
 }
-
 
 async function copyInvite() {
   if (!roomCode) return;
@@ -405,9 +369,9 @@ async function leaveTable() {
   const code = roomCode, token = seatToken;
   resetForNewTable();
   hideAlert();
+  el.onlinePassword.value = el.joinPassword.value = "";
   roomCode = ""; seatToken = ""; state = null;
   forgetSeat();
-  pushStateToWasm(null);
   renderUi();
   if (code && token) await releaseSeat(code, token);
 }
@@ -423,12 +387,13 @@ async function leaveAndExit() {
 function stopTimers() {
   clearTimeout(pollTimer); pollTimer = 0;
   clearTimeout(stepTimer); stepTimer = 0;
-  clearTimeout(recoverTimer); recoverTimer = 0;
 }
 
 function shouldDriveJev() {
-  if (!state || !active || state.awaitingJev === "none") return false;
+  if (!state || !active || state.pending || state.street === "lobby") return false;
+  if (!state.awaitingJev || state.awaitingJev === "none" || state.viewerSeat === 255) return false;
   if (state.mode === "cpu") return true;
+  if (!Array.isArray(state.seats)) return false;
   if (state.viewerSeat === state.hostSeat) return true;
   const hostSeat = state.seats[state.hostSeat];
   return !(hostSeat && hostSeat.occupied && !hostSeat.isCpu);
@@ -441,13 +406,13 @@ function scheduleLoops() {
   if (shouldDriveJev() && !stepping && (el.alert.hidden || el.retry.hidden) && !state.jevStats?.inFlight && !state.jevStats?.retryRequired) {
     stepTimer = setTimeout(stepJevNow, 380);
   }
-  if (state.mode === "online" || state.jevStats?.inFlight) {
+  if (state.mode === "online" || state.pending || state.jevStats?.inFlight) {
     pollTimer = setTimeout(pollState, 850);
   }
 }
 
 async function stepJevNow(retry = false) {
-  if (!active || !roomCode || !seatToken || !state || state.awaitingJev === "none" || stepping) return;
+  if (!active || !roomCode || !seatToken || !state || state.pending || state.street === "lobby" || !state.awaitingJev || state.awaitingJev === "none" || stepping) return;
   const e = epoch, code = roomCode, token = seatToken;
   stepping = true;
   const expectedRev = state.rev;
@@ -488,7 +453,9 @@ async function pollState() {
       if (!data.unchanged && data.state && applyState(data.state, false, e)) return;
     }
   } catch (err) {}
-  if (e === epoch && active) scheduleLoops();
+  if (e !== epoch || !active) return;
+  if (restoring) pollTimer = setTimeout(pollState, 1500);
+  else scheduleLoops();
 }
 
 function applyState(nextState, suppressLoops, expectEpoch) {
@@ -507,8 +474,8 @@ function applyState(nextState, suppressLoops, expectEpoch) {
 }
 
 function pushStateToWasm(st) {
-  if (!x || !st) return;
-  const data = enc.encode(JSON.stringify(st));
+  if (!x || st?.pending) return;
+  const data = enc.encode(JSON.stringify(st || { seats: [] }));
   const p = x.blood_alloc(data.length, 16) >>> 0;
   if (!p) return;
   memBytes(p, data.length).set(data);
@@ -519,12 +486,7 @@ function pushStateToWasm(st) {
 
 function applyPreset(kind) {
   if (!state || !state.legal || !state.legal.canRaise) return;
-  const { minRaiseTo, maxBetTo, toCall } = state.legal;
-  let target = minRaiseTo;
-  if (kind === "half") target = state.currentBet + Math.round((state.pot + toCall) * 0.5);
-  else if (kind === "pot") target = state.currentBet + state.pot + toCall;
-  else if (kind === "all") target = maxBetTo;
-  raiseVal = Math.max(minRaiseTo, Math.min(maxBetTo, target));
+  raiseVal = state.legal[kind];
   el.slider.value = String(raiseVal);
   updateRaiseButton();
 }
@@ -535,28 +497,108 @@ function updateRaiseButton() {
   el.raise.textContent = `${verb} ${raiseVal} chips (R)`;
 }
 
+function renderPending() {
+  el.lobby.hidden = false;
+  el.setupPanel.hidden = true;
+  el.waitPanel.hidden = true;
+  el.pendingPanel.hidden = false;
+  el.pendingCode.textContent = state.code || "";
+  el.controls.hidden = true;
+  el.raiseBar.hidden = true;
+  el.nextBar.hidden = true;
+  el.status.classList.remove("hot");
+  el.status.textContent = "Waiting for host approval.";
+  el.handInfo.textContent = "";
+}
+
+function renderFlags() {
+  const flags = [];
+  if (state.locked) flags.push(["LOCKED", "lock"]);
+  if (state.passwordProtected) flags.push(["PASSWORD", "hot"]);
+  if (state.requireApproval) flags.push(["APPROVAL", ""]);
+  flags.push([state.humansOnly ? "HUMANS ONLY" : "BOTS ALLOWED", ""]);
+  el.waitFlags.replaceChildren(...flags.map(([text, cls]) => {
+    const span = document.createElement("span");
+    span.className = "pk-flag" + (cls ? " " + cls : "");
+    span.textContent = text;
+    return span;
+  }));
+  el.waitFlags.hidden = false;
+}
+
+function renderLobby() {
+  el.lobby.hidden = false;
+  el.setupPanel.hidden = true;
+  el.pendingPanel.hidden = true;
+  el.waitPanel.hidden = false;
+  el.waitCode.textContent = state.code;
+  const isHost = state.viewerSeat === state.hostSeat;
+  const requests = state.requests;
+  const focusInRequests = el.requestsWrap.contains(document.activeElement);
+  renderFlags();
+  el.requestsWrap.hidden = !requests.length;
+  el.requestsTitle.textContent = `Join Requests (${requests.length})`;
+  syncRows(el.requestsList, requests, "pk-request-template", updateRequestRow);
+  syncRows(el.waitSeats, state.seats.filter(s => s.occupied), "pk-seat-template", updateSeatRow);
+  if (focusInRequests && (el.requestsWrap.hidden || !el.requestsList.contains(document.activeElement)))
+    el.waitSeats.focus({ preventScroll: true });
+
+  el.startBtn.hidden = !isHost;
+  el.lockBtn.hidden = !isHost;
+  el.readyBtn.hidden = isHost;
+  el.startFillBtn.hidden = state.canFillCpus === undefined;
+  if (isHost) {
+    el.startBtn.disabled = !state.canStart;
+    el.startFillBtn.disabled = !state.canFillCpus;
+    el.lockBtn.textContent = state.locked ? "Unlock Room" : "Lock Room";
+    el.lockBtn.setAttribute("aria-pressed", String(!!state.locked));
+    if (requests.length) el.waitNote.textContent = `${requests.length} join ${requests.length === 1 ? "request awaits" : "requests await"} your approval. Resolve before starting.`;
+    else if (state.canFillCpus) el.waitNote.textContent = "Share the room code, or fill open seats with Jev CPUs when you are ready.";
+    else el.waitNote.textContent = state.locked ? "The room is locked. Unlock it to accept new players, or start when everyone is ready." : "Share the room code. Start when at least two players are ready.";
+  } else {
+    const isReady = state.seats[state.viewerSeat].ready;
+    el.readyBtn.textContent = isReady ? "Cancel Ready" : "Ready";
+    el.readyBtn.classList.toggle("primary", !isReady);
+    el.readyBtn.setAttribute("aria-pressed", String(isReady));
+    el.waitNote.textContent = state.locked ? "The host has locked the room. Toggle Ready when you are set." : "Waiting for the host to start. Toggle Ready when you are set.";
+  }
+  el.controls.hidden = true;
+  el.raiseBar.hidden = true;
+  el.nextBar.hidden = true;
+  el.status.classList.remove("hot");
+  el.status.textContent = "Online waiting room.";
+  el.handInfo.textContent = `${state.smallBlind}/${state.bigBlind} chips`;
+}
+
 function renderUi() {
+  if (!state || state.pending) pushStateToWasm(null);
   if (!state) {
     el.lobby.hidden = restoring;
     ledgerOpen = false;
     el.ledger.hidden = true;
     el.ledgerList.replaceChildren();
+    el.cv.setAttribute("aria-label", "Bloody Poker table");
     el.jevStats.hidden = true;
     el.setupPanel.hidden = false;
     el.waitPanel.hidden = true;
+    el.pendingPanel.hidden = true;
+    el.waitSeats.replaceChildren();
+    el.requestsList.replaceChildren();
+    el.waitFlags.replaceChildren();
+    el.requestsWrap.hidden = true;
     el.roomPill.hidden = true;
     el.controls.hidden = true;
     el.raiseBar.hidden = true;
     el.nextBar.hidden = true;
     el.status.classList.remove("hot");
-    el.status.textContent = restoring ? "Reconnecting to your table..." : "Choose Vs Jev CPUs or an Online Room.";
+    el.status.textContent = restoring ? "Reconnecting to your table..." : "Play solo, host a room or join one.";
     el.handInfo.textContent = "";
     return;
   }
 
   el.roomPill.hidden = false;
   el.roomPill.textContent = "ROOM " + state.code;
-  el.jevPill.classList.toggle("live", state.awaitingJev !== "none");
+  el.jevPill.classList.toggle("live", !!state.awaitingJev && state.awaitingJev !== "none");
   if (state.lastJev && state.lastJev.model) {
     el.jevPill.textContent = `${state.lastJev.model} · ${state.lastJev.confidence}%`;
   } else {
@@ -567,44 +609,19 @@ function renderUi() {
   el.jevStats.hidden = !stats || !stats.requests;
   el.jevStats.textContent = el.jevStats.hidden ? "" :
     `Jev: ${stats.requests} ${stats.requests === 1 ? "request" : "requests"} · ${stats.totalMs} ms total · ${stats.lastMs} ms last${stats.failures ? ` · ${stats.failures} failed` : ""}`;
-  el.ledgerList.innerHTML = "";
-  for (const line of (state.log || []).slice().reverse()) {
+  const logLines = (state.log || []).slice().reverse().map(line => {
     const li = document.createElement("li");
     li.textContent = line;
-    el.ledgerList.append(li);
-  }
+    return li;
+  });
+  el.ledgerList.replaceChildren(...logLines);
 
-  if (state.street === "lobby") {
-    el.lobby.hidden = false;
-    el.setupPanel.hidden = true;
-    el.waitPanel.hidden = false;
-    el.waitCode.textContent = state.code;
-    el.waitSeats.innerHTML = "";
-    for (const s of state.seats) {
-      if (!s.occupied) continue;
-      const row = document.createElement("div");
-      row.className = "pk-seat-row";
-      const left = document.createElement("span");
-      left.textContent = `Seat ${s.idx + 1} · ${s.name}${s.idx === state.hostSeat ? " (Host)" : ""}`;
-      const right = document.createElement("span");
-      right.textContent = s.isCpu ? "JEV CPU" : "HUMAN";
-      row.append(left, right);
-      el.waitSeats.append(row);
-    }
-    const isHost = state.viewerSeat === state.hostSeat;
-    el.startBtn.hidden = !isHost;
-    el.startFillBtn.hidden = !isHost;
-    el.waitNote.textContent = isHost ? "Start when ready, or fill remaining open seats with Jev CPUs." : "Waiting for the room host to start the hand.";
-    el.controls.hidden = true;
-    el.raiseBar.hidden = true;
-    el.nextBar.hidden = true;
-    el.status.classList.remove("hot");
-    el.status.textContent = "Online waiting room.";
-    el.handInfo.textContent = `${state.smallBlind}/${state.bigBlind} chips`;
-    return;
-  }
+  if (state.pending || state.viewerSeat === 255) return renderPending();
+  if (state.street === "lobby") return renderLobby();
 
+  el.pendingPanel.hidden = true;
   el.lobby.hidden = true;
+  el.cv.setAttribute("aria-label", `Bloody Poker table. Pot: ${state.pot} ${state.pot === 1 ? "chip" : "chips"}.`);
   el.handInfo.textContent = `Hand #${state.handNo} · ${state.street.toUpperCase()} · ${state.smallBlind}/${state.bigBlind} chips`;
 
   if (state.street === "showdown") {
@@ -626,12 +643,11 @@ function renderUi() {
   el.call.disabled = !isMyTurn || (!lg.canCheck && lg.toCall <= 0);
   el.call.textContent = !isMyTurn ? "Call (C)" : lg.canCheck ? "Check (C)" : `Call ${lg.toCall || 0} chips (C)`;
   el.raise.disabled = !isMyTurn || !lg.canRaise;
-  el.allin.disabled = !isMyTurn || (!lg.canRaise && lg.toCall < state.seats[state.viewerSeat].stack);
+  el.allin.disabled = !lg.canAllIn;
   el.raiseBar.hidden = !isMyTurn || !lg.canRaise;
   if (isMyTurn && lg.canRaise) {
     el.slider.min = String(lg.minRaiseTo);
     el.slider.max = String(lg.maxBetTo);
-    el.slider.step = String(Math.max(1, state.smallBlind));
     if (raiseVal < lg.minRaiseTo || raiseVal > lg.maxBetTo) raiseVal = lg.minRaiseTo;
     el.slider.value = String(raiseVal);
     updateRaiseButton();
@@ -655,7 +671,7 @@ function renderUi() {
 }
 
 function onKeyDown(e) {
-  if (!active || !state || document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT") return;
+  if (!active || !state || state.street === "lobby" || document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT") return;
   if (state.street === "showdown" && e.code === "Enter" && state.canNext) {
     e.preventDefault();
     nextHand(false);
@@ -717,19 +733,19 @@ function loop(now) {
 
 async function init(cfg) {
   host = cfg;
-  buildDom(cfg.mount);
-  const [wasmRes, fontRes] = await Promise.all([
+  const [wasmRes, fontRes, panel] = await Promise.all([
     fetch(new URL("poker.wasm", cfg.base)),
     fetch(new URL("text.sdf", cfg.base)),
+    fetch(new URL("poker.html", cfg.base)),
   ]);
+  if (!panel.ok) throw new Error("poker.html HTTP " + panel.status);
   if (!wasmRes.ok) throw new Error("poker.wasm HTTP " + wasmRes.status);
   const { instance } = await WebAssembly.instantiate(await wasmRes.arrayBuffer(), {});
   x = instance.exports;
   if (x.__wasm_call_ctors) x.__wasm_call_ctors();
   h = x.poker_create();
-  smallPtr = x.blood_alloc(512, 16) >>> 0;
   auPtr = x.blood_alloc(SOUND_FRAMES * 8, 16) >>> 0;
-  if (!smallPtr || !auPtr) throw new Error("poker.wasm alloc failed");
+  if (!auPtr) throw new Error("poker.wasm alloc failed");
   if (fontRes.ok) {
     const fbytes = new Uint8Array(await fontRes.arrayBuffer());
     const fp = x.blood_alloc(fbytes.length, 16) >>> 0;
@@ -739,30 +755,10 @@ async function init(cfg) {
       x.blood_free(fp, fbytes.length);
     }
   }
+  // Only the immutable same-origin template is markup. Player names use textContent.
+  cfg.mount.innerHTML = await panel.text();
+  bindControls(cfg.mount);
   updateMuteLabel();
-}
-
-async function recoverSeat(e) {
-  const code = roomCode, token = seatToken;
-  if (!code || !token) return;
-  try {
-    const res = await fetch(`/api/poker/rooms/state?code=${encodeURIComponent(code)}`, {
-      signal: AbortSignal.timeout?.(10000), headers: { "X-Seat-Token": token },
-    });
-    if (e !== epoch || !active || roomCode !== code) return;
-    let data = null;
-    try { data = await res.json(); } catch (err) { data = null; }
-    if (e !== epoch || !active || roomCode !== code) return;
-    if (isExpired(res)) return expireTable();
-    if (!res.ok || !data || !data.state) throw new Error("recovery failed");
-    applyState(data.state, false, e);
-  } catch (err) {
-    if (e !== epoch || !active || roomCode !== code) return;
-    clearTimeout(recoverTimer);
-    recoverTimer = setTimeout(() => {
-      if (e === epoch && active && roomCode === code) recoverSeat(e);
-    }, 1500);
-  }
 }
 
 function open(joinCode) {
@@ -784,13 +780,13 @@ function open(joinCode) {
     state = null;
     restoring = true;
     renderUi();
-    recoverSeat(epoch);
+    pollState();
     if (wanted && wanted !== roomCode) showAlert("Finish or leave your current table before joining another room.");
   } else {
     roomCode = ""; seatToken = ""; state = null;
-    if (joinCode) {
-      setLobbyMode("online");
-      el.joinCode.value = joinCode;
+    if (wanted) {
+      setLobbyMode("join");
+      el.joinCode.value = wanted;
     }
     renderUi();
   }

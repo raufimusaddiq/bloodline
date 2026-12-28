@@ -308,7 +308,7 @@ write them plainly. A Wasm trap ends the session with a crash message.
 
 ## Board games: Bloody Poker (`poker.wasm`, on demand)
 
-`poker.wasm`, `poker.js`, and `poker.css` are **not** referenced by `index.html`. They are fetched
+`poker.wasm`, `poker.html`, `poker.js`, and `poker.css` are **not** referenced by `index.html`. They are fetched
 lazily from `/v/<version>/` only when the user opens **Board games → Bloody Poker** (or visits
 `/?poker=<CODE>`). `poker.wasm` instantiates with `{}` (zero imports).
 
@@ -332,13 +332,45 @@ Authoritative room endpoints in `server/poker_api.blood` (all responses enforce 
 CSP headers and `Cache-Control: no-store`):
 
 - `POST /api/poker/rooms` — create Vs CPU or Online room
-- `POST /api/poker/rooms/join` — join Online room by `roomCode`
+- `POST /api/poker/rooms/join` — join an online room by `roomCode` and optional `password`
+- `POST /api/poker/rooms/lobby` — manage requests, seats, readiness and admission
 - `POST /api/poker/rooms/start` — host starts hand (optional `fillCpus`)
 - `POST /api/poker/rooms/action` — submit human action (`fold`/`check`/`call`/`bet`/`raise`/`allin`)
 - `POST /api/poker/rooms/step` — request one CPU decision or one Bandar draw
 - `POST /api/poker/rooms/next` — deal next hand (optional `rebuy`)
 - `GET /api/poker/rooms/state?code=<code>&rev=<rev>` — seat-scoped table view (`hole: null` for every other seat until showdown; folded seats stay hidden)
 - `POST /api/poker/rooms/leave` — release a seat and transfer host duties if necessary. Leaving folds a live hand; an all-in hand remains eligible until settlement.
+
+### Private rooms
+
+Online lobbies start with `requireApproval: true` and `humansOnly: true` by default.
+An explicit nonzero `cpuCount` opts into bots unless `humansOnly: true` is also set, which
+is rejected. In humans-only mode `fillCpus` is refused, and a solo host cannot start a game.
+The host is ready by starting; each seated guest must choose Ready. The host can explicitly
+fill open seats in rooms that allow bots.
+
+Room passwords are optional, nonblank UTF-8 text up to 128 bytes when set. The server
+stores only a salted Argon2id verifier in memory. It runs up to two password jobs at
+a time and allows six failed joins per room in a 30-second window. Blood’s standard
+cryptography is pre-alpha and unaudited. Use a unique game password and HTTPS outside localhost. The room code
+is the only part of an invitation that goes into a URL. Passwords go only in the create/join
+POST body. Never put the password or the seat token in a log, invite, or Jev request.
+
+`/join` returns a normal seat with HTTP 200, or HTTP 202 with `seat: 255` and `state.pending`
+while waiting for host approval. Pending players see only the waiting status; poll `/state`
+with the returned `X-Seat-Token` to receive the assigned seat on approval. `/leave` cancels
+a pending request. A revoked token can no longer read state or act. Reloading the same tab
+resumes the existing request or seat without resending the password.
+
+`POST /api/poker/rooms/lobby` requires `roomCode`, `expectedRev`, and `action`. Only the host
+sees the pending `requests` list. Each entry contains a display name and `id`, never a token.
+Use `requestId` for `approve` or `reject`, `seat` for `kick`, or `lock` / `unlock` for new
+admissions. Guests use `action: "ready"` with a boolean `ready`. Guests can confirm from the same lobby snapshot.
+Host actions require the latest revision or return 409; refresh before repeating them. Lobby changes stop when the host deals.
+All wagers, stacks and pots are integer chip counts. Blood supplies `legal.canAllIn` and,
+when raising is legal, `legal.halfPotTo` and `legal.potTo`. These are total bets for the street.
+The host sees `canFillCpus` only in a lobby with open seats and bots enabled.
+The browser binds these values to the controls in `poker.html`.
 
 ### Jev and room state
 

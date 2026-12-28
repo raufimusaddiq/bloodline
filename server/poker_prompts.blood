@@ -248,8 +248,7 @@ pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
     }
     if legal.can_raise {
         let min_r = legal.min_raise_to
-        let pot_target = t.current_bet + t.pot + legal.to_call
-        let pot_r = if pot_target < min_r { min_r } else if pot_target > legal.max_bet_to { legal.max_bet_to } else { pot_target }
+        let pot_r = pot_raise_to(t, legal, false)
         if t.current_bet == 0 {
             choices.push(JevChoice { key: "bet_small", desc: "Lead out with a minimum play chip bet of ${min_r}." })
             if pot_r > min_r && pot_r < legal.max_bet_to {

@@ -1,0 +1,140 @@
+/// HTTP lobby contract: private defaults, approval, host controls and stale revisions.
+namespace server
+priv fn lb_flag(body: str, key: str) -> bool {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return false }
+    let .Some(st) = doc.root().get("state") else { return false }
+    json_bool(st, key, false)
+}
+priv fn lb_state_str(body: str, key: str) -> str {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return "" }
+    let .Some(st) = doc.root().get("state") else { return "" }
+    json_str(st, key, "")
+}
+priv fn lb_seat_flag(body: str, seat: u64, key: str) -> bool {
+    let doc = std.json.Doc.parse(body) catch { std.json.Bad { .. } => return false }
+    let .Some(st) = doc.root().get("state") else { return false }
+    let .Some(seats) = st.get("seats") else { return false }
+    let .Some(sn) = seats.at(seat) else { return false }
+    json_bool(sn, key, false)
+}
+test "private lobby defaults, pending privacy, approval and ready start gates" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let cr = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Host\",\"maxSeats\":4}")
+        assert cr.status == 201
+        let cb = test_resp_str(cr)
+        let code = json_extract_code(cb)
+        let th = json_extract_token(cb)
+        assert lb_flag(cb, "requireApproval") && lb_flag(cb, "humansOnly") && lb_seat_flag(cb, 0, "ready")
+        assert !lb_flag(cb, "locked") && !lb_flag(cb, "passwordProtected") && !lb_flag(cb, "canStart")
+        let jr = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Guest\"}")
+        assert jr.status == 202
+        let jb = test_resp_str(jr)
+        let tg = json_extract_token(jb)
+        assert rt_field(jb, "roomCode") == code && rt_u64(jb, "seat") == 255
+        assert lb_flag(jb, "pending") && lb_state_str(jb, "code") == code && lb_state_str(jb, "mode") == "online" && lb_state_str(jb, "street") == "lobby" && jb.contains("\"viewerSeat\":255")
+        assert !jb.contains("\"seats\"") && !jb.contains("\"requests\"") && !jb.contains("\"requireApproval\"")
+        let pp = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tg}")
+        assert pp.status == 200 && lb_flag(test_resp_str(pp), "pending")
+        let hp = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${th}")
+        let hb = test_resp_str(hp)
+        assert hp.status == 200 && !lb_flag(hb, "canStart") && !hb.contains(tg)
+        let hd = std.json.Doc.parse(hb)?
+        let .Some(hs) = hd.root().get("state") else { assert false; return }
+        let .Some(rq) = hs.get("requests") else { assert false; return }
+        let .Some(r0) = rq.at(0) else { assert false; return }
+        assert json_u64(r0, "id", 0) == 1 && json_str(r0, "name", "") == "Guest" && rq.at(1) is .None
+        let ap = http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"action\":\"approve\",\"requestId\":1,\"expectedRev\":${rt_state_rev(hb)}}")
+        assert ap.status == 200
+        let ab = test_resp_str(ap)
+        assert lb_seat_flag(ab, 1, "occupied") && !lb_seat_flag(ab, 1, "ready") && !lb_flag(ab, "canStart")
+        let gp = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tg}")
+        let gb = test_resp_str(gp)
+        assert gp.status == 200 && lb_state_str(gb, "street") == "lobby" && !lb_flag(gb, "pending") && gb.contains("\"viewerSeat\":1")
+        assert http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\"}").status != 200
+        let rd = http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${tg}", "{\"roomCode\":\"${code}\",\"action\":\"ready\",\"ready\":true,\"expectedRev\":${rt_state_rev(gb)}}")
+        assert rd.status == 200 && lb_seat_flag(test_resp_str(rd), 1, "ready") && !lb_flag(test_resp_str(rd), "canStart")
+        assert lb_flag(test_resp_str(http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${th}")), "canStart")
+        let st = http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\"}")
+        assert st.status == 200 && lb_state_str(test_resp_str(st), "street") != "lobby"
+    }
+}
+test "lock blocks joins while reject and kick revoke old tokens and stale revisions fail" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let cr = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Host\",\"maxSeats\":4}")
+        assert cr.status == 201
+        let cb = test_resp_str(cr)
+        let code = json_extract_code(cb)
+        let th = json_extract_token(cb)
+        let ja = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Ann\"}")
+        let jb = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Bob\"}")
+        assert ja.status == 202 && jb.status == 202
+        let ta = json_extract_token(test_resp_str(ja))
+        let tb = json_extract_token(test_resp_str(jb))
+        let hp = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${th}")
+        let hb = test_resp_str(hp)
+        let hd = std.json.Doc.parse(hb)?
+        let .Some(hs) = hd.root().get("state") else { assert false; return }
+        let .Some(rq) = hs.get("requests") else { assert false; return }
+        let .Some(r0) = rq.at(0) else { assert false; return }
+        let .Some(r1) = rq.at(1) else { assert false; return }
+        assert json_u64(r0, "id", 0) == 1 && json_str(r0, "name", "") == "Ann" && json_u64(r1, "id", 0) == 2 && json_str(r1, "name", "") == "Bob" && rq.at(2) is .None && !hb.contains(ta) && !hb.contains(tb)
+        let rev0 = rt_state_rev(hb)
+        let ap = http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"action\":\"approve\",\"requestId\":2,\"expectedRev\":${rev0}}")
+        let ab = test_resp_str(ap)
+        assert ap.status == 200 && lb_seat_flag(ab, 1, "occupied")
+        let rev1 = rt_state_rev(ab)
+        assert http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${tb}", "{\"roomCode\":\"${code}\",\"action\":\"lock\",\"expectedRev\":${rev1}}").status == 403
+        let lk = http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"action\":\"lock\",\"expectedRev\":${rev1}}")
+        let lb = test_resp_str(lk)
+        assert lk.status == 200 && lb_flag(lb, "locked")
+        let rev2 = rt_state_rev(lb)
+        let jc = http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Cal\"}")
+        assert jc.status == 409 && !test_resp_str(jc).contains("seatToken")
+        assert http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"action\":\"unlock\",\"expectedRev\":${rev1}}").status == 409
+        let hp2 = test_resp_str(http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${th}"))
+        assert lb_flag(hp2, "locked") && rt_state_rev(hp2) == rev2
+        let rj = http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"action\":\"reject\",\"requestId\":1,\"expectedRev\":${rev2}}")
+        assert rj.status == 200
+        let rjb = test_resp_str(rj)
+        assert http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${ta}").status == 401
+        let kk = http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"action\":\"kick\",\"seat\":1,\"expectedRev\":${rt_state_rev(rjb)}}")
+        let kb = test_resp_str(kk)
+        assert kk.status == 200 && !lb_seat_flag(kb, 1, "occupied")
+        assert http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tb}").status == 401
+        assert http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${tb}", "{\"roomCode\":\"${code}\",\"action\":\"ready\",\"ready\":true,\"expectedRev\":${rt_state_rev(kb)}}").status == 401
+        let ul = http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"action\":\"unlock\",\"expectedRev\":${rt_state_rev(kb)}}")
+        assert ul.status == 200 && !lb_flag(test_resp_str(ul), "locked")
+        assert http.call(http.Method.Post, "/api/poker/rooms/join", "", "{\"roomCode\":\"${code}\",\"name\":\"Cal\"}").status == 202
+    }
+}
+test "humans-only blocks bots and fillCpus and lobby mutations stop after start" {
+    let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
+    defer std.sync.Shared.release_mutex(move rooms)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, NoopSystemOne, StaticSite(server_site(server_test_files()), rooms) } {
+        let cr = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Host\",\"maxSeats\":3}")
+        assert cr.status == 201
+        let cb = test_resp_str(cr)
+        let code = json_extract_code(cb)
+        let th = json_extract_token(cb)
+        assert lb_flag(cb, "humansOnly")
+        assert http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\"}").status != 200
+        assert http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${th}", "{\"roomCode\":\"${code}\",\"fillCpus\":true}").status != 200
+        let hp = test_resp_str(http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${th}"))
+        assert lb_state_str(hp, "street") == "lobby" && !lb_seat_flag(hp, 1, "occupied") && !lb_flag(hp, "canStart")
+        let cr2 = http.call(http.Method.Post, "/api/poker/rooms", "", "{\"mode\":\"online\",\"name\":\"Host\",\"maxSeats\":3,\"humansOnly\":false}")
+        assert cr2.status == 201
+        let cb2 = test_resp_str(cr2)
+        let code2 = json_extract_code(cb2)
+        let th2 = json_extract_token(cb2)
+        assert !lb_flag(cb2, "humansOnly")
+        assert http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${th2}", "{\"roomCode\":\"${code2}\"}").status != 200
+        let fill = http.call(http.Method.Post, "/api/poker/rooms/start", "X-Seat-Token: ${th2}", "{\"roomCode\":\"${code2}\",\"fillCpus\":true}")
+        let fb = test_resp_str(fill)
+        assert fill.status == 200 && lb_state_str(fb, "street") != "lobby" && lb_seat_flag(fb, 1, "occupied") && lb_seat_flag(fb, 1, "isCpu") && lb_seat_flag(fb, 1, "ready")
+        assert http.call(http.Method.Post, "/api/poker/rooms/lobby", "X-Seat-Token: ${th2}", "{\"roomCode\":\"${code2}\",\"action\":\"lock\",\"expectedRev\":${rt_state_rev(fb)}}").status == 409
+    }
+}

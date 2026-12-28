@@ -339,11 +339,6 @@
   text-align: center;
 }
 
-.pk-divider {
-  margin: 18px 0;
-  border: 0;
-  border-top: 1px solid #2b2926;
-}
 
 .pk-seat-list {
   display: flex;
@@ -418,6 +413,164 @@
   flex-direction: column;
   gap: 5px;
   color: var(--fg);
+}
+
+/* Private lobby controls: thin engraved tags on the dark Bloodline surface. */
+.pk-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.pk-check input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pk-check input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.pk-check span {
+  color: var(--white);
+  line-height: 1.3;
+}
+
+.pk-field input:disabled,
+.pk-field select:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pk-field[hidden],
+.pk-btn[hidden],
+.pk-check[hidden],
+.pk-lobby-flags[hidden],
+.pk-requests[hidden] {
+  display: none;
+}
+
+.pk-lobby-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.pk-flag {
+  padding: 3px 7px;
+  border: 1px solid #2b2926;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.pk-flag.hot {
+  border-color: var(--accent);
+  color: var(--white);
+}
+
+.pk-flag.lock {
+  border-color: #6b242f;
+  color: var(--white);
+}
+
+.pk-requests {
+  margin: 0 0 14px;
+}
+
+.pk-section-title {
+  margin: 0 0 8px;
+  font-family: var(--head);
+  font-weight: 500;
+  font-size: 15px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--white);
+}
+
+.pk-request-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px;
+  border-bottom: 1px solid #2b2926;
+}
+
+.pk-request-name {
+  flex: 1 1 110px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--white);
+  overflow-wrap: anywhere;
+}
+
+.pk-request-row .pk-btn {
+  flex: 0 0 auto;
+}
+
+.pk-seat-row {
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pk-seat-who {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pk-seat-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.pk-tag {
+  padding: 3px 6px;
+  border: 1px solid #2b2926;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.pk-tag.ok {
+  border-color: #6b242f;
+  color: var(--white);
+}
+
+.pk-tag.wait {
+  color: var(--fg);
+}
+
+.pk-seat-list:focus,
+.pk-request-list:focus {
+  outline: none;
+}
+
+.pk-seat-list:focus-visible,
+.pk-request-list:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
 }
 
 #pk-dock {
@@ -602,5 +755,5 @@
 @media (max-width: 400px) {
   #pk-hand-info { white-space: normal; text-align: right; }
   .pk-modes { gap: 4px; }
-  .pk-mode { padding-inline: 4px; }
+  .pk-mode { padding-inline: 4px; font-size: 12px; letter-spacing: 0.04em; }
 }

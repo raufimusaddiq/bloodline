@@ -109,3 +109,19 @@ test "a short blind keeps the full bring-in until only one caller remains" {
     assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
     assert t.pot == 30 && t.pending_bandar is .Some(_)
 }
+
+test "chip presets include the call, round odd chips up, and respect short stacks" {
+    let t = bet_make(2)
+    assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+    let a = seat_legal_actions(t, 0)
+    assert pot_raise_to(t, a, false) == 60
+    assert pot_raise_to(t, a, true) == 40
+    assert table_view_json(t, 0).contains("\"potTo\":60")
+    assert !table_view_json(t, 1).contains("\"potTo\"")
+    t.pot += 1
+    assert pot_raise_to(t, a, true) == 41
+    t.seats[0].stack = 25
+    let short = seat_legal_actions(t, 0)
+    assert pot_raise_to(t, short, false) == 35
+    assert pot_raise_to(t, short, true) == 35
+}

@@ -2,7 +2,7 @@ namespace server
 
 priv fn server_test_files() -> Vec<Vec<u8>> {
     let files: Vec<Vec<u8>> = [std.bytes.of_str("<script src=\"/v/__V__/app.js\"></script>")]
-    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "nes", "snes", "gbc", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "gl", "poker-css", "poker-js", "poker-wasm", "og"] {
+    for name in ["css", "app", "glue", "worker", "worklet", "unpack-js", "psx", "gba", "nes", "snes", "gbc", "unpack", "menu", "kinky", "condensed", "bold", "ofl", "text", "icon", "touch", "gl", "poker-css", "poker-js", "poker-wasm", "poker-html", "og"] {
         files.push(std.bytes.of_str(name))
     }
     // long and repetitive, so that gzip shortens it
@@ -53,7 +53,7 @@ test "loads every file from disk" {
             std.sys.Fs.write(std.path.join(tmp.path(), name), std.bytes.of_str(name))?
         }
         let site: Site = server_load(tmp.path())?
-        assert site.assets.len() == 26
+        assert site.assets.len() == 27
         assert site.assets[14].kind == "font/woff2"
         assert site.assets[6].name == "unpack.js"
         assert site.assets[6].kind == "text/javascript; charset=utf-8"
@@ -71,7 +71,8 @@ test "loads every file from disk" {
         assert site.assets[23].name == "poker.js"
         assert site.assets[24].name == "poker.wasm"
         assert site.assets[24].plain.len() == 0
-        assert site.assets[25].name == "og.png"
+        assert site.assets[25].name == "poker.html"
+        assert site.assets[26].name == "og.png"
     }
 }
 
@@ -117,6 +118,12 @@ test "page is revalidated, versioned files are kept, old versions are gone" {
         assert (poker_core.header("content-type") ?? "") == "application/wasm"
         assert (poker_core.header("cache-control") ?? "") == FOREVER
         assert server_test_body(poker_core) == std.bytes.of_str("poker-wasm")
+
+        let panel = http.call(http.Method.Get, "/v/${version}/poker.html")
+        assert panel.status == 200
+        assert (panel.header("content-type") ?? "") == "text/html; charset=utf-8"
+        assert (panel.header("cache-control") ?? "") == FOREVER
+        assert server_test_body(panel) == std.bytes.of_str("poker-html")
 
         let poker_js: http.Response = http.call(http.Method.Get, "/v/${version}/poker.js")
         assert poker_js.status == 200
