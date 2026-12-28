@@ -5,3 +5,7 @@ dist/
 # scratch
 scratch/
 *.log
+# Local server configuration
+.env
+.env.*
+*.env

@@ -111,7 +111,7 @@ pub fn poker_fresh_deck() -> Vec<u8> {
     deck
 }
 
-/// Cryptographically seeded Fisher-Yates shuffle.
+/// Fisher-Yates shuffle using a fresh seed for every draw.
 pub fn poker_shuffle_deck(mut deck: Vec<u8>) needs { std.sys.Random } {
     let rng = std.rand.seeded(poker_random_u64())
     if deck.len() < 2 { return }

@@ -16,7 +16,7 @@ services:
     pids_limit: 64
     cpus: 0.5
     environment:
-      SYSTEMONE_URL: "${SYSTEMONE_URL:-http://literouter:20128/v1/systemone}"
+      SYSTEMONE_URL: "http://literouter:20128/v1/systemone"
       SYSTEMONE_API_KEY: "${SYSTEMONE_API_KEY:-}"
       SYSTEMONE_MODEL: "${SYSTEMONE_MODEL:-jev-latest}"
     logging:

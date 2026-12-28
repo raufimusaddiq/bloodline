@@ -176,11 +176,11 @@ test "SystemOne.Http sends exact /v1/systemone payload and rejects invalid choic
     let stub = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(
             http.Method.Post,
-            http.StubMatch.Url { url: "http://mock-jev:20128/v1/systemone" },
+            http.StubMatch.Url { url: "http://127.0.0.1:20128/v1/systemone" },
             200,
             "{\"model\":\"jev-latest\",\"answers\":{\"action\":{\"type\":\"choice\",\"choice\":\"call\",\"probabilities\":{\"fold\":0.1,\"call\":0.9},\"confidence\":0.91}}}",
         ))
-    let cfg = JevConfig { url: "http://mock-jev:20128/v1/systemone", api_key: "secret-key", model: "jev-latest" }
+    let cfg = JevConfig { url: "http://127.0.0.1:20128/v1/systemone", api_key: "secret-key", model: "jev-latest" }
     let req = JevRequest {
         role: "cpu",
         actor: "The Butcher",
@@ -201,11 +201,11 @@ test "SystemOne.Http sends exact /v1/systemone payload and rejects invalid choic
     let bad_stub = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(
             http.Method.Post,
-            http.StubMatch.Url { url: "http://mock-jev:20128/v1/systemone" },
+            http.StubMatch.Url { url: "http://127.0.0.1:20128/v1/systemone" },
             200,
             "{\"model\":\"jev-latest\",\"answers\":{\"action\":{\"type\":\"choice\",\"choice\":\"cheat\"}}}",
         ))
-    let cfg2 = JevConfig { url: "http://mock-jev:20128/v1/systemone", api_key: "", model: "jev-latest" }
+    let cfg2 = JevConfig { url: "http://127.0.0.1:20128/v1/systemone", api_key: "", model: "jev-latest" }
     let req2 = JevRequest {
         role: "cpu",
         actor: "The Butcher",
@@ -320,18 +320,19 @@ test "strict information isolation holds across online humans, CPUs, and blind B
 
             let awaiting = json_str(sa_node, "awaitingJev", "none")
             if awaiting != "none" {
+                let rev = json_u64(sa_node, "rev", 0)
                 if !tested_outage {
                     tested_outage = true
                     let before_rev = json_u64(sa_node, "rev", 0)
                     jev_log.with_mutex({ mut lg => lg.fail_next = true })
-                    let err_res = http.call(http.Method.Post, "/api/poker/rooms/step", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+                    let err_res = http.call(http.Method.Post, "/api/poker/rooms/step", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\",\"expectedRev\":${rev}}")
                     assert err_res.status == 503
                     let after_res = http.call(http.Method.Get, "/api/poker/rooms/state?code=${code}", "X-Seat-Token: ${tok_a}")
                     let after_doc = std.json.Doc.parse(test_resp_str(after_res))?
                     let .Some(after_st) = after_doc.root().get("state") else { assert false; return }
                     assert json_u64(after_st, "rev", 999) == before_rev
                 }
-                let step_res = http.call(http.Method.Post, "/api/poker/rooms/step", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\"}")
+                let step_res = http.call(http.Method.Post, "/api/poker/rooms/step", "X-Seat-Token: ${tok_a}", "{\"roomCode\":\"${code}\",\"expectedRev\":${rev},\"retry\":true}")
                 assert step_res.status == 200
             } else {
                 let turn_n = match sa_node.get("turn") { .Some(v) => v.as_i64() ?? -1, .None => -1 }

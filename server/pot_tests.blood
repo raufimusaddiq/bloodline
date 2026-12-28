@@ -1,0 +1,124 @@
+namespace server
+
+test "pots: uncalled all-in excess is returned to a losing seat without a win" {
+    let t = bet_make(2)
+    t.dealer = 0
+    t.street = ST_RIVER
+    t.community = [c("2c"), c("5d"), c("9h"), c("Jc"), c("3s")]
+    t.seats[0].hole = [c("As"), c("Ah")]
+    t.seats[1].hole = [c("Ks"), c("Kd")]
+    t.seats[0].total_bet = 100
+    t.seats[1].total_bet = 500
+    for i in 0..2u64 {
+        t.seats[i].stack = 0
+        t.seats[i].all_in = true
+    }
+    t.pot = 600
+    table_settle_showdown(mut t)
+    assert t.seats[0].stack == 200 && t.seats[1].stack == 400 && t.pot == 0
+    assert t.seats[0].won == 200 && t.seats[1].won == 0
+    assert t.winners.len() == 1 && t.winners[0] == 0
+    assert t.seats[0].stack + t.seats[1].stack == 600
+}
+
+test "pots: winning bettor's uncalled excess is not added to won" {
+    let t = bet_make(2)
+    t.dealer = 0
+    t.street = ST_RIVER
+    t.community = [c("2c"), c("5d"), c("9h"), c("Jc"), c("3s")]
+    t.seats[0].hole = [c("As"), c("Ah")]
+    t.seats[1].hole = [c("Ks"), c("Kd")]
+    t.seats[0].total_bet = 500
+    t.seats[1].total_bet = 100
+    for i in 0..2u64 {
+        t.seats[i].stack = 0
+        t.seats[i].all_in = true
+    }
+    t.pot = 600
+    table_settle_showdown(mut t)
+    assert t.seats[0].stack == 600 && t.seats[1].stack == 0 && t.pot == 0
+    assert t.seats[0].won == 200 && t.seats[1].won == 0
+    assert t.winners.len() == 1 && t.winners[0] == 0
+}
+
+test "pots: folded contribution pays odd chip first left of dealer" {
+    let t = bet_make(3)
+    t.dealer = 0
+    t.street = ST_RIVER
+    t.community = [c("As"), c("Ks"), c("Qs"), c("Js"), c("Ts")]
+    t.seats[0].folded = true
+    t.seats[0].total_bet = 33
+    t.seats[0].stack = 967
+    t.seats[1].hole = [c("2c"), c("3d")]
+    t.seats[1].total_bet = 34
+    t.seats[1].stack = 0
+    t.seats[1].all_in = true
+    t.seats[2].hole = [c("4c"), c("5d")]
+    t.seats[2].total_bet = 34
+    t.seats[2].stack = 0
+    t.seats[2].all_in = true
+    t.pot = 101
+    table_settle_showdown(mut t)
+    assert t.seats[1].stack == 51 && t.seats[2].stack == 50 && t.pot == 0
+    assert t.seats[1].won == 51 && t.seats[2].won == 50 && t.seats[0].won == 0
+    assert t.winners.len() == 2 && t.winners[0] == 1 && t.winners[1] == 2
+    assert t.seats[0].stack == 967
+}
+
+test "pots: excess above a folded bet returns and folded side pot awards" {
+    let t = bet_make(3)
+    t.dealer = 0
+    t.street = ST_RIVER
+    t.community = [c("2c"), c("5d"), c("9h"), c("Jc"), c("3s")]
+    t.seats[0].hole = [c("As"), c("Ah")]
+    t.seats[0].total_bet = 100
+    t.seats[0].stack = 0
+    t.seats[0].all_in = true
+    t.seats[1].folded = true
+    t.seats[1].total_bet = 150
+    t.seats[1].stack = 850
+    t.seats[2].hole = [c("Ks"), c("Kd")]
+    t.seats[2].total_bet = 200
+    t.seats[2].stack = 0
+    t.seats[2].all_in = true
+    t.pot = 450
+    table_settle_showdown(mut t)
+    assert t.seats[0].stack == 300 && t.seats[0].won == 300
+    assert t.seats[1].stack == 850 && t.seats[1].won == 0
+    assert t.seats[2].stack == 150 && t.seats[2].won == 100
+    assert t.winners.len() == 2 && t.winners[0] == 0 && t.winners[1] == 2
+    assert t.pot == 0 && t.seats[0].stack + t.seats[1].stack + t.seats[2].stack == 1300
+}
+
+test "pots: uncontested winner keeps only matched chips as won" {
+    let t = bet_make(2)
+    let deck = poker_fresh_deck()
+    assert table_start_hand_with_deck(mut t, move deck) is .Ok(_)
+    assert table_apply_action(mut t, 0, "fold", 0) is .Ok(_)
+    assert t.seats[1].stack == 1010 && t.seats[1].won == 20
+    assert t.seats[0].won == 0 && t.winners.len() == 1 && t.winners[0] == 1
+    assert t.pot == 0
+}
+
+test "pots: uncontested excess above folded bets returns without inflating won" {
+    let t = bet_make(3)
+    t.street = ST_RIVER
+    t.turn = 0
+    t.current_bet = 500
+    t.min_raise = 20
+    t.seats[0].stack = 900
+    t.seats[0].total_bet = 100
+    t.seats[1].folded = true
+    t.seats[1].stack = 850
+    t.seats[1].total_bet = 150
+    t.seats[2].stack = 0
+    t.seats[2].bet = 500
+    t.seats[2].total_bet = 500
+    t.seats[2].all_in = true
+    t.pot = 750
+    assert table_apply_action(mut t, 0, "fold", 0) is .Ok(_)
+    assert t.seats[2].stack == 750 && t.seats[2].won == 400
+    assert t.seats[0].won == 0 && t.seats[1].won == 0
+    assert t.winners.len() == 1 && t.winners[0] == 2 && t.pot == 0
+    assert t.seats[0].stack + t.seats[1].stack + t.seats[2].stack == 2500
+}

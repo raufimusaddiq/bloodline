@@ -44,11 +44,34 @@ priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     if trimmed.len() == 0 { fallback.clone() } else { trimmed.clone() }
 }
 
+pub const JEV_DEFAULT_URL: str = "http://literouter:20128/v1/systemone"
+pub const JEV_MODEL: str = "jev-latest"
+
+/// Only the local Docker LiteRouter endpoint or loopback stubs may receive Jev data.
+pub fn jev_url_allowed(url: str) -> bool {
+    let u: std.url.View = std.url.parse_view(url) catch {
+        std.Malformed { .. } => return false,
+    }
+    if !std.text.eq_ignore_ascii_case(u.scheme, "http") { return false }
+    if url.contains("@") || u.userinfo.len() != 0u64 { return false }
+    if u.query is .Some(_) || u.fragment is .Some(_) { return false }
+    if u.path != "/v1/systemone" { return false }
+    if std.text.eq_ignore_ascii_case(u.host, "literouter") {
+        if u.port is .Some(p) { return p == 20128u16 }
+        return false
+    }
+    if std.text.eq_ignore_ascii_case(u.host, "localhost") || u.host == "127.0.0.1" || u.host == "[::1]" {
+        if u.port is .Some(p) { return p > 0u16 }
+        return true
+    }
+    false
+}
+
 pub fn jev_config_from_env() -> JevConfig needs { std.sys.Env } {
     JevConfig {
-        url: env_or("SYSTEMONE_URL", "http://literouter:20128/v1/systemone"),
+        url: env_or("SYSTEMONE_URL", JEV_DEFAULT_URL),
         api_key: env_or("SYSTEMONE_API_KEY", ""),
-        model: env_or("SYSTEMONE_MODEL", "jev-latest"),
+        model: env_or("SYSTEMONE_MODEL", JEV_MODEL),
     }
 }
 
@@ -94,7 +117,7 @@ pub fn jev_parse_response(body: [u8], question_key: str, allowed: Vec<JevChoice>
         if opt.key == choice { break true }
     } else { false }
     if !valid {
-        fail JevError { detail: "Jev returned disallowed choice '${choice}'" }
+        fail JevError { detail: "Jev returned disallowed choice" }
     }
     let conf: f64 = match ans.get("confidence") {
         .Some(c) => match c.as_f64() {
@@ -103,29 +126,23 @@ pub fn jev_parse_response(body: [u8], question_key: str, allowed: Vec<JevChoice>
         },
         .None => 0.0,
     }
-    let model: str = match root.get("model") {
-        .Some(m) => match m.as_str() {
-            .Some(s) => if s.len() > 0 { s } else { fallback_model.clone() },
-            .None => fallback_model.clone(),
-        },
-        .None => fallback_model.clone(),
-    }
-    JevDecision { choice, confidence: conf, model }
+    JevDecision { choice, confidence: conf, model: fallback_model.clone() }
 }
 
 pub layer SystemOne.Http(cfg: JevConfig): SystemOne needs { http.Client } {
     fn decide(req: JevRequest) -> JevDecision fails { JevError } {
+        if !jev_url_allowed(cfg.url) { fail JevError { detail: "Use the local LiteRouter endpoint." } }
         let body = jev_build_body(cfg.model, req)
         let creq = http.ClientRequest.post(cfg.url)
             .with_json_body(body)
             .with_timeout(http.ClientTimeout { connect_ms: 4_000, headers_ms: 12_000, total_ms: 15_000, idle_ms: 12_000 })
         if cfg.api_key.len() > 0 {
             creq = creq.with_bearer(cfg.api_key) catch {
-                _ => fail JevError { detail: "Invalid SYSTEMONE_API_KEY header value" },
+                _ => fail JevError { detail: "Invalid System One credentials" },
             }
         }
         let resp = http.Client.execute(creq) catch {
-            err => fail JevError { detail: "System One request failed: ${err.describe()}" },
+            _ => fail JevError { detail: "System One request failed" },
         }
         if resp.status < 200 || resp.status >= 300 {
             fail JevError { detail: "System One returned HTTP ${resp.status}" }

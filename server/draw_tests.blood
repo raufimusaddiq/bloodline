@@ -1,0 +1,51 @@
+namespace server
+
+test "Bandar reshuffles before each all-in draw and uses one shared deck" {
+    provide { std.sys.Random.Fixed } {
+        let t = bet_make(2)
+        assert table_start_hand_with_deck(mut t, move poker_fresh_deck()) is .Ok(_)
+        assert table_apply_action(mut t, 0, "allin", 0) is .Ok(_)
+        assert table_apply_action(mut t, 1, "call", 0) is .Ok(_)
+        let bad = JevDecision { choice: "spread_6", model: "test", confidence: 1.0 }
+        let before = t.rev
+        assert apply_bandar_jev_choice(mut t, bad) is .Err(_)
+        assert t.rev == before && t.community.len() == 0 && t.deck.len() == 29
+
+        let old_pool: Vec<u8> = []
+        for street in ST_FLOP..=ST_RIVER {
+            let .Some(draw) = t.pending_bandar else { assert false; return }
+            assert draw.target_street == street
+            assert draw.spreads.len() == (if street == ST_FLOP { 6u64 } else { 8u64 })
+            let pool: Vec<u8> = []
+            for spread in draw.spreads {
+                assert spread.cards.len() == (if street == ST_FLOP { 3u64 } else { 1u64 })
+                for card in spread.cards { pool.push(card) }
+            }
+            // The fixed shuffle must sample beyond the 15 rejected flop cards.
+            if street == ST_TURN {
+                assert (for card in pool { if !old_pool.contains(card) { break true } } else { false })
+            }
+            let seen = [false; 52]
+            for i in 0..2u64 {
+                for card in t.seats[i].hole { seen[card.to_u64()] = true }
+            }
+            for cards in [t.deck.view_of(), t.community.view_of(), pool.view_of()] {
+                for card in cards {
+                    assert !seen[card.to_u64()]
+                    seen[card.to_u64()] = true
+                }
+            }
+            let burned = (street - ST_PREFLOP).to_u64()
+            assert 4 + burned + t.deck.len() + t.community.len() + pool.len() == 52
+            let choice = if street == ST_FLOP { "spread_1" } else { "card_1" }
+            let selected = draw.spreads[1].cards.clone()
+            let at = t.community.len()
+            let dec = JevDecision { choice, model: "test", confidence: 1.0 }
+            assert apply_bandar_jev_choice(mut t, dec) is .Ok(_)
+            assert t.community.len() == at + selected.len()
+            assert std.slice.eq(t.community.view_of()[at..t.community.len()], selected.view_of())
+            old_pool = move pool
+        }
+        assert t.street == ST_SHOWDOWN && t.deck.len() == 40
+    }
+}

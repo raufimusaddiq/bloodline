@@ -61,7 +61,19 @@ pub struct JevTelemetry {
     pub summary: str = ""
 }
 
+/// Per hand, including retries. A revision of zero never names a live decision.
+@derive(Copy)
+pub struct JevStats {
+    pub in_flight: u64 = 0
+    pub retry_rev: u64 = 0
+    pub requests: u64 = 0
+    pub failures: u64 = 0
+    pub last_ms: u64 = 0
+    pub total_ms: u64 = 0
+}
+
 pub struct PokerTable {
+    pub jev: JevStats = JevStats {}
     pub code: str = ""
     pub mode: str = "cpu"
     pub host_seat: u8 = 0
@@ -81,6 +93,7 @@ pub struct PokerTable {
     pub deck: Vec<u8> = []
     pub seats: Vec<Seat> = []
     pub log: Vec<str> = []
+    pub hand_events: Vec<HandEvent> = []
     pub best5: [u8; 5] = [CARD_NONE; 5]
     pub winners: Vec<u8> = []
     pub winner_hand: str = ""
@@ -160,7 +173,7 @@ priv fn push_log(mut t: PokerTable, line: str) {
 
 pub fn table_add_human(mut t: PokerTable, name: str, token: str) -> Result<u8, str> {
     let clean: str = name.trim()
-    let display: str = if clean.len() == 0 { "Player" } else if clean.len() > 20 { clean[0..20].clone() } else { clean.clone() }
+    let display: str = if clean.len() == 0 { "Player" } else if clean.len() > 20 { clean[0..clean.floor_char_boundary(20)].clone() } else { clean.clone() }
     for i in 0..t.max_seats.to_u64() {
         if !t.seats[i].occupied {
             t.seats[i] = Seat {
@@ -219,7 +232,7 @@ pub fn table_occupied_count(t: PokerTable) -> u64 {
 pub fn table_human_count(t: PokerTable) -> u64 {
     let n: u64 = 0
     for i in 0..t.seats.len() {
-        if t.seats[i].occupied && !t.seats[i].is_cpu { n += 1 }
+        if t.seats[i].occupied && !t.seats[i].is_cpu && t.seats[i].token.len() > 0 { n += 1 }
     }
     n
 }
@@ -243,7 +256,7 @@ priv fn in_hand_count(t: PokerTable) -> u64 {
 priv fn can_act_count(t: PokerTable) -> u64 {
     let n: u64 = 0
     for i in 0..t.seats.len() {
-        if t.seats[i].occupied && !t.seats[i].busted && !t.seats[i].folded && !t.seats[i].all_in { n += 1 }
+        if t.seats[i].occupied && !t.seats[i].busted && !t.seats[i].folded && !t.seats[i].all_in && t.seats[i].stack > 0 { n += 1 }
     }
     n
 }
@@ -302,7 +315,7 @@ priv fn pop_deck(mut t: PokerTable) -> u8 {
     t.deck.pop() ?? CARD_NONE
 }
 
-/// Starts a new hand with a CSPRNG-shuffled deck and posts SB/BB (supporting heads-up rules).
+/// Start a new hand with a fresh deck and post the blinds.
 pub fn table_start_hand(mut t: PokerTable) -> Result<(), str> needs { std.sys.Random } {
     if funded_count(t) < 2 {
         return .Err("Need at least 2 funded players to deal")
@@ -335,6 +348,8 @@ pub fn table_start_hand_with_deck(mut t: PokerTable, move deck: Vec<u8>) -> Resu
     t.pending_bandar = .None
     t.turn = NO_SEAT
     t.last_jev = JevTelemetry {}
+    t.jev = JevStats {}
+    t.hand_events = []
 
     for i in 0..t.seats.len() {
         let busted = !t.seats[i].occupied || t.seats[i].stack == 0
@@ -375,17 +390,42 @@ pub fn table_start_hand_with_deck(mut t: PokerTable, move deck: Vec<u8>) -> Resu
     let bb_paid = post_chips(mut t, bb_seat, t.big_blind)
     t.seats[sb_seat.to_u64()].last_action = "SB ${sb_paid} mL"
     t.seats[bb_seat.to_u64()].last_action = "BB ${bb_paid} mL"
-    t.current_bet = if bb_paid > sb_paid { bb_paid } else { sb_paid }
+    record_hand_event(mut t, sb_seat, HE_SB, sb_paid, sb_paid)
+    record_hand_event(mut t, bb_seat, HE_BB, bb_paid, bb_paid)
+    t.current_bet = t.big_blind
     t.min_raise = t.big_blind
     push_log(mut t, "Hand #${t.hand_no} dealt · Blinds ${t.small_blind}/${t.big_blind} mL")
 
-    let first_actor = next_actor_waiting(t, bb_seat)
-    if first_actor == NO_SEAT || can_act_count(t) < 2 {
-        queue_bandar_draw(mut t)
-    } else {
-        t.turn = first_actor
-    }
+    advance_betting(mut t, bb_seat)
     .Ok(())
+}
+
+/// No further betting is possible when only one stack is live, but that
+/// player still has the right to call or fold an outstanding wager.
+priv fn advance_betting(mut t: PokerTable, after: u8) {
+    if in_hand_count(t) <= 1 {
+        award_uncontested(mut t)
+        return
+    }
+    if t.pending_bandar is .Some(_) { return }
+    let next = next_actor_waiting(t, after)
+    if next == NO_SEAT {
+        queue_bandar_draw(mut t)
+        return
+    }
+    if can_act_count(t) == 1 {
+        // A short big blind sets a full bring-in only in a multiway pot.
+        let owed_to: u64 = 0
+        for s in t.seats {
+            if s.occupied && !s.folded && !s.busted { owed_to = std.num.max(owed_to, s.bet) }
+        }
+        t.current_bet = owed_to
+        if t.seats[next.to_u64()].bet >= owed_to {
+            queue_bandar_draw(mut t)
+            return
+        }
+    }
+    t.turn = next
 }
 
 pub fn seat_legal_actions(t: PokerTable, seat_idx: u8) -> LegalActions {
@@ -402,7 +442,8 @@ pub fn seat_legal_actions(t: PokerTable, seat_idx: u8) -> LegalActions {
     let to_call: u64 = if t.current_bet > s.bet { t.current_bet - s.bet } else { 0 }
     let max_bet_to: u64 = s.bet + s.stack
     let min_raise_to: u64 = t.current_bet + t.min_raise
-    let can_raise = max_bet_to > t.current_bet && s.stack > to_call
+    let reopened = !s.acted || (t.current_bet >= s.bet && t.current_bet - s.bet >= t.min_raise)
+    let can_raise = max_bet_to > t.current_bet && s.stack > to_call && can_act_count(t) > 1 && reopened
     if can_raise && min_raise_to > max_bet_to {
         min_raise_to = max_bet_to
     }
@@ -413,6 +454,38 @@ pub fn seat_legal_actions(t: PokerTable, seat_idx: u8) -> LegalActions {
         can_raise,
         min_raise_to,
         max_bet_to,
+    }
+}
+
+/// Only a live bettor can take back an uncalled wager. A departing player's
+/// forced blind stays in the pot even if the other blind was smaller.
+priv fn settle_uncalled(mut t: PokerTable) {
+    let leader: u64 = 0
+    let second: u64 = 0
+    for i in 1..t.seats.len() {
+        if t.seats[i].total_bet > t.seats[leader].total_bet {
+            second = t.seats[leader].total_bet
+            leader = i
+        } else {
+            second = std.num.max(second, t.seats[i].total_bet)
+        }
+    }
+    if t.seats[leader].folded || !t.seats[leader].occupied { return }
+    let excess = t.seats[leader].total_bet - second
+    if excess == 0 { return }
+    t.seats[leader].total_bet = second
+    t.seats[leader].stack += excess
+    t.pot -= excess
+}
+
+/// Clears departed human seats once the current hand has settled.
+/// Empty tokens mark departed seats; all-in leavers stay occupied only until showdown.
+priv fn clear_departed_seats(mut t: PokerTable) {
+    for i in 0..t.seats.len() {
+        if !t.seats[i].is_cpu && t.seats[i].token.len() == 0 {
+            // Retain the settlement amounts for the ledger until the next deal.
+            t.seats[i].occupied = false
+        }
     }
 }
 
@@ -427,16 +500,20 @@ priv fn award_uncontested(mut t: PokerTable) {
     t.street = ST_SHOWDOWN
     t.turn = NO_SEAT
     t.pending_bandar = .None
+    settle_uncalled(mut t)
     if winner != NO_SEAT {
         let w = winner.to_u64()
-        t.seats[w].stack += t.pot
-        t.seats[w].won = t.pot
-        t.seats[w].last_action = "WIN +${t.pot} mL"
+        let won_pot = t.pot
+        t.seats[w].stack += won_pot
+        t.seats[w].won = won_pot
+        t.seats[w].last_action = "WIN +${won_pot} mL"
         t.winners = [winner]
         t.winner_hand = "Last standing"
-        push_log(mut t, "${t.seats[w].name} claims ${t.pot} mL (uncontested)")
+        record_hand_event(mut t, winner, HE_WIN, won_pot, 0)
+        push_log(mut t, "${t.seats[w].name} claims ${won_pot} mL (uncontested)")
     }
     t.pot = 0
+    clear_departed_seats(mut t)
 }
 
 /// Prepares the blind candidate slices for the Bandar (Jev) from remaining unseen deck cards.
@@ -510,6 +587,8 @@ pub fn table_settle_showdown(mut t: PokerTable) {
         }
     }
 
+    // Refund unmatched excess before forming main and side pots.
+    settle_uncalled(mut t)
     // Collect distinct positive contribution levels to form main and side pots.
     let levels: Vec<u64> = []
     for i in 0..t.seats.len() {
@@ -585,8 +664,10 @@ pub fn table_settle_showdown(mut t: PokerTable) {
 
     for i in 0..t.seats.len() {
         if t.seats[i].won > 0 {
+            let won_amt = t.seats[i].won
             t.winners.push(i.to_u8())
-            t.seats[i].last_action = "WIN +${t.seats[i].won} mL"
+            t.seats[i].last_action = "WIN +${won_amt} mL"
+            record_hand_event(mut t, i.to_u8(), HE_WIN, won_amt, 0)
         }
     }
     if top_seat != NO_SEAT {
@@ -595,6 +676,7 @@ pub fn table_settle_showdown(mut t: PokerTable) {
         push_log(mut t, "Showdown: ${t.seats[top_seat.to_u64()].name} wins with ${t.winner_hand}")
     }
     t.pot = 0
+    clear_departed_seats(mut t)
 }
 
 pub fn table_apply_action(mut t: PokerTable, seat_idx: u8, kind: str, amount: u64) -> Result<(), str> {
@@ -606,35 +688,28 @@ pub fn table_apply_action(mut t: PokerTable, seat_idx: u8, kind: str, amount: u6
     let act: str = kind.trim()
     if act == "fold" {
         if !legal.can_fold {
-            // Folding when facing no bet is cleanly treated as a check or rejected.
-            t.seats[idx].folded = true
-            t.seats[idx].acted = true
-            t.seats[idx].last_action = "FOLD"
-            push_log(mut t, "${t.seats[idx].name} folds")
-        } else {
-            t.seats[idx].folded = true
-            t.seats[idx].acted = true
-            t.seats[idx].last_action = "FOLD"
-            push_log(mut t, "${t.seats[idx].name} folds")
+            return .Err("Cannot fold when checking is free")
         }
-    } else if act == "check" {
+        t.seats[idx].folded = true
+        t.seats[idx].acted = true
+        t.seats[idx].last_action = "FOLD"
+        record_hand_event(mut t, seat_idx, HE_FOLD, 0, 0)
+        push_log(mut t, "${t.seats[idx].name} folds")
+    } else if act == "check" || (act == "call" && legal.to_call == 0) {
         if !legal.can_check {
             return .Err("Cannot check when facing a bet of ${legal.to_call}")
         }
         t.seats[idx].acted = true
         t.seats[idx].last_action = "CHECK"
+        record_hand_event(mut t, seat_idx, HE_CHECK, 0, 0)
         push_log(mut t, "${t.seats[idx].name} checks")
     } else if act == "call" {
-        if legal.to_call == 0 {
-            t.seats[idx].acted = true
-            t.seats[idx].last_action = "CHECK"
-            push_log(mut t, "${t.seats[idx].name} checks")
-        } else {
-            let paid = post_chips(mut t, seat_idx, legal.to_call)
-            t.seats[idx].acted = true
-            t.seats[idx].last_action = if t.seats[idx].all_in { "ALL-IN ${t.seats[idx].bet} mL" } else { "CALL ${paid} mL" }
-            push_log(mut t, "${t.seats[idx].name} calls ${paid} mL")
-        }
+        let paid = post_chips(mut t, seat_idx, legal.to_call)
+        let total = t.seats[idx].bet
+        t.seats[idx].acted = true
+        t.seats[idx].last_action = if t.seats[idx].all_in { "ALL-IN ${total} mL" } else { "CALL ${paid} mL" }
+        record_hand_event(mut t, seat_idx, HE_CALL, paid, total)
+        push_log(mut t, "${t.seats[idx].name} calls ${paid} mL")
     } else if act == "bet" || act == "raise" {
         if !legal.can_raise {
             return .Err("Cannot raise right now")
@@ -643,9 +718,11 @@ pub fn table_apply_action(mut t: PokerTable, seat_idx: u8, kind: str, amount: u6
         let added = target - t.seats[idx].bet
         let was_bet = t.current_bet == 0
         let prev_bet = t.current_bet
-        let _paid = post_chips(mut t, seat_idx, added)
+        let paid = post_chips(mut t, seat_idx, added)
+        let event = if t.seats[idx].all_in { HE_ALLIN } else if was_bet { HE_BET } else { HE_RAISE }
+        record_hand_event(mut t, seat_idx, event, paid, target)
         let raise_delta = t.seats[idx].bet - prev_bet
-        if raise_delta >= t.min_raise || prev_bet == 0 {
+        if raise_delta >= t.min_raise {
             t.min_raise = if raise_delta > t.big_blind { raise_delta } else { t.big_blind }
             for j in 0..t.seats.len() {
                 if j != idx && t.seats[j].occupied && !t.seats[j].busted && !t.seats[j].folded && !t.seats[j].all_in {
@@ -671,9 +748,11 @@ pub fn table_apply_action(mut t: PokerTable, seat_idx: u8, kind: str, amount: u6
         if t.seats[idx].stack == 0 {
             return .Err("No blood left")
         }
-        let target = legal.max_bet_to
         if legal.can_raise {
-            return table_apply_action(mut t, seat_idx, "raise", target)
+            return table_apply_action(mut t, seat_idx, "raise", legal.max_bet_to)
+        }
+        if t.seats[idx].stack > legal.to_call {
+            return .Err("Cannot raise right now")
         }
         return table_apply_action(mut t, seat_idx, "call", 0)
     } else {
@@ -681,184 +760,69 @@ pub fn table_apply_action(mut t: PokerTable, seat_idx: u8, kind: str, amount: u6
     }
 
     t.rev += 1
-    if in_hand_count(t) <= 1 {
-        award_uncontested(mut t)
-        return .Ok(())
-    }
-    let next = next_actor_waiting(t, seat_idx)
-    if next == NO_SEAT {
-        queue_bandar_draw(mut t)
-    } else {
-        t.turn = next
-    }
+    advance_betting(mut t, seat_idx)
     .Ok(())
 }
 
-/// Builds a strictly isolated `/v1/systemone` Jev request for ONE CPU seat.
-/// Reads ONLY `t.seats[seat_idx].hole` plus public table state.
-pub fn build_cpu_jev_request(t: PokerTable, seat_idx: u8) -> JevRequest {
-    let s = t.seats[seat_idx.to_u64()]
-    let legal = seat_legal_actions(t, seat_idx)
-    let c0 = s.hole[0]
-    let c1 = s.hole[1]
-    let state: std.bytes.Bytes = std.bytes.Bytes.new()
-    state.push_str("{\"role\":\"player\",\"name\":")
-    std.json.push_str(mut state, s.name)
-    state.push_str(",\"style\":")
-    std.json.push_str(mut state, s.archetype)
-    state.push_str(",\"street\":")
-    std.json.push_str(mut state, street_name(t.street))
-    state.push_str(",\"hand_no\":")
-    state.push_u64(t.hand_no)
-    state.push_str(",\"your_hole_cards\":[")
-    std.json.push_str(mut state, card_code(c0))
-    state.push_byte(',')
-    std.json.push_str(mut state, card_code(c1))
-    state.push_str("],\"your_hand_hint\":")
-    if t.community.len() >= 3 {
-        let pool: Vec<u8> = [c0, c1]
-        for cc in t.community { pool.push(cc) }
-        std.json.push_str(mut state, hand_category_name(eval_best(pool.view_of())))
-    } else {
-        std.json.push_str(mut state, preflop_hint(c0, c1))
-    }
-    state.push_str(",\"community_cards\":[")
-    for i in 0..t.community.len() {
-        if i > 0 { state.push_byte(',') }
-        std.json.push_str(mut state, card_code(t.community[i]))
-    }
-    state.push_str("],\"pot\":")
-    state.push_u64(t.pot)
-    state.push_str(",\"your_stack\":")
-    state.push_u64(s.stack)
-    state.push_str(",\"your_current_bet\":")
-    state.push_u64(s.bet)
-    state.push_str(",\"to_call\":")
-    state.push_u64(legal.to_call)
-    state.push_str(",\"big_blind\":")
-    state.push_u64(t.big_blind)
-    state.push_str(",\"opponents\":[")
-    let wrote_opp = false
-    for i in 0..t.seats.len() {
-        if i == seat_idx.to_u64() || !t.seats[i].occupied || t.seats[i].busted { continue }
-        if wrote_opp { state.push_byte(',') }
-        wrote_opp = true
-        // Public metadata only; opponent hole cards are never accessed here.
-        state.push_str("{\"name\":")
-        std.json.push_str(mut state, t.seats[i].name)
-        state.push_str(",\"stack\":")
-        state.push_u64(t.seats[i].stack)
-        state.push_str(",\"bet\":")
-        state.push_u64(t.seats[i].bet)
-        state.push_str(",\"folded\":")
-        state.push_str(if t.seats[i].folded { "true" } else { "false" })
-        state.push_str(",\"all_in\":")
-        state.push_str(if t.seats[i].all_in { "true" } else { "false" })
-        state.push_str(",\"last\":")
-        std.json.push_str(mut state, t.seats[i].last_action)
-        state.push_byte('}')
-    }
-    state.push_str("],\"recent_actions\":[")
-    let start: u64 = if t.log.len() > 6 { t.log.len() - 6 } else { 0 }
-    for i in start..t.log.len() {
-        if i > start { state.push_byte(',') }
-        std.json.push_str(mut state, t.log[i])
-    }
-    state.push_str("]}")
-
-    let choices: Vec<JevChoice> = []
-    if legal.can_fold {
-        choices.push(JevChoice { key: "fold", desc: "Surrender your hand and forfeit blood (mL) already poured." })
-    }
-    if legal.can_check {
-        choices.push(JevChoice { key: "check", desc: "Pass the action with no additional blood required." })
-    } else if legal.to_call > 0 {
-        choices.push(JevChoice { key: "call", desc: "Call ${legal.to_call} mL of blood to stay in the hand." })
-    }
-    if legal.can_raise {
-        let min_r = legal.min_raise_to
-        let pot_target = t.current_bet + t.pot + legal.to_call
-        let pot_r = if pot_target < min_r { min_r } else if pot_target > legal.max_bet_to { legal.max_bet_to } else { pot_target }
-        if t.current_bet == 0 {
-            choices.push(JevChoice { key: "bet_small", desc: "Lead out with a minimum blood wager of ${min_r} mL." })
-            if pot_r > min_r && pot_r < legal.max_bet_to {
-                choices.push(JevChoice { key: "bet_pot", desc: "Fire a strong pool-sized blood wager of ${pot_r} mL." })
-            }
-        } else {
-            choices.push(JevChoice { key: "raise_min", desc: "Apply pressure with a blood raise to ${min_r} mL." })
-            if pot_r > min_r && pot_r < legal.max_bet_to {
-                choices.push(JevChoice { key: "raise_pot", desc: "Make a heavy pool-sized blood raise to ${pot_r} mL." })
-            }
+/// Transfers room host after a departure, preferring the next live human seat.
+priv fn transfer_host_after_leave(mut t: PokerTable, leaving: u8) {
+    if t.host_seat != leaving { return }
+    for step in 1..t.seats.len() {
+        let i = (leaving.to_u64() + step) % t.seats.len()
+        if t.seats[i].occupied && !t.seats[i].is_cpu && t.seats[i].token.len() > 0 {
+            t.host_seat = i.to_u8()
+            return
         }
-        choices.push(JevChoice { key: "all_in", desc: "Pour all remaining blood in (${legal.max_bet_to} mL total this street)." })
-    }
-
-    JevRequest {
-        role: "cpu",
-        actor: s.name.clone(),
-        question_key: "action",
-        instructions: "You are playing No-Limit Texas Hold'em in Bloody Poker as ${s.name}. Decide your optimal next action using only your own 2 hole cards and the public table state. Stay true to your style.",
-        state_json: state.into_str_lossy(),
-        choices,
     }
 }
 
-/// Builds a strictly BLIND `/v1/systemone` Jev request for the Bandar (Dealer).
-/// Physically NEVER reads any player's or CPU's hole cards.
-pub fn build_bandar_jev_request(t: PokerTable, pb: PendingBandar) -> JevRequest {
-    let state: std.bytes.Bytes = std.bytes.Bytes.new()
-    state.push_str("{\"role\":\"bandar_dealer\",\"drawing_street\":")
-    std.json.push_str(mut state, street_name(pb.target_street))
-    state.push_str(",\"hand_no\":")
-    state.push_u64(t.hand_no)
-    state.push_str(",\"public_board_so_far\":[")
-    for i in 0..t.community.len() {
-        if i > 0 { state.push_byte(',') }
-        std.json.push_str(mut state, card_code(t.community[i]))
+/// Removes a human from a room. In an active hand a non-all-in hand folds (even
+/// when checking is free), dead money stays in the pot, and an uncontested hand
+/// settles immediately, including during a pending Bandar draw or a heads-up BB
+/// exit. An all-in leaver keeps showdown entitlement: the seat stays occupied
+/// with an empty token through settlement, then is vacated. Host moves to the
+/// next live human; departed seats never count as live humans or join targets.
+pub fn table_leave(mut t: PokerTable, seat_idx: u8) -> Result<(), str> {
+    if seat_idx.to_u64() >= t.seats.len() || !t.seats[seat_idx.to_u64()].occupied || t.seats[seat_idx.to_u64()].is_cpu {
+        return .Err("No human seat to leave")
     }
-    state.push_str("],\"pot\":")
-    state.push_u64(t.pot)
-    state.push_str(",\"active_players\":")
-    state.push_u64(in_hand_count(t))
-    state.push_str(",\"all_in_players\":")
-    let all_in_n: u64 = 0
-    for i in 0..t.seats.len() {
-        if t.seats[i].occupied && !t.seats[i].busted && !t.seats[i].folded && t.seats[i].all_in {
-            all_in_n += 1
-        }
-    }
-    state.push_u64(all_in_n)
-    state.push_str(",\"recent_public_actions\":[")
-    let start: u64 = if t.log.len() > 6 { t.log.len() - 6 } else { 0 }
-    for i in start..t.log.len() {
-        if i > start { state.push_byte(',') }
-        std.json.push_str(mut state, t.log[i])
-    }
-    state.push_str("]}")
+    let idx = seat_idx.to_u64()
+    let name = t.seats[idx].name.clone()
+    t.rev += 1
 
-    let choices: Vec<JevChoice> = []
-    for i in 0..pb.spreads.len() {
-        let sp = pb.spreads[i]
-        let desc: std.bytes.Bytes = std.bytes.Bytes.new()
-        for k in 0..sp.cards.len() {
-            if k > 0 { desc.push_str(", ") }
-            desc.push_str(card_code(sp.cards[k]))
-            desc.push_str(" (")
-            desc.push_str(card_label(sp.cards[k]))
-            desc.push_byte(')')
-        }
-        let key: str = if pb.target_street == ST_FLOP { "spread_${i}" } else { "card_${i}" }
-        choices.push(JevChoice { key, desc: desc.into_str_lossy() })
+    if t.street < ST_PREFLOP || t.street > ST_RIVER {
+        t.seats[idx] = Seat { idx: seat_idx }
+        push_log(mut t, "${name} left the table")
+        transfer_host_after_leave(mut t, seat_idx)
+        return .Ok(())
     }
 
-    JevRequest {
-        role: "bandar",
-        actor: "Bandar (Dealer)",
-        question_key: "deal",
-        instructions: "You are the blind Bandar (dealer) in Bloody Poker. You cannot see any player's or CPU's hole cards. Based purely on the public pot, street tension, and public board texture, choose which unseen candidate ${if pb.target_street == ST_FLOP { "3-card flop spread" } else { "next community card" }} to lay onto the table.",
-        state_json: state.into_str_lossy(),
-        choices,
+    record_hand_event(mut t, seat_idx, HE_LEAVE, 0, 0)
+    if t.seats[idx].all_in {
+        // Preserve an already all-in hand through showdown; token is gone now.
+        t.seats[idx].token = ""
+        push_log(mut t, "${name} left (all-in hand runs to showdown)")
+        transfer_host_after_leave(mut t, seat_idx)
+        return .Ok(())
     }
+
+    if !t.seats[idx].folded {
+        t.seats[idx].folded = true
+        t.seats[idx].acted = true
+        t.seats[idx].last_action = "FOLD"
+        push_log(mut t, "${name} folds (left table)")
+    }
+    t.seats[idx].occupied = false
+    t.seats[idx].token = ""
+    transfer_host_after_leave(mut t, seat_idx)
+
+    // An off-turn departure must not skip the actual actor.
+    if t.turn == seat_idx || in_hand_count(t) <= 1 {
+        advance_betting(mut t, seat_idx)
+    } else if t.turn != NO_SEAT && can_act_count(t) == 1 {
+        advance_betting(mut t, t.turn)
+    }
+    .Ok(())
 }
 
 pub fn apply_cpu_jev_choice(mut t: PokerTable, seat_idx: u8, dec: JevDecision) -> Result<(), str> {
@@ -908,7 +872,7 @@ pub fn apply_cpu_jev_choice(mut t: PokerTable, seat_idx: u8, dec: JevDecision) -
     .Ok(())
 }
 
-pub fn apply_bandar_jev_choice(mut t: PokerTable, dec: JevDecision) -> Result<(), str> {
+pub fn apply_bandar_jev_choice(mut t: PokerTable, dec: JevDecision) -> Result<(), str> needs { std.sys.Random } {
     let .Some(pb) = t.pending_bandar else {
         return .Err("No pending Bandar draw")
     }
@@ -939,10 +903,13 @@ pub fn apply_bandar_jev_choice(mut t: PokerTable, dec: JevDecision) -> Result<()
             }
         }
     }
+    // Unselected cards are back in the shared deck; shuffle before scheduling the next blind draw.
+    poker_shuffle_deck(mut t.deck)
     let dealt_str = dealt_desc.into_str_lossy()
     let st_label = street_name(pb.target_street)
     t.street = pb.target_street
     t.pending_bandar = .None
+    record_hand_event(mut t, NO_SEAT, HE_DEAL, 0, 0)
     t.rev += 1
     push_log(mut t, "Bandar dealt ${st_label}: ${dealt_str}")
     t.last_jev = JevTelemetry {
@@ -1004,6 +971,19 @@ pub fn table_view_json(t: PokerTable, viewer_seat: u8) -> str {
     std.json.push_str(mut out, street_name(t.street))
     out.push_str(",\"dealer\":")
     out.push_u64(t.dealer.to_u64())
+    out.push_str(",\"jevStats\":{\"requests\":")
+    out.push_u64(t.jev.requests)
+    out.push_str(",\"failures\":")
+    out.push_u64(t.jev.failures)
+    out.push_str(",\"lastMs\":")
+    out.push_u64(t.jev.last_ms)
+    out.push_str(",\"totalMs\":")
+    out.push_u64(t.jev.total_ms)
+    out.push_str(",\"inFlight\":")
+    out.push_str(if t.jev.in_flight == t.rev { "true" } else { "false" })
+    out.push_str(",\"retryRequired\":")
+    out.push_str(if t.jev.retry_rev == t.rev { "true" } else { "false" })
+    out.push_byte('}')
     out.push_str(",\"turn\":")
     if t.turn == NO_SEAT { out.push_str("-1") } else { out.push_u64(t.turn.to_u64()) }
     out.push_str(",\"pot\":")

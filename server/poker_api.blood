@@ -2,11 +2,8 @@
 namespace server
 
 priv struct JevJob {
-    pub is_bandar: bool
-    pub seat_idx: u8
     pub hand_no: u64
     pub rev: u64
-    pub code: str
     pub req: JevRequest
 }
 
@@ -155,11 +152,14 @@ priv fn handle_create_room(req: http.Request, rooms: view std.sync.Shared<std.sy
     let now = now_ms()
     let token = poker_seat_token()
 
-    let res: Result<(str, u8, str), str> = rooms.with_mutex({ mut store =>
+    let res: Result<(str, u8, str), (u16, str, str)> = rooms.with_mutex({ mut store =>
         store_evict(mut store, now)
+        if store.rooms.len() >= MAX_ROOMS {
+            return .Err((503, "server_full", "Server is at room capacity, try again shortly"))
+        }
         let code = store_unique_code(store)
         let effective_max: u8 = if mode == "cpu" {
-            let need = cpu_req + 1
+            let need = std.num.min(cpu_req, MAX_SEATS - 1) + 1
             if need < 2 { 2 } else if need > 6 { 6 } else { need.to_u8() }
         } else {
             max_seats
@@ -167,7 +167,7 @@ priv fn handle_create_room(req: http.Request, rooms: view std.sync.Shared<std.sy
         let table = poker_new_table(code, mode, effective_max, sb, bb, stack, now)
         let seat = match table_add_human(mut table, name, token.clone()) {
             .Ok(s) => s,
-            .Err(e) => return .Err(e),
+            .Err(e) => return .Err((400, "create_failed", e)),
         }
         table.host_seat = seat
         let cpus_to_add: u64 = if mode == "cpu" {
@@ -182,7 +182,7 @@ priv fn handle_create_room(req: http.Request, rooms: view std.sync.Shared<std.sy
         }
         if mode == "cpu" {
             if table_start_hand(mut table) is .Err(e) {
-                return .Err(e)
+                return .Err((400, "create_failed", e))
             }
         }
         let view_json = table_view_json(table, seat)
@@ -191,7 +191,7 @@ priv fn handle_create_room(req: http.Request, rooms: view std.sync.Shared<std.sy
     })
     match res {
         .Ok((code, seat, view_json)) => json_response(201, wrap_seat_created(code, token, seat, view_json)),
-        .Err(m) => api_error(400, "create_failed", m),
+        .Err((st, ec, msg)) => api_error(st, ec, msg),
     }
 }
 
@@ -312,6 +312,34 @@ priv fn handle_player_action(req: http.Request, rooms: view std.sync.Shared<std.
     }
 }
 
+/// Claim one decision while holding the table lock. Joining a request already
+/// in flight returns the current private view without contacting Jev again.
+priv fn claim_jev(mut t: PokerTable, seat: u8, expected: u64, retry: bool) -> Result<JevJob, http.Response> {
+    if expected != t.rev {
+        return .Err(json_response(200, wrap_state(table_view_json(t, seat))))
+    }
+    if t.jev.in_flight == t.rev {
+        return .Err(json_response(202, wrap_state(table_view_json(t, seat))))
+    }
+    if t.jev.retry_rev == t.rev && !retry {
+        return .Err(jev_unavailable_response("Jev is waiting for a retry.", table_view_json(t, seat)))
+    }
+
+    let req = match t.pending_bandar {
+        .Some(pb) => build_bandar_jev_request(t, pb),
+        .None => {
+            if t.turn == NO_SEAT || !t.seats[t.turn.to_u64()].is_cpu {
+                return .Err(json_response(200, wrap_state(table_view_json(t, seat))))
+            }
+            build_cpu_jev_request(t, t.turn)
+        },
+    }
+    t.jev.in_flight = t.rev
+    t.jev.retry_rev = 0
+    t.jev.requests += 1
+    .Ok(JevJob { hand_no: t.hand_no, rev: t.rev, req: move req })
+}
+
 priv fn handle_step_jev(req: http.Request, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>) -> http.Response
     needs { SystemOne, std.sys.Random, std.sys.Clock } {
     let doc = match parse_json_body(req) {
@@ -321,115 +349,70 @@ priv fn handle_step_jev(req: http.Request, rooms: view std.sync.Shared<std.sync.
     let root = doc.root()
     let code: str = json_str(root, "roomCode", "").trim().upper()
     let token = auth_token(req, .Some(root))
-    let has_expected_rev = root.get("expectedRev") is .Some(_)
-    let expected_rev = json_u64(root, "expectedRev", 0)
-    let now = now_ms()
-
-    let job_opt: Result<Option<JevJob>, (u16, str, str)> = rooms.with_mutex({ mut store =>
+    let expected = json_u64(root, "expectedRev", 0)
+    if expected == 0 { return api_error(400, "missing_rev", "Send the table revision with each decision.") }
+    let retry = json_bool(root, "retry", false)
+    let claim: Result<JevJob, http.Response> = rooms.with_mutex({ mut store =>
         let .Some(ri) = store_find_mut(store, code) else {
-            return .Err((404, "not_found", "Room not found"))
+            return .Err(api_error(404, "not_found", "Room not found"))
         }
-        store.rooms[ri].last_touched_ms = now
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
-            return .Err((401, "unauthorized", "Invalid seat token"))
+            return .Err(api_error(401, "unauthorized", "Invalid seat token"))
         }
-        if has_expected_rev && store.rooms[ri].rev != expected_rev {
-            return .Ok(.None)
-        }
-        if store.rooms[ri].pending_bandar is .Some(pb) {
-            let jreq = build_bandar_jev_request(store.rooms[ri], pb)
-            return .Ok(.Some(JevJob {
-                is_bandar: true,
-                seat_idx: NO_SEAT,
-                hand_no: store.rooms[ri].hand_no,
-                rev: store.rooms[ri].rev,
-                code: store.rooms[ri].code.clone(),
-                req: jreq,
-            }))
-        }
-        if store.rooms[ri].turn != NO_SEAT && store.rooms[ri].seats[store.rooms[ri].turn.to_u64()].is_cpu {
-            let cpu_seat = store.rooms[ri].turn
-            let jreq = build_cpu_jev_request(store.rooms[ri], cpu_seat)
-            return .Ok(.Some(JevJob {
-                is_bandar: false,
-                seat_idx: cpu_seat,
-                hand_no: store.rooms[ri].hand_no,
-                rev: store.rooms[ri].rev,
-                code: store.rooms[ri].code.clone(),
-                req: jreq,
-            }))
-        }
-        let _ = seat
-        .Ok(.None)
+        store.rooms[ri].last_touched_ms = now_ms()
+        claim_jev(mut store.rooms[ri], seat, expected, retry)
     })
-
-    let job_maybe = match job_opt {
-        .Ok(opt) => opt,
-        .Err((st, ec, msg)) => return api_error(st, ec, msg),
+    let job = match claim {
+        .Ok(j) => j,
+        .Err(reply) => return reply,
     }
 
-    let .Some(job) = job_maybe else {
-        let cur: Result<str, (u16, str, str)> = rooms.with_mutex({ mut store =>
-            let .Some(ri) = store_find_mut(store, code) else {
-                return .Err((404, "not_found", "Room not found"))
-            }
-            let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
-                return .Err((401, "unauthorized", "Invalid seat token"))
-            }
-            .Ok(table_view_json(store.rooms[ri], seat))
-        })
-        return match cur {
-            .Ok(v) => json_response(200, wrap_state(v)),
-            .Err((st, ec, msg)) => api_error(st, ec, msg),
+    // Only the worker waits on LiteRouter. The reactor and room mutex stay free.
+    let start = now_ms()
+    let result = try SystemOne.decide(job.req)
+    let end = now_ms()
+    let elapsed = if end >= start { end - start } else { 0u64 }
+    rooms.with_mutex({ mut store =>
+        let .Some(ri) = store_find_mut(store, code) else {
+            return api_error(404, "not_found", "Room not found")
         }
-    }
-
-    // Call /v1/systemone strictly OUTSIDE the room mutex so other rooms remain responsive.
-    let decision = SystemOne.decide(job.req) catch {
-        JevError { detail } => {
-            let fresh: str = rooms.with_mutex({ mut store =>
-                let .Some(ri) = store_find_mut(store, job.code) else { return "{}" }
-                let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else { return "{}" }
-                table_view_json(store.rooms[ri], seat)
-            })
-            return jev_unavailable_response(detail, fresh)
-        }
-    }
-
-    let applied: Result<(str, JevTelemetry), (u16, str, str)> = rooms.with_mutex({ mut store =>
-        let .Some(ri) = store_find_mut(store, job.code) else {
-            return .Err((404, "not_found", "Room not found"))
-        }
-        store.rooms[ri].last_touched_ms = now
-        let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
-            return .Err((401, "unauthorized", "Invalid seat token"))
-        }
-        if store.rooms[ri].hand_no != job.hand_no || store.rooms[ri].rev != job.rev {
-            // Another client already stepped this revision; return fresh state idempotently.
-            let prev = store.rooms[ri].last_jev
-            return .Ok((table_view_json(store.rooms[ri], seat), JevTelemetry { actor: prev.actor.clone(), role: prev.role.clone(), model: prev.model.clone(), choice: prev.choice.clone(), confidence: prev.confidence, summary: prev.summary.clone() }))
-        }
-        let model = decision.model.clone()
-        let choice = decision.choice.clone()
-        let conf = decision.confidence
-        let role: str = if job.is_bandar { "bandar" } else { "cpu" }
-        let actor: str = if job.is_bandar { "Bandar (Dealer)" } else { store.rooms[ri].seats[job.seat_idx.to_u64()].name.clone() }
-        if job.is_bandar {
-            if apply_bandar_jev_choice(mut store.rooms[ri], decision) is .Err(e) {
-                return .Err((409, "bandar_failed", e))
-            }
-            poker_shuffle_deck(mut store.rooms[ri].deck)
-        } else {
-            if apply_cpu_jev_choice(mut store.rooms[ri], job.seat_idx, decision) is .Err(e) {
-                return .Err((409, "cpu_failed", e))
-            }
-        }
-        .Ok((table_view_json(store.rooms[ri], seat), JevTelemetry { actor, role, model, choice, confidence: conf, summary: "" }))
+        finish_jev(mut store.rooms[ri], token, job, result, elapsed)
     })
-    match applied {
-        .Ok((view_json, info)) => json_response(200, wrap_step(view_json, info)),
-        .Err((st, ec, msg)) => api_error(st, ec, msg),
+}
+
+priv fn finish_jev(mut t: PokerTable, token: str, job: JevJob, result: Result<JevDecision, JevError>, elapsed: u64) -> http.Response
+    needs { std.sys.Random } {
+    let .Some(seat) = table_find_seat_by_token(t, token) else {
+        return api_error(401, "unauthorized", "Invalid seat token")
     }
+    if t.hand_no != job.hand_no || t.jev.in_flight != job.rev {
+        return json_response(200, wrap_state(table_view_json(t, seat)))
+    }
+    t.jev.in_flight = 0
+    t.jev.last_ms = elapsed
+    t.jev.total_ms += elapsed
+    if t.rev != job.rev {
+        return json_response(200, wrap_state(table_view_json(t, seat)))
+    }
+    let decision = match result {
+        .Ok(d) => d,
+        .Err(err) => {
+            t.jev.failures += 1
+            t.jev.retry_rev = t.rev
+            return jev_unavailable_response(err.detail, table_view_json(t, seat))
+        },
+    }
+    if t.pending_bandar is .Some(_) {
+        if apply_bandar_jev_choice(mut t, decision) is .Err(e) {
+            return api_error(409, "bandar_failed", e)
+        }
+    } else {
+        let cpu = t.turn
+        if apply_cpu_jev_choice(mut t, cpu, decision) is .Err(e) {
+            return api_error(409, "cpu_failed", e)
+        }
+    }
+    json_response(200, wrap_step(table_view_json(t, seat), t.last_jev))
 }
 
 priv fn handle_next_hand(req: http.Request, rooms: view std.sync.Shared<std.sync.Mutex<RoomStore>>) -> http.Response
@@ -455,7 +438,8 @@ priv fn handle_next_hand(req: http.Request, rooms: view std.sync.Shared<std.sync
         if store.rooms[ri].street != ST_SHOWDOWN {
             return .Err((409, "hand_active", "Current hand is not finished yet"))
         }
-        if rebuy && store.rooms[ri].seats[seat.to_u64()].stack == 0 {
+        let refilled: bool = rebuy && store.rooms[ri].seats[seat.to_u64()].stack == 0
+        if refilled {
             store.rooms[ri].seats[seat.to_u64()].stack = store.rooms[ri].starting_stack
             store.rooms[ri].seats[seat.to_u64()].busted = false
             push_log(mut store.rooms[ri], "${store.rooms[ri].seats[seat.to_u64()].name} refilled ${store.rooms[ri].starting_stack} mL of blood")
@@ -472,6 +456,7 @@ priv fn handle_next_hand(req: http.Request, rooms: view std.sync.Shared<std.sync
         }
         if store.rooms[ri].mode == "online" && seat != store.rooms[ri].host_seat {
             if rebuy {
+                if refilled { store.rooms[ri].rev += 1 }
                 return .Ok(table_view_json(store.rooms[ri], seat))
             }
             return .Err((403, "not_host", "Only the room host can deal the next hand"))
@@ -518,11 +503,11 @@ priv fn handle_room_state(req: http.Request, rooms: view std.sync.Shared<std.syn
         let .Some(ri) = store_find_mut(store, code) else {
             return .Err((404, "not_found", "Room not found"))
         }
-        store.rooms[ri].last_touched_ms = now
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else {
             return .Err((401, "unauthorized", "Invalid seat token"))
         }
-        if has_rev && client_rev == store.rooms[ri].rev {
+        store.rooms[ri].last_touched_ms = now
+        if has_rev && client_rev >= store.rooms[ri].rev {
             return .Ok("{\"unchanged\":true,\"rev\":${store.rooms[ri].rev}}")
         }
         let view_json = table_view_json(store.rooms[ri], seat)
@@ -553,33 +538,9 @@ priv fn handle_leave_room(req: http.Request, rooms: view std.sync.Shared<std.syn
         let .Some(ri) = store_find_mut(store, code) else { return }
         store.rooms[ri].last_touched_ms = now
         let .Some(seat) = table_find_seat_by_token(store.rooms[ri], token) else { return }
-        let idx = seat.to_u64()
-        if store.rooms[ri].street == ST_LOBBY {
-            store.rooms[ri].seats[idx] = Seat { idx: seat }
-            store.rooms[ri].rev += 1
-        } else if !store.rooms[ri].seats[idx].folded && store.rooms[ri].street >= ST_PREFLOP && store.rooms[ri].street <= ST_RIVER {
-            if store.rooms[ri].turn == seat {
-                let _ = table_apply_action(mut store.rooms[ri], seat, "fold", 0)
-            } else {
-                store.rooms[ri].seats[idx].folded = true
-                store.rooms[ri].rev += 1
-            }
-            store.rooms[ri].seats[idx].occupied = false
-            store.rooms[ri].seats[idx].token = ""
-        } else {
-            store.rooms[ri].seats[idx].occupied = false
-            store.rooms[ri].seats[idx].token = ""
-            store.rooms[ri].rev += 1
-        }
+        let _ = table_leave(mut store.rooms[ri], seat)
         if table_human_count(store.rooms[ri]) == 0 {
             let _ = store.rooms.remove(ri) ?? PokerTable {}
-        } else if store.rooms[ri].host_seat == seat {
-            for j in 0..store.rooms[ri].seats.len() {
-                if store.rooms[ri].seats[j].occupied && !store.rooms[ri].seats[j].is_cpu {
-                    store.rooms[ri].host_seat = j.to_u8()
-                    break
-                }
-            }
         }
     })
     json_response(200, "{\"ok\":true}")

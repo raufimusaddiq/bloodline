@@ -1,0 +1,33 @@
+namespace server
+
+test "a Jev revision is claimed once, retries explicitly and resets its counters on the next deal" {
+    provide { std.sys.Random.Fixed } {
+        let t = poker_new_table("ONE", "cpu", 2, 10, 20, 1000, 0)
+        assert table_add_human(mut t, "Viewer", "seat") is .Ok(_)
+        assert table_add_cpu(mut t, 0) is .Ok(_)
+        assert table_start_hand(mut t) is .Ok(_)
+        assert table_apply_action(mut t, 0, "call", 0) is .Ok(_)
+        let rev = t.rev
+        let .Ok(first) = claim_jev(mut t, 0, rev, false) else { assert false; return }
+        assert claim_jev(mut t, 0, rev, false) is .Err(r) && r.status == 202
+        assert t.jev.requests == 1
+        let fail_resp = finish_jev(mut t, "seat", first, .Err(JevError { detail: "offline" }), 120)
+        assert fail_resp.status == 503 && t.rev == rev
+        assert t.jev.failures == 1 && t.jev.total_ms == 120
+        assert claim_jev(mut t, 0, rev, false) is .Err(r) && r.status == 503
+        let .Ok(second) = claim_jev(mut t, 0, rev, true) else { assert false; return }
+        let pick = JevDecision { model: "test", choice: "check", confidence: 1.0 }
+        assert finish_jev(mut t, "seat", second, .Ok(pick), 80).status == 200
+        assert t.rev == rev + 1 && t.pending_bandar is .Some(_)
+        assert claim_jev(mut t, 0, rev, true) is .Err(r) && r.status == 200
+        assert t.jev.requests == 2 && t.jev.last_ms == 80 && t.jev.total_ms == 200
+        let draw_rev = t.rev
+        let .Ok(draw) = claim_jev(mut t, 0, draw_rev, false) else { assert false; return }
+        t.rev += 1
+        let deal = JevDecision { model: "test", choice: "spread_0", confidence: 1.0 }
+        assert finish_jev(mut t, "seat", draw, .Ok(deal), 10).status == 200
+        assert t.community.len() == 0 && t.jev.in_flight == 0
+        assert table_start_hand(mut t) is .Ok(_)
+        assert t.jev.requests == 0 && t.jev.total_ms == 0 && t.jev.failures == 0
+    }
+}

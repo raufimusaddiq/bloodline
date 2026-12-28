@@ -27,6 +27,7 @@ pub fn store_find_mut(store: RoomStore, code: str) -> Option<u64> {
 }
 
 pub fn store_evict(mut store: RoomStore, now: u64) {
+    // Only expired and abandoned rooms may be reclaimed, even at capacity.
     let i: u64 = 0
     while i < store.rooms.len() {
         let idle = now >= store.rooms[i].last_touched_ms && (now - store.rooms[i].last_touched_ms) > IDLE_EVICT_MS
@@ -36,17 +37,6 @@ pub fn store_evict(mut store: RoomStore, now: u64) {
             i += 1
         }
     }
-    if store.rooms.len() < MAX_ROOMS { return }
-    // Evict oldest room to remain safely within container memory budget.
-    let oldest: u64 = 0
-    let oldest_ts: u64 = store.rooms[0].last_touched_ms
-    for j in 1..store.rooms.len() {
-        if store.rooms[j].last_touched_ms < oldest_ts {
-            oldest_ts = store.rooms[j].last_touched_ms
-            oldest = j
-        }
-    }
-    let _ = store.rooms.remove(oldest) ?? PokerTable {}
 }
 
 pub fn store_unique_code(store: RoomStore) -> str needs { std.sys.Random } {
