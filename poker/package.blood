@@ -1,6 +1,6 @@
 Package {
     name: "poker"
-    version: "0.1.6"
+    version: "0.1.7"
     ffi: Ffi { symbols: ["poker_*"] }
     toolchain: "0.0.26"
 }
