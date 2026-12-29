@@ -15,22 +15,18 @@ pub struct Font {
 
 pub fn Font.new() -> Font { Font { data: Vec.filled(FONT_CAP, 0) } }
 
-priv fn le16(b: [u8], at: u64) -> i32 {
-    b[at].to_i32() + b[at + 1].to_i32() * 256
-}
-
 /// Takes a font only when every header field and the length agree; answers whether it did.
 pub fn Font.load(mut f: Font, b: [u8]) -> bool {
     if b.len() < 24 || b.len() > FONT_CAP { return false }
     if b[0] != 'B' || b[1] != 'S' || b[2] != 'D' || b[3] != 'F' { return false }
-    let first = le16(b, 4)
-    let count = le16(b, 6)
-    let cw = le16(b, 8)
-    let ch = le16(b, 10)
-    let em = le16(b, 12)
-    let base = le16(b, 14)
-    let adv = le16(b, 16)
-    let spread = le16(b, 18)
+    let first = std.bytes.load_u16_le(b, 4).to_i32()
+    let count = std.bytes.load_u16_le(b, 6).to_i32()
+    let cw = std.bytes.load_u16_le(b, 8).to_i32()
+    let ch = std.bytes.load_u16_le(b, 10).to_i32()
+    let em = std.bytes.load_u16_le(b, 12).to_i32()
+    let base = std.bytes.load_u16_le(b, 14).to_i32()
+    let adv = std.bytes.load_u16_le(b, 16).to_i32()
+    let spread = std.bytes.load_u16_le(b, 18).to_i32()
     if first != 32 || count < 1 || count > 128 || em != 48 { return false }
     if cw < 2 || cw > 128 || ch < 2 || ch > 128 || base < 0 || base > ch { return false }
     if adv < 256 || adv > 25600 || spread < 1 || spread > 32 { return false }

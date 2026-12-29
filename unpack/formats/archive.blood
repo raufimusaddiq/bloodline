@@ -145,8 +145,8 @@ priv fn inflate_more(mut t: Taking, crc: u64, size: u64) needs { Source } fails 
             if t.inflate[0].members() != 0 { fail damaged() }
             t.closed = true
             let trailer: [u8; 8] = [0; 8]
-            put_le32(mut trailer, 0, crc.to_u32())
-            put_le32(mut trailer, 4, (size & 0xFFFF_FFFF).to_u32())
+            std.bytes.store_u32_le_slice(mut trailer, 0, crc.to_u32())
+            std.bytes.store_u32_le_slice(mut trailer, 4, (size & 0xFFFF_FFFF).to_u32())
             try { let _ = t.inflate[0].push_bounded(trailer, PIECE, mut t.held)? } catch { e => fail inflate_error(e) }
         }
     }

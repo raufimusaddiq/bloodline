@@ -384,7 +384,7 @@ priv fn read_files(mut c: Cursor, move parts: Vec<SevenMember>) -> Vec<SevenMemb
                     if length < 1024 { push_utf8(mut units, u) }
                     length += 1
                 }
-                names.push(std.text.from_utf8_lossy(units))
+                names.push(units.into_str_lossy())
             }
         }
         c.at = next

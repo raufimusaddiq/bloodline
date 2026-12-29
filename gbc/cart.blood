@@ -446,37 +446,22 @@ pub fn cart_write_ram(mut c: Cart, addr: u16, val: u8) {
     }
 }
 
-priv fn put_u32_le(mut out: [u8], at: u64, v: u32) {
-    out[at] = (v & 0xFF).to_u8()
-    out[at + 1] = ((v >> 8) & 0xFF).to_u8()
-    out[at + 2] = ((v >> 16) & 0xFF).to_u8()
-    out[at + 3] = ((v >> 24) & 0xFF).to_u8()
-}
-
-priv fn get_u32_le(data: [u8], at: u64) -> u32 {
-    data[at].to_u32()
-        | (data[at + 1].to_u32() << 8)
-        | (data[at + 2].to_u32() << 16)
-        | (data[at + 3].to_u32() << 24)
-}
-
 pub fn cart_save_read(c: Cart, mut out: [u8]) -> u64 {
     if !c.has_battery || out.len() < c.save_len { return 0 }
     let rlen = c.ram.len()
     for i in 0..rlen { out[i] = c.ram[i] }
     if c.has_rtc {
-        put_u32_le(mut out, rlen, c.rtc_s.to_u32())
-        put_u32_le(mut out, rlen + 4, c.rtc_m.to_u32())
-        put_u32_le(mut out, rlen + 8, c.rtc_h.to_u32())
-        put_u32_le(mut out, rlen + 12, c.rtc_dl.to_u32())
-        put_u32_le(mut out, rlen + 16, c.rtc_dh.to_u32())
-        put_u32_le(mut out, rlen + 20, c.lat_s.to_u32())
-        put_u32_le(mut out, rlen + 24, c.lat_m.to_u32())
-        put_u32_le(mut out, rlen + 28, c.lat_h.to_u32())
-        put_u32_le(mut out, rlen + 32, c.lat_dl.to_u32())
-        put_u32_le(mut out, rlen + 36, c.lat_dh.to_u32())
-        put_u32_le(mut out, rlen + 40, (c.rtc_last_ts & 0xFFFF_FFFF).to_u32())
-        put_u32_le(mut out, rlen + 44, (c.rtc_last_ts >> 32).to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen, c.rtc_s.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 4, c.rtc_m.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 8, c.rtc_h.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 12, c.rtc_dl.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 16, c.rtc_dh.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 20, c.lat_s.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 24, c.lat_m.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 28, c.lat_h.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 32, c.lat_dl.to_u32())
+        std.bytes.store_u32_le_slice(mut out, rlen + 36, c.lat_dh.to_u32())
+        std.bytes.store_u64_le_slice(mut out, rlen + 40, c.rtc_last_ts)
     }
     c.save_len
 }
@@ -493,19 +478,21 @@ pub fn cart_load_save(mut c: Cart, data: [u8]) -> bool {
     if !ok { return false }
     for i in 0..rlen { c.ram[i] = data[i] }
     if c.has_rtc && dlen >= rlen + RTC_TRAILER_44 {
-        c.rtc_s = (get_u32_le(data, rlen) & 0x3F).to_u8()
-        c.rtc_m = (get_u32_le(data, rlen + 4) & 0x3F).to_u8()
-        c.rtc_h = (get_u32_le(data, rlen + 8) & 0x1F).to_u8()
-        c.rtc_dl = (get_u32_le(data, rlen + 12) & 0xFF).to_u8()
-        c.rtc_dh = (get_u32_le(data, rlen + 16) & 0xC1).to_u8()
-        c.lat_s = (get_u32_le(data, rlen + 20) & 0x3F).to_u8()
-        c.lat_m = (get_u32_le(data, rlen + 24) & 0x3F).to_u8()
-        c.lat_h = (get_u32_le(data, rlen + 28) & 0x1F).to_u8()
-        c.lat_dl = (get_u32_le(data, rlen + 32) & 0xFF).to_u8()
-        c.lat_dh = (get_u32_le(data, rlen + 36) & 0xC1).to_u8()
-        let ts_lo = get_u32_le(data, rlen + 40).to_u64()
-        let ts_hi = if dlen == rlen + RTC_TRAILER_48 { get_u32_le(data, rlen + 44).to_u64() } else { 0u64 }
-        c.rtc_last_ts = ts_lo | (ts_hi << 32)
+        c.rtc_s = (std.bytes.load_u32_le(data, rlen) & 0x3F).to_u8()
+        c.rtc_m = (std.bytes.load_u32_le(data, rlen + 4) & 0x3F).to_u8()
+        c.rtc_h = (std.bytes.load_u32_le(data, rlen + 8) & 0x1F).to_u8()
+        c.rtc_dl = (std.bytes.load_u32_le(data, rlen + 12) & 0xFF).to_u8()
+        c.rtc_dh = (std.bytes.load_u32_le(data, rlen + 16) & 0xC1).to_u8()
+        c.lat_s = (std.bytes.load_u32_le(data, rlen + 20) & 0x3F).to_u8()
+        c.lat_m = (std.bytes.load_u32_le(data, rlen + 24) & 0x3F).to_u8()
+        c.lat_h = (std.bytes.load_u32_le(data, rlen + 28) & 0x1F).to_u8()
+        c.lat_dl = (std.bytes.load_u32_le(data, rlen + 32) & 0xFF).to_u8()
+        c.lat_dh = (std.bytes.load_u32_le(data, rlen + 36) & 0xC1).to_u8()
+        c.rtc_last_ts = if dlen == rlen + RTC_TRAILER_48 {
+            std.bytes.load_u64_le(data, rlen + 40)
+        } else {
+            std.bytes.load_u32_le(data, rlen + 40).to_u64()
+        }
         c.wall_cycles = 0
         c.rtc_cycles = 0
     }

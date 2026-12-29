@@ -762,7 +762,7 @@ test "bios affine sine table angle 26" {
     assert bus_read16(m, dst + 6) == 206
 }
 
-test "bios midikey2freq matches 12-term polynomial" {
+test "bios midikey2freq truncates a fractional frequency" {
     let m = Machine.new()
     bus_write32(mut m, 0x02000104, 13698048)
     m.cpu.r[0] = 0x02000100
@@ -770,4 +770,15 @@ test "bios midikey2freq matches 12-term polynomial" {
     m.cpu.r[2] = 167
     bios_swi(mut m, 31)
     assert m.cpu.r[0] == 7112024
+}
+
+test "bios midikey2freq stays below the next integer at a fine pitch boundary" {
+    let m = Machine.new()
+    bus_write32(mut m, 0x02000104, 14236672)
+    m.cpu.r[0] = 0x02000100
+    m.cpu.r[1] = 168
+    m.cpu.r[2] = 2
+    bios_swi(mut m, 31)
+    // 14236672 * 2^(-3070 / 3072) = 7121548.9999908...
+    assert m.cpu.r[0] == 7121548
 }

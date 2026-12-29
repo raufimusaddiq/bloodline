@@ -1040,26 +1040,8 @@ priv fn bios_swi_midikey(mut m: Machine) {
     let fp: i32 = (m.cpu.r[2] & 0xFF).to_i32()
     let freq: u32 = bios_rd32(m, wa + 4)
     let e: i32 = (mk.to_i32() - 180) * 256 + fp
-    // 2^(e / 3072): build 2^i directly in IEEE-754 exponent bits, then evaluate exp(frac * ln 2).
-    let x: f64 = e.to_f64() / 3072.0
-    let i: i32 = x.to_i32()
-    let frac: f64 = x - i.to_f64()
-    let scale: f64 = std.f64.from_bits(((i + 1023).to_u64()) << 52)
-    let z: f64 = frac * 0.6931471805599453
-    let p: f64 = 1.0 / 479001600.0
-    p = 1.0 / 39916800.0 + z * p
-    p = 1.0 / 3628800.0 + z * p
-    p = 1.0 / 362880.0 + z * p
-    p = 1.0 / 40320.0 + z * p
-    p = 1.0 / 5040.0 + z * p
-    p = 1.0 / 720.0 + z * p
-    p = 1.0 / 120.0 + z * p
-    p = 1.0 / 24.0 + z * p
-    p = 1.0 / 6.0 + z * p
-    p = 0.5 + z * p
-    p = 1.0 + z * p
-    p = 1.0 + z * p
-    m.cpu.r[0] = (freq.to_f64() * scale * p).to_u32()
+    // Twelve semitones per octave, with 256 fine steps per semitone.
+    m.cpu.r[0] = (freq.to_f64() * std.f64.exp2(e.to_f64() / 3072.0)).to_u32()
 }
 
 // ---- SWI dispatcher ----

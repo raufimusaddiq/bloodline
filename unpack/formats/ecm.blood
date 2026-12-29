@@ -75,18 +75,14 @@ priv fn ecm_sector(e: Ecm, r: Record, k: u64, mut sector: [u8]) needs { Source }
         for i in 0u64..4 { sector[16 + i] = sector[20 + i] }
     }
     if r.kind == 1 {
-        put_le32(mut sector, 2064, e.ecc.check(0, sector[0..2064]))
+        std.bytes.store_u32_le_slice(mut sector, 2064, e.ecc.check(0, sector[0..2064]))
         e.ecc.parity(mut sector)
     } else if r.kind == 2 {
-        put_le32(mut sector, 2072, e.ecc.check(0, sector[16..2072]))
+        std.bytes.store_u32_le_slice(mut sector, 2072, e.ecc.check(0, sector[16..2072]))
         e.ecc.parity(mut sector)
     } else {
-        put_le32(mut sector, 2348, e.ecc.check(0, sector[16..2348]))
+        std.bytes.store_u32_le_slice(mut sector, 2348, e.ecc.check(0, sector[16..2348]))
     }
-}
-
-pub fn put_le32(mut d: [u8], at: u64, v: u32) {
-    for i in 0u64..4 { d[at + i] = ((v >> (i * 8).to_u32()) & 0xFF).to_u8() }
 }
 
 pub fn Ecm.read(e: Ecm, at: u64, mut out: [u8]) needs { Source } fails { Bad } {

@@ -383,10 +383,6 @@ priv fn files_add_bu(mut m: Machine) -> u32 {
 
 // ---- CD filesystem ----
 
-priv fn files_le32(raw: [u8], p: u64) -> u32 {
-    raw[p].to_u32() | (raw[p + 1].to_u32() << 8) | (raw[p + 2].to_u32() << 16) | (raw[p + 3].to_u32() << 24)
-}
-
 priv fn files_sector_off(raw: [u8]) -> u64 {
     if raw[15] == 2 { 24 } else { 16 }
 }
@@ -470,7 +466,7 @@ priv fn files_copy_sector_2048(mut m: Machine, lba: i32, dst: u32) -> bool {
     if files_copy_sector_to_stack(m, lba, mut buf, 2048) < 2048 { return false }
     let w: u32 = 0
     while w < 512 {
-        let v = files_le32(buf, w.to_u64() * 4)
+        let v = std.bytes.load_u32_le(buf, w.to_u64() * 4)
         bios_w32(mut m, d + w * 4, v)
         w += 1
     }
@@ -504,7 +500,7 @@ priv fn files_parse_pvd(raw: [u8]) -> (bool, u32, u32, u32, u32) {
     if raw[off + 1] != 'C' || raw[off + 2] != 'D' || raw[off + 3] != '0' || raw[off + 4] != '0' || raw[off + 5] != '1' {
         return (false, 0, 0, 0, 0)
     }
-    (true, files_le32(raw, off + 132), files_le32(raw, off + 158), files_le32(raw, off + 140), files_le32(raw, off + 80))
+    (true, std.bytes.load_u32_le(raw, off + 132), std.bytes.load_u32_le(raw, off + 158), std.bytes.load_u32_le(raw, off + 140), std.bytes.load_u32_le(raw, off + 80))
 }
 
 // Parse only complete records from the data part of one sector.
@@ -513,7 +509,7 @@ priv fn files_load_pt(mut m: Machine, raw: [u8; 2048], hash_in: u32) -> u32 {
     let hash = hash_in
     let i: u64 = 0
     while i < 512 {
-        hash = hash ^ files_le32(raw, i * 4)
+        hash = hash ^ std.bytes.load_u32_le(raw, i * 4)
         i += 1
     }
     bios_w32(mut m, files_F_DISC_HASH, if hash == 0 { 1 } else { hash })
@@ -527,7 +523,7 @@ priv fn files_load_pt(mut m: Machine, raw: [u8; 2048], hash_in: u32) -> u32 {
         let e = files_pt_entry(id - 1)
         let parent = raw[p + 6].to_u32() + raw[p + 7].to_u32()
         bios_w32(mut m, e + 0, parent)
-        bios_w32(mut m, e + 4, files_le32(raw, p + 2))
+        bios_w32(mut m, e + 4, std.bytes.load_u32_le(raw, p + 2))
         let nl = if len < 31 { len } else { 31 }
         let j: u32 = 0
         while j < nl {
@@ -551,8 +547,8 @@ priv fn files_parse_dir(mut m: Machine, raw: [u8; 2048]) -> u32 {
         let nl = raw[p + 32].to_u32()
         if 33 + nl.to_u64() > rec { break }
         let e = files_dir_entry(count)
-        bios_w32(mut m, e + 0, files_le32(raw, p + 2))
-        bios_w32(mut m, e + 4, files_le32(raw, p + 10))
+        bios_w32(mut m, e + 0, std.bytes.load_u32_le(raw, p + 2))
+        bios_w32(mut m, e + 4, std.bytes.load_u32_le(raw, p + 10))
         let n2 = if nl >= 16 { 15 } else { nl }
         let j: u32 = 0
         while j < n2 {
