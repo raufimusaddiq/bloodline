@@ -231,15 +231,20 @@ layer.addEventListener("keydown", e => {
 // A picture to share, w by h, with the game's picture (an ImageData) hung in it if there is one.
 function card(w, hgt, kind, shot) {
   const n = w * hgt, m = shot ? shot.width * shot.height : 0;
-  const out = x.blood_alloc(n * 4, 16) >>> 0, src = x.blood_alloc(Math.max(4, m * 4), 16) >>> 0;
+  let out = 0, src = 0;
   try {
+    out = x.blood_alloc(n * 4, 16) >>> 0;
+    src = x.blood_alloc(Math.max(4, m * 4), 16) >>> 0;
     if (!out || !src) throw new Error("no memory");
     if (m) bytes(src, m * 4).set(shot.data);
     if ((x.card(h, w, hgt, kind, src, m, shot ? shot.width : 0, shot ? shot.height : 0, out, n) >>> 0) !== n) throw new Error("no picture");
     return new ImageData(new Uint8ClampedArray(bytes(out, n * 4)), w, hgt);
+  } catch (e) {
+    if (e instanceof WebAssembly.RuntimeError) fail(e);
+    throw e;
   } finally {
-    if (out) x.blood_free(out, n * 4);
-    if (src) x.blood_free(src, Math.max(4, m * 4));
+    if (x && out) x.blood_free(out, n * 4);
+    if (x && src) x.blood_free(src, Math.max(4, m * 4));
   }
 }
 

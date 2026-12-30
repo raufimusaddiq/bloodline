@@ -182,13 +182,10 @@ priv layer StaticSite(move site: Site, rooms: view std.sync.Shared<std.sync.Mute
     }
 }
 
-priv layer PokerWorker(cfg: JevConfig, rooms: std.sync.Shared<std.sync.Mutex<RoomStore>>): http.WorkerHandler
-    needs { http.Client, std.sys.Random, std.sys.Clock } {
+priv layer PokerWorker(rooms: std.sync.Shared<std.sync.Mutex<RoomStore>>): http.WorkerHandler
+    needs { SystemOne, std.sys.Random, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let worker_cfg = JevConfig { url: cfg.url.clone(), api_key: cfg.api_key.clone(), model: cfg.model.clone() }
-        http.Outcome.Reply(provide { SystemOne.Http(worker_cfg) } {
-            handle_poker_route(meta.route_id, req, rooms)
-        })
+        http.Outcome.Reply(handle_poker_route(meta.route_id, req, rooms))
     }
 }
 
@@ -238,7 +235,6 @@ priv fn server_run(dir: str, port: u16) -> Result<(), str>
     }
     defer signals.close() ?? ()
     let jev_cfg = jev_config_from_env()
-    let worker_cfg = JevConfig { url: jev_cfg.url.clone(), api_key: jev_cfg.api_key.clone(), model: jev_cfg.model.clone() }
     let rooms: std.sync.Shared<std.sync.Mutex<RoomStore>> = std.sync.Shared.new_mutex(RoomStore.new())
     defer std.sync.Shared.release_mutex(move rooms)
     // Password checks and Jev steps use this bounded pool. Keep the HTTP reactor available for games and polling.
@@ -260,12 +256,14 @@ priv fn server_run(dir: str, port: u16) -> Result<(), str>
     defer handle.release()
     provide {
         http.DnsLookup,
+        // Caddy handles public HTTPS. Jev only accepts private HTTP endpoints.
+        tls.Disabled,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
         SystemOne.Http(jev_cfg),
         http.SseHub.None,
         http.Ticker.None,
         http.PipeLane.None,
-        PokerWorker(worker_cfg, rooms),
+        PokerWorker(rooms),
     } {
         scope {
             let t_pool = fork { pool.run() }

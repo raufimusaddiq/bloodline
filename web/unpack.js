@@ -33,8 +33,10 @@ self.makeUnpacker = async (code, inputs) => {
   const lastError = () => broke || text(x.unpack_text(h, 0, buf, BUF)) || "This file could not be opened.";
   const give = (data, call) => {
     const n = data.length, p = alloc(Math.max(1, n));
-    try { view(p, n).set(data); return call(p, n); }
-    finally { x.blood_free(p, Math.max(1, n)); }
+    view(p, n).set(data);
+    const result = call(p, n);
+    x.blood_free(p, Math.max(1, n));
+    return result;
   };
   const add = f => {
     if (!give(new TextEncoder().encode(f.name).slice(0, 1024), (p, n) => x.unpack_add(h, p, n, f.size))) throw new Error("Too many files.");
@@ -96,10 +98,10 @@ self.makeUnpacker = async (code, inputs) => {
     // The 128 KB card inside an emulator's save file, or null.
     card(data) {
       const out = alloc(131072);
-      try {
-        const n = give(data, (p, len) => x.unpack_card(p, len, out, 131072)) >>> 0;
-        return n === 131072 ? view(out, n).slice() : null;
-      } finally { x.blood_free(out, 131072); }
+      const n = give(data, (p, len) => x.unpack_card(p, len, out, 131072)) >>> 0;
+      const result = n === 131072 ? view(out, n).slice() : null;
+      x.blood_free(out, 131072);
+      return result;
     },
   };
 };

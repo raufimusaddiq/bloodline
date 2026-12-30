@@ -32,7 +32,7 @@ pub struct JevError {
     pub detail: str
 }
 
-pub service SystemOne {
+pub shareable service SystemOne {
     fn decide(req: JevRequest) -> JevDecision fails { JevError }
 }
 

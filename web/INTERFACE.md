@@ -22,6 +22,8 @@
   pointer and **element count**.
 - The host calls `__wasm_call_ctors()` once if it is exported. Memory views are rebuilt after calls,
   since memory can grow.
+- Blood 0.0.27 retires a Wasm instance after a trap. Discard it and its handles;
+  even `blood_free` can trap again. A normal error return still allows cleanup.
 - Booleans are `u32`, 1 for yes. A refused file sets the text read by `core_last_error`; other calls that
   return 0, for a buffer that is too small for example, may not.
 
@@ -379,6 +381,9 @@ The host sees `canFillCpus` only in a lobby with open seats and bots enabled.
 The browser binds these values to the controls in `poker.html`.
 
 #### Hosting Bloody Poker
+
+Caddy terminates public HTTPS. The server uses `tls.Disabled` for its HTTP client:
+it only talks to the private LiteRouter endpoint or a loopback test service.
 
 The server sends Jev requests to LiteRouter at `http://literouter:20128/v1/systemone` on
 the private Docker network. Supply `SYSTEMONE_API_KEY` through the host’s secret store.

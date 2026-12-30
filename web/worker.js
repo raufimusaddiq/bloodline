@@ -34,10 +34,11 @@ function alloc(n) {
 }
 function give(data, call) {
   const n = data.byteLength, p = alloc(Math.max(1, n));
-  try {
-    bytes(p, n).set(data);
-    return call(p, n) >>> 0;
-  } finally { x.blood_free(p, Math.max(1, n)); }
+  bytes(p, n).set(data);
+  // A trapped Blood instance is retired. Let the worker fail without re-entering it.
+  const result = call(p, n) >>> 0;
+  x.blood_free(p, Math.max(1, n));
+  return result;
 }
 function lastError() {
   const n = x.core_last_error(h, smallPtr, 512) >>> 0;
@@ -423,8 +424,14 @@ function sharpen(scale, lost) {
     try {
       if (!self.makeGl) importScripts("gl.js");
       glCanvas = glCanvas || new OffscreenCanvas(320, 240);
-      gl = self.makeGl(glCanvas, x, h, { scale, onlost: () => { try { sharpen(1, true); } catch (e) { fail(e); } } });
-    } catch (e) { x.core_gpu_mode(h, 0); }
+      gl = self.makeGl(glCanvas, x, h, { scale, onlost: () => {
+        if (dead) return;
+        try { sharpen(1, true); } catch (e) { fail(e); }
+      } });
+    } catch (e) {
+      if (e instanceof WebAssembly.RuntimeError) throw e;
+      x.core_gpu_mode(h, 0);
+    }
     if (gl && gl.scale < 2) { gl.stop(); gl = null; }
     // It may be lost without having said so yet.
     if (!gl) glCanvas = null;

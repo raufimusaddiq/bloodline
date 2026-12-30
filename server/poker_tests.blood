@@ -44,7 +44,7 @@ priv struct JevLog {
     pub fail_next: bool = false
 }
 
-priv layer RecordingSystemOne(log: view std.sync.Shared<std.sync.Mutex<JevLog>>, model: str): SystemOne {
+priv layer RecordingSystemOne(log: std.sync.Shared<std.sync.Mutex<JevLog>>, model: str): SystemOne {
     fn decide(req: JevRequest) -> JevDecision fails { JevError } {
         let should_fail = log.with_mutex({ mut st =>
             if st.fail_next {

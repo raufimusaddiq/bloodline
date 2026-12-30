@@ -104,7 +104,7 @@ function bindControls(mount) {
     b.addEventListener("click", () => applyPreset(b.dataset.preset));
   }
   window.addEventListener("keydown", onKeyDown);
-  window.addEventListener("resize", () => { if (active) resizeCanvas(); });
+  window.addEventListener("resize", () => { paint = true; });
   new ResizeObserver(() => { paint = true; }).observe(el.stage);
 }
 
@@ -149,11 +149,30 @@ function flags() {
   return (host.isMuted() ? 0 : 1) | (reduce.matches ? 2 : 0);
 }
 
+// A trap retires this instance. Keep the seat token for a same-tab reload.
+function rendererFailed(error) {
+  if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+  console.warn("poker.wasm:", error);
+  x = null;
+  snapshotValid = false;
+  cancelAnimationFrame(raf);
+  raf = 0;
+  resetForNewTable();
+  el.cv.style.visibility = "hidden";
+  el.stage.inert = el.controls.inert = el.nextBar.inert = el.raiseBar.inert = true;
+  showAlert("The table display stopped. Reload this tab to reconnect.");
+}
+
+function syncFlags() {
+  if (!x) return;
+  try { x.poker_flags(h, flags()); } catch (error) { rendererFailed(error); }
+}
+
 function updateMuteLabel() {
   if (!el.mute) return;
   el.mute.setAttribute("aria-pressed", String(host.isMuted()));
   el.mute.textContent = host.isMuted() ? "Muted" : "Sound";
-  if (x) x.poker_flags(h, flags());
+  syncFlags();
 }
 
 function parseBlinds() {
@@ -411,7 +430,7 @@ function shouldDriveJev() {
 function scheduleLoops() {
   clearTimeout(stepTimer); stepTimer = 0;
   clearTimeout(pollTimer); pollTimer = 0;
-  if (!active || !roomCode || !state) return;
+  if (!x || !active || !roomCode || !state) return;
   if (shouldDriveJev() && !stepping && (el.alert.hidden || el.retry.hidden) && !state.jevStats?.inFlight && !state.jevStats?.retryRequired) {
     stepTimer = setTimeout(stepJevNow, reduce.matches ? 0 : 80);
   }
@@ -517,6 +536,10 @@ function applyState(nextState, suppressLoops, expectEpoch) {
 
 function pushStateToWasm(st, reconnect = false) {
   if (!x || st?.pending) return;
+  try { writeSnapshot(st, reconnect); } catch (error) { rendererFailed(error); }
+}
+
+function writeSnapshot(st, reconnect) {
   // The ledger lives in the DOM and can outgrow the renderer's snapshot limit.
   const data = enc.encode(JSON.stringify(st ? { ...st, log: undefined } : { seats: [] }));
   const p = x.blood_alloc(data.length, 16) >>> 0;
@@ -723,6 +746,7 @@ function renderUi() {
 }
 
 function onKeyDown(e) {
+  if (!x) return;
   if (!active || !state || state.street === "lobby" || document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT") return;
   if (state.street === "showdown" && e.code === "Enter" && state.canNext) {
     e.preventDefault();
@@ -772,16 +796,18 @@ function playWasmSound() {
 }
 
 function loop(now) {
-  if (!active) return;
+  if (!active || !x) return;
   raf = requestAnimationFrame(loop);
   const dt = lastTs ? Math.min(100, now - lastTs) : 16;
   lastTs = now;
   if (!snapshotValid) return;
   if (!paint && (reduce.matches || !state || state.pending || state.street === "lobby")) return;
-  resizeCanvas();
-  paint = false;
-  x.poker_tick(h, dt);
-  drawWasm();
+  try {
+    resizeCanvas();
+    paint = false;
+    x.poker_tick(h, dt);
+    drawWasm();
+  } catch (error) { rendererFailed(error); }
 }
 
 async function init(cfg) {
@@ -812,7 +838,7 @@ async function init(cfg) {
   cfg.mount.innerHTML = await panel.text();
   bindControls(cfg.mount);
   reduce.addEventListener("change", () => {
-    x.poker_flags(h, flags());
+    syncFlags();
     paint = true;
     if (reduce.matches) finishBeat?.();
   });
@@ -821,6 +847,7 @@ async function init(cfg) {
 
 function open(joinCode) {
   if (active) return;
+  if (!x) return location.reload();
   active = true;
   resetForNewTable();
   cvSize = "";
@@ -848,7 +875,6 @@ function open(joinCode) {
     }
     renderUi();
   }
-  resizeCanvas();
   lastTs = 0;
   if (!raf) raf = requestAnimationFrame(loop);
 }
