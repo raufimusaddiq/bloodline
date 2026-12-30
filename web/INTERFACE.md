@@ -22,7 +22,7 @@
   pointer and **element count**.
 - The host calls `__wasm_call_ctors()` once if it is exported. Memory views are rebuilt after calls,
   since memory can grow.
-- Blood 0.0.27 retires a Wasm instance after a trap. Discard it and its handles;
+- Blood 0.0.27 and later retire a Wasm instance after a trap. Discard it and its handles;
   even `blood_free` can trap again. A normal error return still allows cleanup.
 - Booleans are `u32`, 1 for yes. A refused file sets the text read by `core_last_error`; other calls that
   return 0, for a buffer that is too small for example, may not.
