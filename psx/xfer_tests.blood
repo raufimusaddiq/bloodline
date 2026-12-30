@@ -1,0 +1,49 @@
+namespace psx
+
+/// Counts how often a small loop runs while the GPU takes `blocks` blocks of 16 words from memory,
+/// and for how many cycles.
+priv fn xfer_t_loops(blocks: u32, start: bool) -> (u32, u64) {
+    let m = Machine.new()
+    // loop: addiu t0, t0, 1 / j loop / nop
+    m.ram[0x400] = 0x2508_0001
+    m.ram[0x401] = 0x0800_0400
+    m.ram[0x402] = 0
+    m.cpu.pc = 0x8000_1000
+    m.cpu.npc = 0x8000_1004
+    // A copy to VRAM is waiting for its pixels.
+    gpu_gp0(mut m.gpu, 0xA000_0000)
+    gpu_gp0(mut m.gpu, 0)
+    gpu_gp0(mut m.gpu, blocks << 16 | 32)
+    mach_io_write(mut m, 0x1F80_10F0, 0x0000_0800, 4)
+    mach_io_write(mut m, 0x1F80_10A0, 0x0001_0000, 4)
+    mach_io_write(mut m, 0x1F80_10A4, blocks << 16 | 16, 4)
+    if start { mach_io_write(mut m, 0x1F80_10A8, 0x0100_0201, 4) }
+    let begun = m.cycle
+    let until = begun + blocks.to_u64() * 27 + 100
+    while m.cycle < until {
+        mach_events(mut m)
+        mach_schedule(mut m)
+        if m.next_event > until { m.next_event = until }
+        cpu_exec(mut m)
+    }
+    mach_events(mut m)
+    if start { assert (mach_io_read(mut m, 0x1F80_10A8, 4) & 0x0100_0000) == 0 }
+    (m.cpu.r[8], m.cycle - begun)
+}
+
+test "a GPU transfer holds the CPU up" {
+    // 928 blocks: the character textures that The City of Lost Children sends before their palettes.
+    // It clears the palettes' memory soon after, and they must have been sent by then.
+    let (alone, _) = xfer_t_loops(928, false)
+    let (during, cycles) = xfer_t_loops(928, true)
+    // 10 cycles of every 27 are left.
+    assert during * 100 > alone * 35 && during * 100 < alone * 40
+    // The transfer itself takes as long as before.
+    assert cycles < 928 * 27 + 100 + HOLD_CYCLES
+}
+
+test "a short GPU transfer holds the CPU up for its own length only" {
+    let (alone, _) = xfer_t_loops(4, false)
+    let (during, _) = xfer_t_loops(4, true)
+    assert during > 0 && during < alone
+}
