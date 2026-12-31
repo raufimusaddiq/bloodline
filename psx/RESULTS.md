@@ -43,7 +43,7 @@ goes through to "Disc detected".
 | cpu/cop/cop | PASS | TTY 19/19 lines |
 | cpu/io-access-bitwidth/io-access-bitwidth | FAIL | TTY 60/64 lines |
 | dma/chain-looping/chain-looping | FAIL | TTY 6/10 lines |
-| dma/chopping/chopping | FAIL | TTY 3/132 lines |
+| dma/chopping/chopping | FAIL | TTY 2/132 lines |
 | dma/dpcr/dpcr | PASS | TTY 14/14 lines |
 | dma/otc-test/otc-test | PASS | TTY 15/15 lines |
 | gpu/animated-triangle/animated-triangle | not judged (no automatic reference) |  |

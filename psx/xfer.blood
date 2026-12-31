@@ -41,6 +41,18 @@ priv fn xfer_gpu_cycles(chcr: u32, bcr: u32, words: u32, from_ram: bool) -> u64 
     }
 }
 
+/// The CPU cannot reach memory while the words move, only in the gaps between them. Without this a
+/// program gets ahead of its own transfers, and may reuse a buffer that is still to be sent.
+@overflow(wrap)
+priv fn xfer_hold(mut m: Machine, begin: u64, cycles: u64, words: u32) {
+    let held = words.to_u64() + words.to_u64() / 16
+    if held == 0 { return }
+    let free = if cycles > held { cycles - held } else { 0 }
+    m.hold_left = held
+    m.hold_at = begin
+    m.hold_gap = free * HOLD_CYCLES / held
+}
+
 /// Sends a list to the GPU. A list that runs in a circle has no end and returns 0.
 @overflow(wrap)
 priv fn xfer_list(mut m: Machine, start: u32) -> u32 {
@@ -111,7 +123,10 @@ pub fn mach_dma_start(mut m: Machine, ch: u32) {
         if sync == 1 { dma_ch_set(mut m.dma, ch, addr & 0x00FF_FFFF, bcr & 0xFFFF) }
         let start = m.cycle
         let until = mach_gpu_work(mut m)
-        m.dma_due[2] = (if until > start { until } else { start }) + xfer_gpu_cycles(chcr, bcr, words, from_ram)
+        let begin = if until > start { until } else { start }
+        let cycles = xfer_gpu_cycles(chcr, bcr, words, from_ram)
+        m.dma_due[2] = begin + cycles
+        xfer_hold(mut m, begin, cycles, words)
         m.next_event = 0
         return
     } else if ch == 0 {

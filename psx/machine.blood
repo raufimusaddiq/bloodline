@@ -1,6 +1,9 @@
 namespace psx
 
 pub const AUDIO_CAP: u64 = 48000
+/// The longest the CPU waits at a time for a GPU transfer: 32 blocks of 16 words. The hardware does
+/// this block by block; interrupts are at most this much late.
+pub const HOLD_CYCLES: u64 = 544
 
 pub struct Machine {
     pub cpu: Cpu
@@ -43,6 +46,11 @@ pub struct Machine {
     pub spu_at: u64
     pub frame_done: bool
     pub dma_due: [u64; 7]
+    /// A GPU transfer has the memory bus: cycles the CPU still has to wait for it, when it next
+    /// waits, and how long it runs in between.
+    pub hold_left: u64
+    pub hold_at: u64
+    pub hold_gap: u64
     /// When the GPU will have drawn everything it was given.
     pub gpu_until: u64
     /// Events of the BIOS's own disc commands, still to come, and when the next one's interrupt is.
@@ -128,6 +136,9 @@ pub fn Machine.new() -> Machine {
         spu_at: 768
         frame_done: false
         dma_due: [0u64; 7]
+        hold_left: 0
+        hold_at: 0
+        hold_gap: 0
         gpu_until: 0
         bios_cd: [0u32; 8]
         bios_cd_count: 0
@@ -281,8 +292,19 @@ pub fn mach_dma_flush(mut m: Machine, ch: u64) {
     }
 }
 
+/// Stop the CPU for its next wait on a GPU transfer, if that is due.
+@overflow(wrap)
+priv fn mach_hold(mut m: Machine) {
+    if m.hold_left == 0 || m.cycle < m.hold_at { return }
+    let n = std.num.min(m.hold_left, HOLD_CYCLES)
+    m.cycle += n
+    m.hold_left -= n
+    m.hold_at = m.cycle + m.hold_gap
+}
+
 /// Bring every device up to the current cycle.
 pub fn mach_events(mut m: Machine) {
+    mach_hold(mut m)
     mach_timers(mut m)
     mach_cd(mut m)
     mach_sio(mut m)
@@ -313,6 +335,7 @@ pub fn mach_schedule(mut m: Machine) {
         let due = m.dma_due[ch]
         if due != 0 && due < t { t = due }
     }
+    if m.hold_left != 0 && m.hold_at < t { t = m.hold_at }
     if m.bios_cd_at != 0 && m.bios_cd_at < t { t = m.bios_cd_at }
     if t <= m.cycle { t = m.cycle + 1 }
     m.next_event = t
