@@ -1,7 +1,7 @@
 # PSX core: what was checked
 
 Emulator: this package, built to Wasm, with its own BIOS (`bios*.blood`). A BIOS the user loads (kind 3)
-replaces it. Ours was written with OpenBIOS as a guide (MIT, `OPENBIOS-LICENSE`), whose program is used nowhere,
+replaces it. Ours was written with OpenBIOS as a guide, whose program is used nowhere,
 not even in the tests.
 
 ## 1. How the BIOS works

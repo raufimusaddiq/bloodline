@@ -132,7 +132,6 @@ The PSX, GBA, NES, SNES and GBC run free homebrew at full speed, but this is you
 
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
 
-- **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** guided our own PSX BIOS. Its program is used nowhere, not even in the tests. [MIT licence](psx/OPENBIOS-LICENSE).
 - **[ps1-tests](https://github.com/JaCzekanski/ps1-tests)** by Jakub Czekański (MIT) and **[PeterLemon/PSX](https://github.com/PeterLemon/PSX)** are the hardware tests we measure against.
 - **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
 - **Shinonome**, a public domain font by Yasuyuki Furukawa after a design by Toshihiro Takada, kept by /efont/, gives the PSX BIOS its Japanese characters; its other letters are **misc-fixed**, from the X Window System.
@@ -140,4 +139,4 @@ The PSX, GBA, NES, SNES and GBC run free homebrew at full speed, but this is you
 
 ## <img src=".github/pad.svg" alt="" height="16"> Blood oath
 
-Bloodline is free under the [MIT licence](LICENSE). The donors above keep their own terms.
+Bloodline is free under the [MIT licence](LICENSE).
