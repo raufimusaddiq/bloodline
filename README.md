@@ -26,7 +26,6 @@ Jev chooses the community cards, even at human-only tables. The dealer never see
 ## <img src=".github/pad.svg" alt="" height="16"> Emulators
 
 Your game files and saves stay on your device. The browser runs the emulator locally.
-No game files or console makers’ BIOS files are included.
 
 - **Phone, keyboard or controller.** Touch buttons and sticks, keys you can change, and gamepads with sticks and rumble that work the menus too.
 - **Two can play.** A second controller is player 2 on PSX, NES and SNES.
@@ -134,7 +133,7 @@ The PSX, GBA, NES, SNES and GBC run free homebrew at full speed, but this is you
 ## <img src=".github/pad.svg" alt="" height="16"> Donors
 
 - **[OpenBIOS](https://github.com/grumpycoders/pcsx-redux)** guided our own PSX BIOS. Its program is used nowhere, not even in the tests. [MIT licence](psx/OPENBIOS-LICENSE).
-- **[ps1-tests](https://github.com/JaCzekanski/ps1-tests)** by Jakub Czekański (MIT) and **[PeterLemon/PSX](https://github.com/PeterLemon/PSX)** are the hardware tests we measure against. Neither is included.
+- **[ps1-tests](https://github.com/JaCzekanski/ps1-tests)** by Jakub Czekański (MIT) and **[PeterLemon/PSX](https://github.com/PeterLemon/PSX)** are the hardware tests we measure against.
 - **[OpenMono](https://github.com/anomalyco/openmono)** is the typeface, under the [SIL Open Font License](web/fonts/OFL.txt).
 - **Shinonome**, a public domain font by Yasuyuki Furukawa after a design by Toshihiro Takada, kept by /efont/, gives the PSX BIOS its Japanese characters; its other letters are **misc-fixed**, from the X Window System.
 - **[Blood](https://blood-lang.org)** runs through all of it. The Blood mark on the page is theirs.
@@ -142,5 +141,3 @@ The PSX, GBA, NES, SNES and GBC run free homebrew at full speed, but this is you
 ## <img src=".github/pad.svg" alt="" height="16"> Blood oath
 
 Bloodline is free under the [MIT licence](LICENSE). The donors above keep their own terms.
-
-PlayStation, Game Boy Advance, Game Boy Color, Nintendo Entertainment System (NES) and Super Nintendo Entertainment System (SNES) are trademarks of Sony and Nintendo. This project has no connection to either.
